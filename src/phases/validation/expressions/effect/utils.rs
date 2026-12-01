@@ -1,72 +1,22 @@
 //! Effect validation helpers: payload extraction + identifier checks.
 
-use crate::phases::validation::sexpr::effect_category_operators;
 use orbital_core_base::schema::SExpression;
 use std::sync::OnceLock;
 
-/// Operators valid in EFFECT POSITION beyond the table's `effect` category
-/// (control-flow wrappers that *contain* effects, array mutation, OS / ML /
-/// agent ops). The core effects are NOT relisted here — `effect_operators()`
-/// derives the full set from the operator table's `effect` category, so a new core effect can't drift between the two lists.
-const EFFECT_POSITION_EXTRA: &[&str] = &[
-    // Conditional and array mutation effects
-    "if",            // Conditional effect execution
-    "array/append",  // Append item to array field
-    "array/prepend", // Prepend item to array field
-    "array/remove",  // Remove item from array field
-    "increment",     // Increment numeric field
-    "decrement",     // Decrement numeric field
-    // Functional array operators (registered in almadar-operators/operators.json)
-    "array/filter", // Filter elements by predicate
-    "array/map",    // Transform elements
-    "array/reduce", // Reduce array to single value
-    // GAP-V002: Control-flow wrappers that can contain effects
-    "do",   // Sequential effect execution
-    "let",  // Local variable binding in effects
-    "when", // Conditional effect (like if but for effects)
-    "fn",   // Lambda wrapping effects
-    // Agent operators (Phase 1: agent/* namespace)
-    "agent/memorize",
-    "agent/forget",
-    "agent/pin",
-    "agent/reinforce",
-    "agent/decay",
-    "agent/generate",
-    "agent/switch-provider",
-    "agent/invoke",
-    "agent/compact",
-    "agent/fork",
-    "agent/label",
-    "agent/search-code",
-    // Agent pure operators (valid in effects too, return values)
-    "agent/recall",
-    "agent/memories",
-    "agent/memory-strength",
-    "agent/is-pinned",
-    "agent/provider",
-    "agent/model",
-    "agent/tools",
-    "agent/token-count",
-    "agent/context-usage",
-    "agent/session-id",
-    // Substrate: llm (value-position, valid in effects)
-    "llm/generate",
-    "llm/call-tools",
-    "llm/switch",
-    "llm/compact",
-    "llm/embed",
-    "llm/token-count",
-];
+/// The forms the kernel runs in effect position itself, each holding effects in its operands (`kernel/step_effects.rs`).
+const EFFECT_FORMS: [&str; 4] = ["let", "do", "if", "when"];
 
-/// All operators valid in effect position: the table's `effect` category plus the wrappers above.
+/// All operators valid in effect position: every operator the installed table makes an effect (side effects, a host, or
+/// a substrate operator: `is_known_effect_name`, the kernel's own test) and the kernel's effect forms.
 pub fn effect_operators() -> &'static [&'static str] {
     static ALL: OnceLock<Vec<&'static str>> = OnceLock::new();
     ALL.get_or_init(|| {
-        let mut v: Vec<&'static str> = effect_category_operators().collect();
-        v.extend_from_slice(EFFECT_POSITION_EXTRA);
-        v.extend(orbital_core_base::language::registry::program_host_effects());
-        v.extend(orbital_core_base::language::registry::substrate_host_effects());
-        v.extend(orbital_core_base::language::registry::os_host_effects());
+        let mut v: Vec<&'static str> = crate::embedded::operators()
+            .keys()
+            .map(String::as_str)
+            .filter(|name| orbital_core_base::effect_types::is_known_effect_name(name))
+            .collect();
+        v.extend(EFFECT_FORMS);
         v
     })
 }
@@ -270,6 +220,45 @@ mod tests {
             &HashMap::new(),
         );
         assert!(result.is_valid(), "Errors: {:?}", result.errors);
+    }
+
+    fn unknown_effect(json: &str) -> bool {
+        let effect: SExpression = from_json_str(json).unwrap();
+        validate_effect(
+            &effect,
+            "fx",
+            &HashSet::new(),
+            &HashMap::new(),
+            &HashSet::new(),
+            &HashMap::new(),
+            &Default::default(),
+            None,
+            &HashMap::new(),
+            &HashMap::new(),
+        )
+        .errors
+        .iter()
+        .any(|e| e.code == ErrorCode::EffectUnknownType)
+    }
+
+    #[test]
+    fn a_table_operator_flagged_as_an_effect_is_accepted_in_effect_position() {
+        assert!(!unknown_effect(r#"["prob/seed", 42]"#), "prob/seed declares side effects in the table");
+        assert!(!unknown_effect(r#"["llm/generate", "hi", { "emit": { "success": "DONE" } }]"#));
+        assert!(!unknown_effect(r#"["when", true, ["emit", "DONE"]]"#), "an effect form of the kernel");
+    }
+
+    #[test]
+    fn a_retired_agent_operator_is_refused_in_effect_position() {
+        for retired in ["agent/memorize", "agent/recall", "agent/session-id", "increment"] {
+            assert!(unknown_effect(&format!(r#"["{retired}", "x"]"#)), "{retired} is not in the operator table");
+        }
+    }
+
+    #[test]
+    fn control_a_pure_table_operator_is_refused_in_effect_position() {
+        assert!(unknown_effect(r#"["str/concat", "a", "b"]"#));
+        assert!(unknown_effect(r#"["array/append", "@entity.items", "x"]"#), "a pure value is not an effect");
     }
 
     #[test]
