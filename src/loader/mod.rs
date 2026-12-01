@@ -1044,10 +1044,14 @@ impl ExternalOrbitalLoader {
         self.cache.len()
     }
 
-    /// The program's locales with every loaded behavior's declared locales appended, in first-seen order;
-    /// `None` when neither the program nor any behavior declares any.
+    /// The program's locales: the ones it declares (an app's languages are its own; a used behavior's other
+    /// languages are left out, owner 2026-12-01), else every loaded behavior's declared locales in first-seen
+    /// order; `None` when neither the program nor any behavior declares any.
     pub fn composed_locales(&self, root: Option<&[String]>) -> Option<Vec<String>> {
-        let mut out: Vec<String> = root.unwrap_or_default().to_vec();
+        if let Some(own) = root.filter(|own| !own.is_empty()) {
+            return Some(own.to_vec());
+        }
+        let mut out: Vec<String> = Vec::new();
         let mut declared = root.is_some();
         self.each_touched_schema(&mut |loaded| {
             if let Some(locales) = &loaded.schema.locales {
