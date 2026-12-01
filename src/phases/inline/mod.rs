@@ -1134,6 +1134,7 @@ pub fn inline_schema_with_orbital_diagnostics(
         schema.orbitals.iter().all(|o| o.reference.is_none()),
         "orbital.reference must be cleared by inline_orbital's resolve_orbital_reference call"
     );
+    orbital_core_base::policy::bind_user_relations(schema);
 
     Ok(())
 }

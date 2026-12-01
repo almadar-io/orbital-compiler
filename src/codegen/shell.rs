@@ -1,6 +1,6 @@
 //! Shell Trait and Registry
 //!
-//! Each target platform (TypeScript, Android, Python, Rust, Swift) has a shell that
+//! Each target platform (TypeScript, Android, Rust, Swift) has a shell that
 //! provides the runtime framework. The compiler generates code INTO the shell.
 //!
 //! The `Shell` trait and related error/config types live in `orbital-core` so

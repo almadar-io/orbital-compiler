@@ -131,6 +131,25 @@ mod tests {
         assert_eq!(names(narrow("persist", &call("batch"), &union)), ["count"]);
     }
 
+    fn before_call(action: &str, before: bool) -> Vec<SExpression> {
+        let json: serde_json::Value = from_json_str(&format!(r#"["persist","{action}","Row",{{}},{{"emit":{{"success":"SAVED"}},"before":{before}}}]"#)).expect("a call");
+        match from_json_value::<SExpression>(&json).expect("an s-expression") {
+            SExpression::Array(items) => items.into_iter().collect(),
+            other => panic!("a call is an array, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_persist_declaring_before_produces_the_outcome_and_the_row_as_it_was() {
+        let produced = |call: &[SExpression]| {
+            produced_payload_for("persist", call, false, false, &HashMap::new(), &ServiceRegistryData::default(), &|_| None)
+                .map(|fields| fields.into_iter().map(|f| f.name).collect::<Vec<_>>())
+        };
+        assert_eq!(produced(&before_call("update", true)), Some(vec!["data".to_string(), "before".to_string()]));
+        assert_eq!(produced(&before_call("delete", true)), Some(vec!["data".to_string(), "before".to_string()]));
+        assert_ne!(produced(&before_call("update", false)), Some(vec!["data".to_string(), "before".to_string()]), "control: `before: false` keeps the row");
+    }
+
     #[test]
     fn control_an_unknown_action_or_another_operator_is_not_narrowed() {
         let union = union_of_three();
@@ -491,6 +510,9 @@ fn produced_payload_for(
     }
     if op_name == "call-service" {
         return keyed_call_service_payload(args, keyed, registry);
+    }
+    if op_name == "persist" && orbital_core_base::emit_contract::persist_declares_before(args) {
+        return produced_to_fields(success_payload(op_name, CallVariant::PersistBefore(persist_action(args)?)));
     }
     let operator = get_operator(op_name)?;
     if operator.effect.as_ref().and_then(|e| e.produces.as_ref()).is_none()

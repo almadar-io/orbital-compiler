@@ -5,7 +5,6 @@
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MixedShell {
     Typescript,
-    Python,
     Rust,
     Android,
     Ios,
@@ -25,7 +24,7 @@ pub struct CompileReport {
 impl MixedShell {
     fn port_url(self) -> &'static str {
         match self {
-            Self::Python | Self::Typescript | Self::Rust => "http://localhost:3030",
+            Self::Typescript | Self::Rust => "http://localhost:3030",
             Self::Android | Self::Ios | Self::ChromeExtension | Self::Os => "http://localhost:8000",
         }
     }
@@ -54,20 +53,13 @@ pub fn refuse_pair(
 /// `docker-compose.yaml` for a frontend/backend pair.
 pub fn docker_compose(frontend: Option<MixedShell>, backend: Option<MixedShell>) -> String {
     let mut compose = String::from("version: '3.8'\n\nservices:\n");
-    match backend {
-        Some(MixedShell::Python) => compose.push_str("  backend:\n    build: ./backend\n    ports:\n      - \"3030:3030\"\n\n"),
-        Some(MixedShell::Typescript | MixedShell::Rust) => {
-            compose.push_str("  backend:\n    build: ./backend\n    ports:\n      - \"3030:3030\"\n    environment:\n\n")
-        }
-        _ => {}
+    if let Some(MixedShell::Typescript | MixedShell::Rust) = backend {
+        compose.push_str("  backend:\n    build: ./backend\n    ports:\n      - \"3030:3030\"\n    environment:\n\n");
     }
     let url = backend_url(backend);
     match frontend {
         Some(MixedShell::Typescript) => compose.push_str(&format!(
             "  frontend:\n    build:\n      context: ./frontend\n      args:\n        VITE_API_URL: {url}\n    ports:\n      - \"3000:3000\"\n    depends_on:\n      - backend\n"
-        )),
-        Some(MixedShell::Python) => compose.push_str(&format!(
-            "  frontend:\n    build: ./frontend\n    ports:\n      - \"8080:8080\"\n    environment:\n      - API_URL={url}\n    depends_on:\n      - backend\n"
         )),
         Some(MixedShell::Rust) => compose.push_str(&format!(
             "  frontend:\n    build:\n      context: ./frontend\n      args:\n        API_URL: {url}\n    ports:\n      - \"3000:3000\"\n    depends_on:\n      - backend\n"
@@ -96,26 +88,16 @@ pub fn frontend_env(frontend: Option<MixedShell>, backend: Option<MixedShell>) -
         Some(MixedShell::Typescript) => {
             format!("# API URL for backend server\nVITE_API_URL={url}\n")
         }
-        Some(MixedShell::Python | MixedShell::Rust | MixedShell::Android | MixedShell::Ios) => {
+        Some(MixedShell::Rust | MixedShell::Android | MixedShell::Ios) => {
             format!("# API URL for backend server\nAPI_URL={url}\n")
         }
         Some(MixedShell::ChromeExtension | MixedShell::Os) | None => String::new(),
     }
 }
 
-/// The commands that run a generated pair; a blank entry separates the groups.
+/// The commands that run a generated pair.
 pub fn run_steps(output: &str) -> Vec<String> {
-    [
-        format!("cd {output}"),
-        "docker-compose up".to_string(),
-        String::new(),
-        "Or run separately:".to_string(),
-        "# Terminal 1: Backend".to_string(),
-        "cd backend && python -m venv .venv && source .venv/bin/activate && pip install -e . && python -m orbital_app".to_string(),
-        "# Terminal 2: Frontend".to_string(),
-        "cd frontend && npm install && npm run dev".to_string(),
-    ]
-    .to_vec()
+    vec![format!("cd {output}"), "docker-compose up".to_string()]
 }
 
 #[cfg(test)]
@@ -124,15 +106,15 @@ mod tests {
     use MixedShell::*;
 
     #[test]
-    fn a_typescript_frontend_over_a_python_backend_builds_both_services_against_the_backend_port() {
-        let compose = docker_compose(Some(Typescript), Some(Python));
+    fn a_typescript_frontend_over_a_rust_backend_builds_both_services_against_the_backend_port() {
+        let compose = docker_compose(Some(Typescript), Some(Rust));
         assert!(
             compose.starts_with("version: '3.8'\n\nservices:\n  backend:\n    build: ./backend\n")
         );
         assert!(compose.contains("VITE_API_URL: http://localhost:3030"));
         assert!(compose.contains("depends_on:\n      - backend"));
         assert_eq!(
-            frontend_env(Some(Typescript), Some(Python)),
+            frontend_env(Some(Typescript), Some(Rust)),
             "# API URL for backend server\nVITE_API_URL=http://localhost:3030\n"
         );
     }
@@ -146,7 +128,7 @@ mod tests {
             frontend_env(Some(Android), Some(Os)),
             "# API URL for backend server\nAPI_URL=http://localhost:8000\n"
         );
-        assert_eq!(frontend_env(Some(ChromeExtension), Some(Python)), "");
+        assert_eq!(frontend_env(Some(ChromeExtension), Some(Rust)), "");
         assert_eq!(backend_url(None), "http://localhost:8000");
     }
 
@@ -164,11 +146,11 @@ mod tests {
             refuse_pair(Some(Typescript), Some(Ios)),
             Some("iOS shell cannot be used as a backend")
         );
-        assert_eq!(refuse_pair(Some(Android), Some(Python)), None);
+        assert_eq!(refuse_pair(Some(Android), Some(Rust)), None);
     }
 
     #[test]
-    fn the_run_steps_start_from_the_output_directory() {
-        assert_eq!(run_steps("/out")[0], "cd /out");
+    fn the_run_steps_start_from_the_output_directory_and_name_no_shell_specific_command() {
+        assert_eq!(run_steps("/out"), ["cd /out", "docker-compose up"]);
     }
 }
