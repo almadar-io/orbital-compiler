@@ -94,7 +94,7 @@ fn call_service_result_has_key_controls() {
 /// The installed registry no longer carries `queue` (host services moved into the kernel), so the
 /// service is pinned on a test-local registry.
 #[test]
-fn a_keyed_call_service_success_payload_is_the_record_plus_key() {
+fn a_keyed_call_service_success_payload_is_the_record_under_value_plus_key() {
     let registry = || {
         parse_service_registry_data(
             r#"{"services": {"queue": {"actions": [{"name": "enqueue", "params": [], "responseShape": {"jobId": "string"}}]}}}"#,
@@ -113,7 +113,8 @@ fn a_keyed_call_service_success_payload_is_the_record_plus_key() {
         )
     };
     assert!(!fires(&reads("key"), ErrorCode::EmitPayloadNotProduced));
-    assert!(!fires(&reads("jobId"), ErrorCode::EmitPayloadNotProduced));
+    assert!(!fires(&reads("value"), ErrorCode::EmitPayloadNotProduced));
+    assert!(fires(&reads("jobId"), ErrorCode::EmitPayloadNotProduced), "the record is read as `value.jobId`, never at the payload root");
     assert!(fires(&reads("nonsense"), ErrorCode::EmitPayloadNotProduced));
 }
 
@@ -137,7 +138,7 @@ fn http_call() -> Value {
 fn an_http_effect_is_an_unknown_operator() {
     let r = check_with_installed_services(http_call());
     assert!(
-        r.errors.iter().any(|e| e.code == ErrorCode::EffectUnknownType && e.message.contains("'http'")),
+        r.errors.iter().any(|e| e.code == ErrorCode::HeadUnknown && e.message.contains("'http'")),
         "{:?}",
         r.errors
     );
@@ -147,7 +148,7 @@ fn an_http_effect_is_an_unknown_operator() {
 fn control_a_call_service_of_the_same_shape_is_a_known_operator() {
     let known = json!([["call-service", "test-svc", "run", {}, { "emit": { "success": "SEARCHED", "failure": "SEARCH_FAILED" } }]]);
     let r = check_with_installed_services(known);
-    assert!(!fires(&r, ErrorCode::EffectUnknownType), "{:?}", r.errors);
+    assert!(!fires(&r, ErrorCode::HeadUnknown), "{:?}", r.errors);
 }
 
 #[test]
@@ -290,7 +291,7 @@ mod browser_effects_validation {
         ]));
         for code in [
             ErrorCode::CancelCallNoKeyedCall,
-            ErrorCode::EffectUnknownType,
+            ErrorCode::HeadUnknown,
         ] {
             assert!(!fires(&r, code), "{code:?}: {:?}", r.errors);
         }

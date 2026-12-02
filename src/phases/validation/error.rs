@@ -149,8 +149,8 @@ pub enum ErrorCode {
     LanguageDataFault,
     /// Multiple render_ui effects targeting same slot
     EffectSlotConflict,
-    /// Unknown effect type
-    EffectUnknownType,
+    /// A call head no installed operator or effect answers, or an operator that is no effect in effect position (the kernel's load check reports the same defect under the same code)
+    HeadUnknown,
     /// `notify` is sugar for `render-ui toast { type: alert, … }`, desugared
     /// at `.lolo` lowering (owner ruling 2026-09-11) — the `.orb` IR never
     /// carries a `notify` effect kind. A `notify` tuple reaching L2 means a
@@ -424,7 +424,7 @@ impl ErrorCode {
             ErrorCode::DispatchMixedResidence => "ORB_X_DISPATCH_MIXED_RESIDENCE",
             ErrorCode::LanguageDataFault => "ORB_LANGUAGE_DATA_FAULT",
             ErrorCode::EffectSlotConflict => "ORB_EFF_SLOT_CONFLICT",
-            ErrorCode::EffectUnknownType => "ORB_EFF_UNKNOWN_TYPE",
+            ErrorCode::HeadUnknown => "ORB_LOAD_HEAD_UNKNOWN",
             ErrorCode::EffectNotifyRetired => "ORB_EFF_NOTIFY_RETIRED",
             ErrorCode::EmitDeclaredButUnfired => "ORB_EMIT_DECLARED_BUT_UNFIRED",
             ErrorCode::EmitControlUnhandled => "ORB_EMIT_CONTROL_UNHANDLED",
@@ -556,7 +556,7 @@ impl ErrorCode {
             | ErrorCode::DispatchMixedResidence
             | ErrorCode::LanguageDataFault
             | ErrorCode::EffectSlotConflict
-            | ErrorCode::EffectUnknownType
+            | ErrorCode::HeadUnknown
             | ErrorCode::EffectEmitKeyInvalid
             | ErrorCode::EffectEmitInvalidName
             | ErrorCode::EffectEmitUndeclaredEvent

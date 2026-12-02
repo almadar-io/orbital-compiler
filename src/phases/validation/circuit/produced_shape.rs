@@ -348,8 +348,8 @@ pub(super) fn scalar_field(name: &str, field_type: &str) -> PayloadField {
     }
 }
 
-/// A KEYED `call-service` success payload: the registry result record with
-/// `key: string` merged beside its fields (D-A82). Unkeyed calls and results
+/// A KEYED `call-service` success payload: the registry result record under `value`
+/// with `key: string` beside it (EXEC-QUEUE-10). Unkeyed calls and results
 /// that are not a known record carry no shape to check.
 fn keyed_call_service_payload(
     args: &[SExpression],
@@ -363,12 +363,14 @@ fn keyed_call_service_payload(
     if !keyed {
         return None;
     }
-    let mut fields: Vec<PayloadField> = registry
+    let record: Vec<PayloadField> = registry
         .response_shape(service, action)?
         .iter()
         .map(|f| scalar_field(&f.name, &f.field_type))
         .collect();
-    fields.push(scalar_field("key", "string"));
+    let mut value = scalar_field("value", "object");
+    value.properties = Some(record.into());
+    let mut fields = vec![value, scalar_field("key", "string")];
     fields.sort_by(|a, b| a.name.cmp(&b.name));
     Some(fields)
 }

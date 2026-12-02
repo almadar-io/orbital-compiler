@@ -238,7 +238,7 @@ mod tests {
         )
         .errors
         .iter()
-        .any(|e| e.code == ErrorCode::EffectUnknownType)
+        .any(|e| e.code == ErrorCode::HeadUnknown)
     }
 
     #[test]

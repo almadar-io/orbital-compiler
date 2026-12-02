@@ -83,7 +83,7 @@ fn os_binary_payloads_reject_string_handlers_and_accept_bytes() {
         for (field_type, rejected) in [("string", true), ("bytes", false)] {
             let mut schema = serde_json::to_value(program(json!([effect.clone()]))).unwrap();
             schema["orbitals"][0]["traits"][0]["emits"] = json!([
-                { "event": "DATA", "payloadSchema": [{ "name": "data", "type": field_type, "required": true }] }
+                { "event": "DATA", "payloadSchema": [{ "name": "value", "type": "object", "required": true, "properties": [{ "name": "data", "type": field_type, "required": true }] }] }
             ]);
             let schema: OrbitalSchema = from_json_value(&schema).unwrap();
             let result = validate_comprehensive_without_services(&schema);
@@ -102,13 +102,13 @@ fn stdin_success_allows_data_only_for_a_single_read() {
     ] {
         for include_data in [false, true] {
             let mut schema = serde_json::to_value(program(json!([["os/stdin-read", 64, options.clone()]]))).unwrap();
-            let mut payload = vec![json!({ "name": "eof", "type": "boolean", "required": true })];
+            let mut record = vec![json!({ "name": "eof", "type": "boolean", "required": true })];
             if include_data {
-                payload.push(json!({ "name": "data", "type": "bytes", "required": true }));
+                record.push(json!({ "name": "data", "type": "bytes", "required": true }));
             }
             schema["orbitals"][0]["traits"][0]["emits"] = json!([
-                { "event": "DATA", "payloadSchema": payload },
-                { "event": "CHUNK", "payloadSchema": [{ "name": "data", "type": "bytes", "required": true }] }
+                { "event": "DATA", "payloadSchema": [{ "name": "value", "type": "object", "required": true, "properties": record }] },
+                { "event": "CHUNK", "payloadSchema": [{ "name": "value", "type": "object", "required": true, "properties": [{ "name": "data", "type": "bytes", "required": true }] }] }
             ]);
             let schema: OrbitalSchema = from_json_value(&schema).unwrap();
             let result = validate_comprehensive_without_services(&schema);
@@ -137,11 +137,13 @@ fn os_keys_extend_success_failure_and_stream_messages_only_when_keyed() {
                 json!([operator, 64, options])
             };
             let mut schema = serde_json::to_value(program(json!([effect]))).unwrap();
+            let declared = if route == "failure" {
+                json!({ "name": field, "type": field_type, "required": true })
+            } else {
+                json!({ "name": "value", "type": "object", "required": true, "properties": [{ "name": field, "type": field_type, "required": true }] })
+            };
             schema["orbitals"][0]["traits"][0]["emits"] = json!([
-                { "event": "DATA", "payloadSchema": [
-                    { "name": field, "type": field_type, "required": true },
-                    { "name": "key", "type": "string", "required": true }
-                ] }
+                { "event": "DATA", "payloadSchema": [declared, { "name": "key", "type": "string", "required": true }] }
             ]);
             let schema: OrbitalSchema = from_json_value(&schema).unwrap();
             let result = validate_comprehensive_without_services(&schema);
@@ -171,7 +173,7 @@ fn every_credential_effect_is_a_known_effect() {
         ["credential-rotate"],
         ["credential-test", "@payload.request"]
     ]));
-    assert!(!fires(&ok, ErrorCode::EffectUnknownType), "every credential effect is a known effect: {:?}", ok.errors);
+    assert!(!fires(&ok, ErrorCode::HeadUnknown), "every credential effect is a known effect: {:?}", ok.errors);
 }
 
 #[test]
@@ -195,14 +197,14 @@ fn the_access_check_verdict_payload_is_checked() {
 fn the_host_port_effects_are_known_effects() {
     for effect in [json!(["auth/sign-out"]), json!(["audio/play-sound", "footstep"]), json!(["audio/stop-music"])] {
         let result = check(json!([effect]));
-        assert!(!fires(&result, ErrorCode::EffectUnknownType), "{effect}: {:?}", result.errors);
+        assert!(!fires(&result, ErrorCode::HeadUnknown), "{effect}: {:?}", result.errors);
     }
 }
 
 #[test]
 fn control_an_operator_no_table_declares_is_still_unknown() {
     let result = check(json!([["auth/sign-sideways"]]));
-    assert!(fires(&result, ErrorCode::EffectUnknownType), "{:?}", result.errors);
+    assert!(fires(&result, ErrorCode::HeadUnknown), "{:?}", result.errors);
 }
 
 #[test]

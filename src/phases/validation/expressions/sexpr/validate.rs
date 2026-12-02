@@ -1,6 +1,5 @@
 //! S-expression traversal and validation entry points.
 
-use super::arity::get_arity_rule;
 use super::operators::{has_namespace_hit, is_effect_category_operator, is_known_operator};
 use crate::phases::validation::{ErrorCode, ValidationContext, ValidationError, ValidationResult};
 use orbital_core_base::schema::{
@@ -366,36 +365,36 @@ pub(crate) fn validate_sexpr_with_locals(
                     // resolved line is approximate (inline-spliced subtrees —
                     // config defaults, trait refs — have no spans of their
                     // own, so the line points at the reference site).
-                    if let Some(arity) = get_arity_rule(operator) {
-                        let arg_count = arr.len() - 1; // Exclude operator
-                        if arg_count < arity.min {
+                    if let Some(bound) = crate::embedded::get_operator(operator)
+                        .and_then(|meta| orbital_core_base::signature::Signature::of(meta).arity_breach(&arr[1..]))
+                    {
+                        let arg_count = arr.len() - 1;
+                        if arg_count < bound {
                             result.add_error(ValidationError::error(
                                 ErrorCode::SExprArityMismatch,
                                 path,
                                 format!(
                                     "Operator '{}' requires at least {} argument(s), got {} — in {}",
-                                    operator, arity.min, arg_count, render_sexpr_brief(expr)
+                                    operator, bound, arg_count, render_sexpr_brief(expr)
                                 ),
                             ));
-                        }
-                        if let Some(max) = arity.max {
-                            if arg_count > max {
-                                let mut err = ValidationError::error(
+                        } else {
+                            result.add_error(
+                                ValidationError::error(
                                     ErrorCode::SExprArityMismatch,
                                     path,
                                     format!(
                                         "Operator '{}' takes at most {} argument(s), got {} — in {}",
-                                        operator, max, arg_count, render_sexpr_brief(expr)
+                                        operator, bound, arg_count, render_sexpr_brief(expr)
                                     ),
-                                );
-                                err = err.with_suggestion(
-                                    infix_in_args_suggestion(operator, &arr[1..], max)
+                                )
+                                .with_suggestion(
+                                    infix_in_args_suggestion(operator, &arr[1..], bound)
                                         .unwrap_or_else(|| format!(
-                                            "Remove the extra argument(s) — '{operator}' takes at most {max}"
+                                            "Remove the extra argument(s) — '{operator}' takes at most {bound}"
                                         )),
-                                );
-                                result.add_error(err);
-                            }
+                                ),
+                            );
                         }
                     }
 
@@ -776,6 +775,19 @@ mod tests {
             suggestion.contains("(> (object/get @item reviewCount) 0)"),
             "suggestion should show the prefix rewrite, got: {suggestion}"
         );
+    }
+
+    #[test]
+    fn an_effects_trailing_options_record_is_no_operand_and_value_operands_still_count() {
+        let call = |json: &str| {
+            let expr: SExpression = orbital_core_base::json_value::from_json_str(json).unwrap();
+            validate_sexpr(&expr, "test", SExprContext::Effect, &HashSet::new())
+                .errors
+                .iter()
+                .any(|e| e.code == ErrorCode::SExprArityMismatch)
+        };
+        assert!(!call(r#"["os/tcp-connect", "example.com", 443, {"emit": {"success": "UP", "failure": "DOWN"}}]"#));
+        assert!(call(r#"["os/tcp-connect", "a", 1, "b", "c", "d", "e", "f", {"emit": {"success": "UP"}}]"#), "control");
     }
 
     #[test]

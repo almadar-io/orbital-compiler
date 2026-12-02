@@ -313,25 +313,16 @@ impl EventRefIndex {
     /// must exist (a `Trait.EVENT` form within the owner's orbital) and the
     /// event must be one of its declared external inputs.
     fn check(&self, value: &str, owner_orbital: &str, path: &str) -> Vec<ValidationError> {
+        use orbital_core_base::payload_check::{resolve_event_ref, EventTarget};
         use orbital_core_base::schema::{join_event_address, split_event_address, ListenSource};
         let (event, source) = split_event_address(value);
-        let (orbital, trait_name) = match &source {
-            Some(ListenSource::Trait { trait_name, .. }) => {
-                (owner_orbital.to_string(), trait_name.clone())
-            }
-            Some(ListenSource::Orbital {
-                orbital,
-                trait_name,
-                ..
-            }) => (orbital.clone(), trait_name.clone()),
-            Some(ListenSource::Any) | None => {
-                return vec![ValidationError::error(
-                    ErrorCode::TraitEventRefUnresolved,
-                    path,
-                    format!("Event value '{}' does not address a trait", value),
-                )
-                .with_suggestion("Write `Trait.EVENT` or `Orbital.Trait.EVENT`")];
-            }
+        let EventTarget::Trait { orbital, trait_name } = resolve_event_ref(source.as_ref(), Some(owner_orbital), None) else {
+            return vec![ValidationError::error(
+                ErrorCode::TraitEventRefUnresolved,
+                path,
+                format!("Event value '{}' does not address a trait", value),
+            )
+            .with_suggestion("Write `Trait.EVENT` or `Orbital.Trait.EVENT`")];
         };
         let Some(inputs) = self
             .inputs_by_trait

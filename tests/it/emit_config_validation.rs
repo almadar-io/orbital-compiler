@@ -303,7 +303,7 @@ fn os_watch_http_is_retired_and_unknown_while_a_known_os_operator_is_not() {
         validate_comprehensive_without_services(&schema)
             .errors
             .iter()
-            .any(|e| e.code == ErrorCode::EffectUnknownType)
+            .any(|e| e.code == ErrorCode::HeadUnknown)
     };
     assert!(unknown("os/watch-http"));
     assert!(!unknown("os/watch-port"));
@@ -377,7 +377,7 @@ fn keyed_call_with_cancelled_and_a_cancel_call_has_no_cancel_errors() {
             e.code,
             ErrorCode::CancelCallNoKeyedCall
                 | ErrorCode::EffectEmitKeyInvalid
-                | ErrorCode::EffectUnknownType
+                | ErrorCode::HeadUnknown
         )),
         "got: {:?}",
         result.errors

@@ -589,7 +589,7 @@ fn validate_leaf_effect(
                     op if !effect_operators().contains(&op) => {
                         result.add_error(
                             ValidationError::error(
-                                ErrorCode::EffectUnknownType,
+                                ErrorCode::HeadUnknown,
                                 path,
                                 format!("Unknown effect operator: '{}'", op),
                             )

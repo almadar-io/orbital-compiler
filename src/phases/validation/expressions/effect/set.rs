@@ -258,7 +258,7 @@ pub(crate) fn validate_set_return_type(
     let Some(meta) = entity_field_types.get(entity_field) else {
         return result;
     };
-    let reads_entity_field = matches!(&arr[2], SExpression::String(s) if s.strip_prefix("@entity.").is_some_and(|rest| !rest.is_empty()));
+    let reads_entity_field = is_binding(&arr[2]);
     let numeric_literal = matches!(&arr[2], SExpression::Number(_))
         && orbital_core_base::type_compat::is_number_kind(match &meta.shape {
             orbital_core_base::ir::OirType::Optional { inner } => inner,
@@ -531,7 +531,7 @@ pub(crate) fn validate_persist_row_types(
         let Some(meta) = declared.get(key.as_str()) else {
             continue;
         };
-        if !matches!(value, SExpression::Array(_)) {
+        if !matches!(value, SExpression::Array(_)) && !is_binding(value) {
             continue;
         }
         if let Some(inferred) = expr_return_incompatible_given(value, &meta.shape, &ctx, guard) {
@@ -553,6 +553,10 @@ pub(crate) fn validate_persist_row_types(
         }
     }
     result
+}
+
+fn is_binding(value: &SExpression) -> bool {
+    matches!(value, SExpression::String(s) if s.strip_prefix('@').is_some_and(|rest| !rest.is_empty()))
 }
 
 /// The declared type of the never-null slot a literal `null` written inside `value` flows into, read top-down from
@@ -1224,6 +1228,37 @@ mod return_type_tests {
         );
         assert_eq!(persist_row_errors("instant", "5"), 0);
         assert_eq!(persist_row_errors("instant", r#""@entity.when""#), 0);
+    }
+
+    fn set_binding_errors(field_type: &str, value: &str) -> usize {
+        let target: EntityDefinition = from_json_value(&serde_json::json!({
+            "name": "E", "collection": "es", "fields": [{ "name": "n", "type": field_type }]
+        }))
+        .unwrap();
+        let arr = vec![
+            SExpression::String("set".into()),
+            SExpression::string("@entity.n"),
+            SExpression::string(value),
+        ];
+        validate_set_return_type(&arr, "p", &entity_field_type_map(&target), &HashMap::new(), None, None, None)
+            .errors
+            .len()
+    }
+
+    #[test]
+    fn a_bare_binding_of_another_type_is_refused_in_a_row_and_a_set() {
+        assert_eq!(persist_row_errors("number", r#""@now""#), 1);
+        assert_eq!(set_binding_errors("number", "@now"), 1);
+    }
+
+    #[test]
+    fn control_a_bare_binding_of_its_type_or_an_unknowable_one_is_accepted() {
+        assert_eq!(persist_row_errors("instant", r#""@now""#), 0);
+        assert_eq!(persist_row_errors("datetime", r#""@now""#), 0);
+        assert_eq!(set_binding_errors("instant", "@now"), 0);
+        assert_eq!(set_binding_errors("datetime", "@now"), 0);
+        assert_eq!(persist_row_errors("number", r#""@payload.x""#), 0);
+        assert_eq!(set_binding_errors("number", "@payload.x"), 0);
     }
 
     fn field(name: &str, ty: &str) -> HashMap<String, EntityFieldMeta> {
