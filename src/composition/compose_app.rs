@@ -2828,8 +2828,8 @@ fn import_source(orbital: &Value) -> Option<(String, String)> {
 /// The app header declarations the composer does not own: the composed program takes each from the first program that
 /// declares it (the app comes first), so composing an app with its server keeps the app's locales, public folder and
 /// themes.
-const APP_HEADER_KEYS: [&str; 13] = [
-    "version", "description", "theme", "themes", "themeDefinitions", "locales", "publicDir", "site", "store",
+const APP_HEADER_KEYS: [&str; 14] = [
+    "version", "description", "theme", "themes", "themeDefinitions", "locales", "signUp", "publicDir", "site", "store",
     "deployment", "lazyPages", "typeContractVersion", "types",
 ];
 

@@ -203,6 +203,7 @@ impl<'a> Resolver<'a> {
         let mut module = OirModule::new(&self.schema.name, version);
         module.locales = self.schema.locales.clone().unwrap_or_default();
         module.site = self.schema.site.clone();
+        module.sign_up = self.schema.sign_up;
         module.description = self.schema.description.clone();
 
         // Carry `expects` names into the IR so OIR-level existence checks can
@@ -2039,6 +2040,7 @@ mod tests {
             public_dir: None,
             locales: None,
             format_locale: None,
+            sign_up: false,
             messages: None,
             lazy_pages: None,
             name: String::new(),
@@ -2509,6 +2511,7 @@ mod tests {
             public_dir: None,
             locales: None,
             format_locale: None,
+            sign_up: false,
             messages: None,
             lazy_pages: None,
             name: String::new(),
@@ -2672,6 +2675,7 @@ mod tests {
             public_dir: None,
             locales: None,
             format_locale: None,
+            sign_up: false,
             messages: None,
             lazy_pages: None,
             name: String::new(),
@@ -2715,6 +2719,7 @@ mod tests {
             public_dir: None,
             locales: None,
             format_locale: None,
+            sign_up: false,
             messages: None,
             lazy_pages: None,
             name: String::new(),
@@ -3357,6 +3362,7 @@ mod tests {
             public_dir: None,
             locales: None,
             format_locale: None,
+            sign_up: false,
             messages: None,
             lazy_pages: None,
             theme: None,
@@ -3412,6 +3418,7 @@ mod tests {
             public_dir: None,
             locales: None,
             format_locale: None,
+            sign_up: false,
             messages: None,
             lazy_pages: None,
             theme: None,

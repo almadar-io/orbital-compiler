@@ -1069,6 +1069,7 @@ mod tests {
             pages: vec![],
             themes: vec![],
             default_theme: None,
+            sign_up: false,
             services: vec![],
             browser_services: vec![],
             egress: vec![],

@@ -462,6 +462,58 @@ fn inline_failure(e: &InlineError, options: &CompilerOptions, locator: Option<&d
 }
 
 fn validate_core(input: ValidationInput<'_>, options: &CompilerOptions, shared: Option<&InlineSession>) -> Core {
+    let (locator, program_findings) = (input.locator, input.program_findings);
+    let compile = !program_findings.iter().any(|pf| matches!(pf.severity, FindingSeverity::Error));
+    finish_core(core_parts(input, options, shared, compile), program_findings, locator)
+}
+
+/// A program's findings before the lint's are placed: what [`validate_core`] found up to them, and the compile's own
+/// findings when nothing before them was an error (kept apart, as a lint error means the compile never ran).
+#[derive(Clone)]
+pub struct CoreParts {
+    errors: Vec<Finding>,
+    warnings: Vec<Finding>,
+    compiled: Option<(Vec<Finding>, Vec<Finding>)>,
+    inlined: Option<OrbitalSchema>,
+    /// The run stopped before the validators (an inline failure): the lint's findings are not placed.
+    stopped: bool,
+}
+
+/// [`validate_core`]'s findings with the lint's placed: in the same order, and the compile's only when no error came
+/// before them.
+fn finish_core(parts: CoreParts, program_findings: &[ProgramFinding], locator: Option<&dyn SourceLocator>) -> Core {
+    let CoreParts { mut errors, mut warnings, compiled, inlined, stopped } = parts;
+    if stopped {
+        return Core { errors, warnings, inlined: None };
+    }
+    for pf in program_findings {
+        let mut f = located_finding(
+            locator,
+            pf.code.clone(),
+            pf.path.clone(),
+            pf.message.clone(),
+            Some(pf.suggestion.clone()).filter(|s| !s.is_empty()),
+            None,
+        );
+        f.valid_values = pf.valid_values.clone();
+        f.entity = pf.entity.clone();
+        f.field = pf.field.clone();
+        match pf.severity {
+            FindingSeverity::Error => errors.push(f),
+            FindingSeverity::Warning => warnings.push(f),
+        }
+    }
+    if errors.is_empty() {
+        if let Some((compile_errors, compile_warnings)) = compiled {
+            errors.extend(compile_errors);
+            warnings.extend(compile_warnings);
+        }
+    }
+    Core { errors, warnings, inlined }
+}
+
+/// [`validate_core`] up to the lint's findings; `compile` runs the compile when nothing before it was an error.
+fn core_parts(input: ValidationInput<'_>, options: &CompilerOptions, shared: Option<&InlineSession>, compile: bool) -> CoreParts {
     let ValidationInput {
         mut schema,
         resources_beside,
@@ -470,7 +522,7 @@ fn validate_core(input: ValidationInput<'_>, options: &CompilerOptions, shared: 
         path,
         extra_patterns,
         service_registry,
-        program_findings,
+        program_findings: _,
     } = input;
     let (mut errors, mut warnings) = tracing::info_span!(target: ns::COMPILER, "lazy children").in_scope(|| {
         validate_lazy_children(&mut schema, &language, path, &extra_patterns, &service_registry, options)
@@ -494,7 +546,7 @@ fn validate_core(input: ValidationInput<'_>, options: &CompilerOptions, shared: 
         Ok(resolved) => resolved,
         Err(e) => {
             errors.push(Finding::new("ORB_RESOLVED_CONTRACT".to_string(), String::new(), e.to_string(), None));
-            return Core { errors, warnings, inlined: None };
+            return CoreParts { errors, warnings, compiled: None, inlined: None, stopped: true };
         }
     };
     if !resolved_input {
@@ -504,7 +556,7 @@ fn validate_core(input: ValidationInput<'_>, options: &CompilerOptions, shared: 
         });
         if let Err(e) = inlined {
             errors.push(inline_failure(&e, options, locator));
-            return Core { errors, warnings, inlined: None };
+            return CoreParts { errors, warnings, compiled: None, inlined: None, stopped: true };
         }
         tracing::info_span!(target: ns::COMPILER, "enrich").in_scope(|| enrich_schema(&mut schema, &options.enrichment));
     }
@@ -548,29 +600,13 @@ fn validate_core(input: ValidationInput<'_>, options: &CompilerOptions, shared: 
         f
     }));
 
-    for pf in program_findings {
-        let mut f = located_finding(
-            locator,
-            pf.code.clone(),
-            pf.path.clone(),
-            pf.message.clone(),
-            Some(pf.suggestion.clone()).filter(|s| !s.is_empty()),
-            None,
-        );
-        f.valid_values = pf.valid_values.clone();
-        f.entity = pf.entity.clone();
-        f.field = pf.field.clone();
-        match pf.severity {
-            FindingSeverity::Error => errors.push(f),
-            FindingSeverity::Warning => warnings.push(f),
-        }
-    }
-
     // Compile runs only on an accepted program: a rejected one would get its root cause restated as COMPILATION_ERROR.
     let inlined = schema.clone();
     let mut compile_options = CompilerOptions::from_env();
     compile_options.inline.skip_inline = true;
-    if errors.is_empty() {
+    let mut compiled = None;
+    if compile && errors.is_empty() {
+        let (mut errors, mut warnings) = (Vec::new(), Vec::new());
         match tracing::info_span!(target: ns::COMPILER, "compile").in_scope(|| compile_schema(schema, &compile_options)) {
             Ok(module) => {
                 for e in &OirValidator::new(&module).validate().errors {
@@ -600,8 +636,9 @@ fn validate_core(input: ValidationInput<'_>, options: &CompilerOptions, shared: 
                 None,
             )),
         }
+        compiled = Some((errors, warnings));
     }
-    Core { errors, warnings, inlined: Some(inlined) }
+    CoreParts { errors, warnings, compiled, inlined: Some(inlined), stopped: false }
 }
 
 /// Validates one parsed program: the report every renderer (text, JSON, `orb mcp`, `orb compile`'s gate) reads.
@@ -610,7 +647,24 @@ pub fn validate_parsed(input: ValidationInput<'_>, options: &CompilerOptions) ->
     if let Some(refused) = discovery_refusal(options) {
         return Report::refused(refused);
     }
-    let core = validate_core(input, options, None);
+    report_of(validate_core(input, options, None))
+}
+
+/// [`validate_parsed`] before the lint's findings are known (its `program_findings` are not read): what
+/// [`report_with_findings`] completes, as `validate_parsed` with them would answer.
+pub fn prepare_parsed(input: ValidationInput<'_>, options: &CompilerOptions) -> Result<CoreParts, Report> {
+    if let Some(refused) = discovery_refusal(options) {
+        return Err(Report::refused(refused));
+    }
+    Ok(core_parts(input, options, None, true))
+}
+
+/// The report [`validate_parsed`] answers for the prepared program with the lint's `program_findings` placed.
+pub fn report_with_findings(parts: &CoreParts, program_findings: &[ProgramFinding], locator: Option<&dyn SourceLocator>) -> Report {
+    report_of(finish_core(parts.clone(), program_findings, locator))
+}
+
+fn report_of(core: Core) -> Report {
     let stats = core.inlined.as_ref().map(|inlined| Stats {
         orbitals: inlined.orbitals.len(),
         entities: inlined.orbitals.len(),
@@ -734,6 +788,58 @@ mod tests {
         );
         let bare = found.errors.iter().find(|f| f.code == "LINT_Y").expect("control");
         assert!(bare.entity.is_none() && bare.field.is_none());
+    }
+
+    fn prepared_report(schema: OrbitalSchema, findings: &[ProgramFinding]) -> Report {
+        let path = std::env::temp_dir().join("orb-validation-report.orb");
+        let parts = prepare_parsed(
+            ValidationInput {
+                schema,
+                resources_beside: None,
+                locator: None,
+                language: SchemaLanguage::English,
+                path: &path,
+                extra_patterns: None,
+                service_registry: crate::embedded::baked_service_registry().clone(),
+                program_findings: &[],
+            },
+            &CompilerOptions::from_env(),
+        )
+        .expect("prepared");
+        report_with_findings(&parts, findings, None)
+    }
+
+    fn rendered(report: &Report) -> String {
+        format!("{report:?}")
+    }
+
+    #[test]
+    fn a_prepared_report_with_the_lint_findings_is_the_report_validated_with_them() {
+        let lint_error = ProgramFinding { severity: FindingSeverity::Error, ..lint() };
+        for (to, findings) in [("idle", vec![]), ("idle", vec![lint()]), ("idle", vec![lint_error.clone()]), ("ghost", vec![lint_error.clone(), lint()])] {
+            assert_eq!(rendered(&prepared_report(orb(to), &findings)), rendered(&report(orb(to), None, &findings)), "{to} {findings:?}");
+        }
+    }
+
+    #[test]
+    fn control_the_compiles_findings_join_only_when_no_error_came_before_them() {
+        let compiled = (vec![Finding::new("OIR_ERROR".into(), "p".into(), "c".into(), None)], vec![Finding::new("OIR_WARNING".into(), "p".into(), "w".into(), None)]);
+        let parts = CoreParts { errors: vec![], warnings: vec![], compiled: Some(compiled), inlined: None, stopped: false };
+        let clean = finish_core(parts.clone(), &[lint()], None);
+        assert_eq!(clean.errors.iter().map(|f| f.code.as_str()).collect::<Vec<_>>(), ["OIR_ERROR"]);
+        assert_eq!(clean.warnings.iter().map(|f| f.code.as_str()).collect::<Vec<_>>(), ["LINT_X", "OIR_WARNING"]);
+        let lint_error = ProgramFinding { severity: FindingSeverity::Error, ..lint() };
+        let refused = finish_core(parts, &[lint_error], None);
+        assert_eq!(refused.errors.iter().map(|f| f.code.as_str()).collect::<Vec<_>>(), ["LINT_X"]);
+        assert!(refused.warnings.is_empty());
+    }
+
+    #[test]
+    fn edge_a_stopped_run_places_no_lint_finding() {
+        let parts = CoreParts { errors: vec![Finding::new("ORB_INLINE".into(), String::new(), "x".into(), None)], warnings: vec![], compiled: None, inlined: None, stopped: true };
+        let core = finish_core(parts, &[lint()], None);
+        assert_eq!(core.errors.len(), 1);
+        assert!(core.warnings.is_empty());
     }
 
     #[test]
