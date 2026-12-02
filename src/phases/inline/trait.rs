@@ -2130,7 +2130,7 @@ pub(crate) fn inline_traits(
                                     if let Some(decl) = decl_id.as_ref() {
                                         trait_def.id = Some(decl.clone());
                                     }
-                                    ctx.record_trait_origin(&trait_def, source_origin);
+                                    ctx.record_composed_trait_origin(&trait_def, source_origin);
                                     // Apply name / linkedEntity / events /
                                     // config overrides to the cloned trait
                                     // so the single Inline pushed below

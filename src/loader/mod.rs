@@ -423,6 +423,8 @@ pub struct SourceTraitOrigin {
     pub root_callsite: Option<(usize, String)>,
     pub trait_id: String,
     pub source_path: Option<PathBuf>,
+    /// The file and declaration id of the outermost trait reference that composed it.
+    pub composed_at: Option<(PathBuf, String)>,
 }
 
 pub type SourceTraitOrigins = HashMap<(PathBuf, String), SourceTraitOrigin>;
@@ -1222,6 +1224,7 @@ mod tests {
             public_dir: None,
             locales: None,
             format_locale: None,
+            sign_up: false,
             messages: None,
             lazy_pages: None,
             theme: None,

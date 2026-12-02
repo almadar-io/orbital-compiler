@@ -194,6 +194,7 @@ fn schema_for_f1(strict_target_event: &str) -> OrbitalSchema {
         public_dir: None,
         locales: None,
         format_locale: None,
+        sign_up: false,
         messages: None,
         lazy_pages: None,
         theme: None,
