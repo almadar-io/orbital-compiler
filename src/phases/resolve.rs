@@ -18,7 +18,7 @@ use orbital_core_base::schema::{
 };
 use orbital_core_eval::lower::{ExprLowerer, LowerError};
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use thiserror::Error;
 
 /// Resolution error
@@ -93,20 +93,6 @@ pub fn resolve_to_oir(schema: &OrbitalSchema) -> Result<OirModule, ResolveError>
 /// (`orbital_core::lower`).
 pub fn resolve_sexpr_standalone(sexpr: &SExpression) -> Result<OirExpr, ResolveError> {
     Ok(orbital_core_eval::lower::lower_sexpr(sexpr)?)
-}
-
-/// Substrate operators — async ops that reach outside the app via
-/// `getSubstrateService()` (`llm/*`, `workspace/*`, `session/*`, `memory/*`,
-/// `trace/*`, `behavior/catalog|describe|source`,
-/// `program/read|print|eval`).
-/// Valid only as effects (statement position) with an `emit: { success,
-/// failure }` options object; `resolve_sexpr_call` rejects them in expression
-/// (value) position. The effect-resolution arm routes them to
-/// `OirEffect::Custom`. Delegates to the canonical predicate in
-/// `orbital_core::ir::is_substrate_operator` — the single source of truth
-/// shared with the TS and Python shells (closes C-EMIT-SUBSTRATE-OPS-MARKER).
-pub(crate) fn is_substrate_op(name: &str) -> bool {
-    orbital_core_base::ir::is_substrate_operator(name)
 }
 
 /// Resolver state

@@ -347,6 +347,10 @@ pub(crate) fn validate_set_return_type(
     if !reads_entity_field && !numeric_literal && !matches!(&arr[2], SExpression::Array(_)) {
         return result;
     }
+    let reads_this_entity = matches!(&arr[2], SExpression::String(s) if s.strip_prefix("@entity.").is_some_and(|rest| !rest.is_empty()));
+    if matches!(meta.shape, orbital_core_base::ir::OirType::Reference { .. }) && is_binding(&arr[2]) && !reads_this_entity {
+        return result;
+    }
     if let orbital_core_base::ir::OirType::Reference { entity } = &meta.shape {
         use crate::type_infer::TypeCtx;
         let reads_a_relation = orbital_core_eval::lower::lower_sexpr(&arr[2])
@@ -452,7 +456,7 @@ pub(crate) fn validate_set_return_type(
         }
         return result;
     }
-    if let Some(inferred) = expr_return_incompatible_given(&arr[2], &meta.shape, &ctx, guard) {
+    if let Some(inferred) = value_kind_incompatible(&arr[2], &meta.shape, &ctx, guard, reads_this_entity) {
         result.add_error(
             ValidationError::error(
                 ErrorCode::SetReturnTypeMismatch,
@@ -534,7 +538,7 @@ pub(crate) fn validate_persist_row_types(
         if !matches!(value, SExpression::Array(_)) && !is_binding(value) {
             continue;
         }
-        if let Some(inferred) = expr_return_incompatible_given(value, &meta.shape, &ctx, guard) {
+        if let Some(inferred) = value_kind_incompatible(value, &meta.shape, &ctx, guard, false) {
             result.add_error(
                 ValidationError::error(
                     ErrorCode::SetReturnTypeMismatch,
@@ -557,6 +561,53 @@ pub(crate) fn validate_persist_row_types(
 
 fn is_binding(value: &SExpression) -> bool {
     matches!(value, SExpression::String(s) if s.strip_prefix('@').is_some_and(|rest| !rest.is_empty()))
+}
+
+/// A bare binding other than a `set` of an `@entity` read (ruling 093, judged in full) is judged by kind only: the kernel
+/// refuses a null `set` and keeps the old value (`null_refused_by`), so `T?` into `T` is not a kind mismatch (G-CROSS-870/700).
+fn value_kind_incompatible<C: crate::type_infer::TypeCtx>(
+    value: &SExpression,
+    declared: &orbital_core_base::ir::OirType,
+    ctx: &C,
+    guard: Option<&SExpression>,
+    judge_nullability: bool,
+) -> Option<orbital_core_base::ir::OirType> {
+    let inferred = expr_return_incompatible_given(value, declared, ctx, guard)?;
+    let same_kind = || {
+        orbital_core_base::type_compat::sub_with_named(&same_kind_form(&inferred, ctx), &same_kind_form(declared, ctx), &|name| ctx.named_type(name).map(|named| same_kind_form(&named, ctx)))
+            .is_some_and(|c| !c.requires_cast())
+    };
+    if !judge_nullability && is_binding(value) && same_kind() {
+        return None;
+    }
+    Some(inferred)
+}
+
+/// `ty` read as the kind of value it holds, at any depth: `T?` as `T`, a literal union as `string`, every number as
+/// `number`, and a declared alias named inside another alias as that alias (`DeclaredShape::of_alias` records it as an
+/// entity reference).
+fn same_kind_form<C: crate::type_infer::TypeCtx>(ty: &orbital_core_base::ir::OirType, ctx: &C) -> orbital_core_base::ir::OirType {
+    use orbital_core_base::ir::OirType;
+    let mut out = ty.clone();
+    out.rewrite(&|t: &OirType| match t {
+        OirType::Optional { inner } => Some(same_kind_form(inner, ctx)),
+        OirType::Enum { name } if orbital_core_base::type_compat::literal_union_members(name).is_some() => Some(OirType::String),
+        number if orbital_core_base::type_compat::is_number_kind(number) && *number != OirType::Number => Some(OirType::Number),
+        OirType::Reference { entity } if ctx.declared_type(entity) == Some(true) => Some(OirType::TypeRef { name: entity.clone() }),
+        _ => None,
+    });
+    out
+}
+
+#[cfg(test)]
+fn without_nulls(ty: &orbital_core_base::ir::OirType) -> orbital_core_base::ir::OirType {
+    struct Bare;
+    impl crate::type_infer::TypeCtx for Bare {
+        fn binding_type(&self, _: &orbital_core_base::ir::OirBinding) -> Option<orbital_core_base::ir::OirType> {
+            None
+        }
+    }
+    same_kind_form(ty, &Bare)
 }
 
 /// The declared type of the never-null slot a literal `null` written inside `value` flows into, read top-down from
@@ -996,6 +1047,7 @@ pub(crate) struct BindingTypes {
 
 impl BindingTypes {
     /// Types every payload field the event does not require as `T?`, so each reader sees one declared type.
+    #[cfg(test)]
     pub(crate) fn type_optional_payload(&mut self) {
         for name in &self.optional_payload {
             if let Some(shape) = self.payload.get_mut(name) {
@@ -1259,6 +1311,47 @@ mod return_type_tests {
         assert_eq!(set_binding_errors("datetime", "@now"), 0);
         assert_eq!(persist_row_errors("number", r#""@payload.x""#), 0);
         assert_eq!(set_binding_errors("number", "@payload.x"), 0);
+    }
+
+    #[test]
+    fn a_bare_binding_differing_only_by_nullability_is_accepted_and_one_of_another_kind_is_not() {
+        assert_eq!(persist_row_errors("number", r#""@entity.count""#), 0);
+        assert_eq!(persist_row_errors("string", r#""@entity.count""#), 1);
+    }
+
+    #[test]
+    fn a_list_of_records_whose_field_may_be_null_is_the_same_kind_as_its_declared_list() {
+        use orbital_core_base::ir::{OirField, OirType};
+        let row = |cell: OirType| OirType::map(OirType::String, OirType::optional(cell));
+        let docs = |fields: OirType| OirType::array(OirType::Struct { fields: vec![OirField::new("fields", fields)].into(), additional: None });
+        let inferred = OirType::optional(docs(OirType::optional(row(OirType::Number))));
+        assert_eq!(without_nulls(&inferred), without_nulls(&docs(row(OirType::Number))));
+        assert_ne!(without_nulls(&inferred), without_nulls(&docs(row(OirType::String))), "control: another cell kind stays apart");
+    }
+
+    #[test]
+    fn a_literal_union_is_a_string_and_every_number_is_a_number_in_kind() {
+        use orbital_core_base::ir::OirType;
+        let tag = OirType::Enum { name: "\"text\" | \"image\"".into() };
+        assert_eq!(without_nulls(&tag), OirType::String);
+        assert_eq!(without_nulls(&OirType::array(OirType::Integer)), OirType::array(OirType::Number));
+        assert_ne!(without_nulls(&OirType::Enum { name: "Status".into() }), OirType::String, "control: a named enum keeps its name");
+        assert_ne!(without_nulls(&OirType::String), OirType::Number, "control: a string is not a number");
+    }
+
+    #[test]
+    fn control_an_id_binding_into_a_relation_field_is_left_to_the_relation_rules() {
+        let fields = field("p", "Person");
+        assert!(matches!(fields["p"].shape, orbital_core_base::ir::OirType::Reference { .. }));
+        let arr = vec![
+            SExpression::String("set".into()),
+            SExpression::string("@entity.p"),
+            SExpression::string("@user.id"),
+        ];
+        assert_eq!(
+            validate_set_return_type(&arr, "p", &fields, &HashMap::new(), None, None, None).errors.len(),
+            0
+        );
     }
 
     fn field(name: &str, ty: &str) -> HashMap<String, EntityFieldMeta> {

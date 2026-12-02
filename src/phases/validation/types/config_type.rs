@@ -880,10 +880,6 @@ fn validate_config_field(
         if let Some(default) = &field.default {
             match default {
                 SExpression::Object(_) | SExpression::Array(_) => {
-                    let empty: std::collections::HashMap<
-                        String,
-                        orbital_core_base::schema::EntityDefinition,
-                    > = std::collections::HashMap::new();
                     // A node knob legally holds one pattern object OR an array
                     // of them — validate per element so the array root itself
                     // is never misread as a pattern (string leaves and null
@@ -897,10 +893,6 @@ fn validate_config_field(
                             return result;
                         }
                     }
-                    let elements: Vec<&SExpression> = match default {
-                        SExpression::Array(items) => items.iter().collect(),
-                        other => vec![other],
-                    };
                 }
                 SExpression::String(_) | SExpression::Null => {}
                 _ => {

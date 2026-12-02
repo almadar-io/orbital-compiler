@@ -7,7 +7,19 @@ Every open gap this repo owns lives here. This file is the source of truth; the 
 - **Codes:** new gaps use this repo's prefix `G-ORBITAL-COMPILER-`. Take the "Next code" below, then bump it in the same edit. Codes are never reused or renamed.
 - **Close by deleting.** Remove the entry in the same commit as the fix.
 
-Next code: `G-ORBITAL-COMPILER-021`
+Next code: `G-ORBITAL-COMPILER-023`
+
+- **G-ORBITAL-COMPILER-022** [mechanical] — The emit check judges an optional payload member two ways, and reports a refused computed payload as every required field missing.
+  - **Optional member, two answers.** Emitting an optional payload member into a required record behaves differently by depth.
+    - A one-segment read (`READ { value : Ans }`, `(emit OUT ?value)`) is admitted.
+    - The same member one level down (`READ { value : { found : boolean!  value : Ans }! }`, `(emit OUT ?value.value)`) types as maybe-absent and is refused.
+    - The nested verdict is the sound one. The flat form lets a maybe-absent value into a required slot; `may_be_absent` (`src/phases/validation/expressions/effect/set.rs`) reads only single-segment paths.
+  - **Wrong report.** When `type_infer::admits` is false, `validate_emit_literal` (`src/phases/validation/circuit/emit_payload.rs`) falls through to the literal-only walk. That walk reads the computed payload as an empty object, giving one `ORB_EMIT_PAYLOAD_MISSING_REQUIRED` per required field. It must instead report the computed expression as maybe-absent or mismatched.
+  - **Found** on the erlang branch: the `{ value, key }` answer shape nested `std-answer-cache`'s kv answer, giving 11 false "missing" findings on kflow. Type parameters are not involved; a probe with a concrete alias reproduces it.
+  - **kflow fixed in `.lolo`.** The `CACHE_READ` guard now states `(!= ?value.value null)`, which the inferer assumes.
+  - **Also on the branch:** `resolve_sentinel_fields` now recurses into nested properties and items (test `a_type_parameter_nested_in_a_record_field_resolves_to_the_binding`).
+  - Prevention rung: (2) `orb validate`, one optional rule at every path depth plus the named mismatch. Severity: medium. Root cause: A4.
+- **G-ORBITAL-COMPILER-021** [mechanical] — `default_fell_through` (`src/inference/type_infer.rs`, the closure read by `presence` for `!=` and `=`/`==` when false) took its two operands in the wrong order when the literal came first and the `(default …)` call second; fixed on the erlang branch 2026-12-02 (the call is `first` when it is one, else `second`), but no regression test pins it. Add one under `tests/it/` (a module of the existing target) for both spellings, `(!= (default @x "") "")` and `("" != (default @x ""))`, and the `=` negated form, checking the narrowed binding. orbital-compiler inference. Prevention rung: (3) the test itself. Severity: low. Root cause: one-off.
 
 - **G-ORBITAL-COMPILER-020** [mechanical] — A `retype` of an inherited field silently drops the upstream field's default: the inline phase (`src/phases/inline/orbital.rs`, the `retype { … }` block around lines 1687-1724) replaces the field's type and its default together, so a retype that states only a type and `@mock` leaves the field with no default. Project Friday's `retype` of six chat fields (`project-friday.lolo` around line 6132, among them `senderName : string @mock …`) lost `= ""`, which is how a null name reached the store in G-CROSS-925. Found 2026-12-01 (P-058). Reproduce: retype an inherited field that has a default without restating it, then `orb lower` and read the field. Fix: a retype keeps the upstream default unless it states one. Prevention rung: (1) the type checker, or (2) an `ORB_O_*` validate finding "a retype drops an upstream default" (queued under the composition family in `docs/Almadar_Plans.md`). Severity: medium. Root cause: one-off.
 

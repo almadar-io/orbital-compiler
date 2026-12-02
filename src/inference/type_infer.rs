@@ -2581,7 +2581,8 @@ fn presence(expr: &OirExpr, truth: bool) -> Vec<OirBinding> {
     };
     let default_fell_through = |args: &[&OirExpr]| -> Option<OirBinding> {
         let (call, literal) = match args {
-            [call, literal] | [literal, call] => (*call, *literal),
+            [first, second] if as_call(first).is_some() => (*first, *second),
+            [first, second] => (*second, *first),
             _ => return None,
         };
         let ("default", inner) = as_call(call)? else {

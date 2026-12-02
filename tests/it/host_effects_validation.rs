@@ -25,10 +25,10 @@ fn program(effects: Value) -> OrbitalSchema {
                     { "event": "KNOWN", "payloadSchema": [{ "name": "connected", "type": "boolean", "required": true }] },
                     { "event": "VERDICT", "payloadSchema": [{ "name": "allowed", "type": "boolean", "required": true }] },
                     { "event": "SPOILED", "payloadSchema": [{ "name": "bytes", "type": "string", "required": true }] },
-                    { "event": "NAMES_LISTED", "payloadSchema": [{ "name": "result", "type": "[string]", "required": true }] },
-                    { "event": "COUNT_LISTED", "payloadSchema": [{ "name": "result", "type": "number", "required": true }] },
-                    { "event": "MEMORIES_READ", "payloadSchema": [{ "name": "result", "type": "[object]", "required": true, "properties": [{ "name": "id", "type": "string" }, { "name": "bogus", "type": "string" }] }] },
-                    { "event": "MEMORIES_READ_BY_ID", "payloadSchema": [{ "name": "result", "type": "[object]", "required": true, "properties": [{ "name": "id", "type": "string" }] }] }
+                    { "event": "NAMES_LISTED", "payloadSchema": [{ "name": "value", "type": "[string]", "required": true }] },
+                    { "event": "COUNT_LISTED", "payloadSchema": [{ "name": "value", "type": "number", "required": true }] },
+                    { "event": "MEMORIES_READ", "payloadSchema": [{ "name": "value", "type": "[object]", "required": true, "properties": [{ "name": "id", "type": "string" }, { "name": "bogus", "type": "string" }] }] },
+                    { "event": "MEMORIES_READ_BY_ID", "payloadSchema": [{ "name": "value", "type": "[object]", "required": true, "properties": [{ "name": "id", "type": "string" }] }] }
                 ],
                 "stateMachine": {
                     "states": [{ "name": "idle", "isInitial": true }],
@@ -208,14 +208,14 @@ fn control_an_operator_no_table_declares_is_still_unknown() {
 }
 
 #[test]
-fn a_substrate_operators_success_payload_is_its_result_and_is_checked() {
+fn a_substrate_operators_success_payload_is_its_value_and_is_checked() {
     let route = |event: &str| json!([["workspace/list-orbitals", { "emit": { "success": event } }]]);
     let wrong_field = check(route("DRAWN"));
     assert!(fires(&wrong_field, ErrorCode::EmitPayloadNotProduced), "DRAWN reads `value`, which a substrate op never answers: {:?}", wrong_field.errors);
     let wrong_type = check(route("COUNT_LISTED"));
-    assert!(fires(&wrong_type, ErrorCode::EmitPayloadNotProduced), "the result is a list of names, not a number: {:?}", wrong_type.errors);
+    assert!(fires(&wrong_type, ErrorCode::EmitPayloadNotProduced), "the value is a list of names, not a number: {:?}", wrong_type.errors);
     let ok = check(route("NAMES_LISTED"));
-    assert!(!fires(&ok, ErrorCode::EmitPayloadNotProduced), "control: result as the list it is: {:?}", ok.errors);
+    assert!(!fires(&ok, ErrorCode::EmitPayloadNotProduced), "control: value as the list it is: {:?}", ok.errors);
 }
 
 #[test]

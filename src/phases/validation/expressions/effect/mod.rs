@@ -19,8 +19,6 @@ mod fetch;
 mod keyed_call;
 mod operator_args;
 mod option_since;
-mod os_watch;
-mod program_eval;
 mod set;
 mod typed_args;
 mod utils;
@@ -30,10 +28,7 @@ pub(crate) use browser_calls::{validate_browser_calls, validate_dispatch_residen
 pub(crate) use emit_declaration::validate_effect;
 pub(crate) use emit_declaration::{collect_declared_emits, nested_effects, scope_let_locals};
 pub(crate) use fetch::{parse_fetch_include_literals, resolve_fetch_include_field};
-use keyed_call::CallKeyFacts;
 pub(crate) use operator_args::{validate_operator_arg_types, validate_operator_arg_types_under};
-pub(crate) use os_watch::validate_os_effect;
-pub(crate) use program_eval::validate_program_eval;
 pub(crate) use set::{
     entity_field_type_map, expr_return_incompatible_given, expr_return_incompatible_in_ctx,
     validate_set_required_field_from_optional_knob, validate_set_return_type,
@@ -42,7 +37,7 @@ pub(crate) use set::{
 pub(crate) use typed_args::needs_declaration;
 pub use typed_args::record_declared_shapes;
 pub use utils::effect_operators;
-pub(crate) use utils::{extract_emit_object_ref, persist_entity_index};
+pub(crate) use utils::persist_entity_index;
 
 /// The shape an `expects entity` promises for `name`, when no orbital declares an entity of that name.
 fn expected_entity_shape<'a>(
@@ -769,7 +764,6 @@ pub(crate) fn collect_payload_field_types(
 /// Information about a declared emit
 #[derive(Clone)]
 pub(crate) struct DeclaredEmit {
-    pub(crate) event: String,
     #[allow(dead_code)] // collected + constructed by tests; not read by validators yet
     pub(crate) payload_fields: Vec<String>,
 }
@@ -926,65 +920,4 @@ mod per_event_payload_tests {
             "the emit keeps its own payload type"
         );
     }
-}
-
-/// `orb validate --final`: in a finished program a `cancel-call` on a `CallKey` (or a list of them) must have a keyed
-/// call whose `key:` is itself `CallKey`-typed somewhere in the program. The type is how the key crosses orbitals:
-/// the cast made it, the event payload carries it, the call runs under it. An atom validated alone is exempt, because
-/// the composing program supplies the call; this is where that promise is checked.
-pub(crate) fn validate_final_cancel_keys(schema: &OrbitalSchema) -> ValidationResult {
-    let entity_definitions: HashMap<String, EntityDefinition> = schema
-        .orbitals
-        .iter()
-        .flat_map(|o| std::iter::once(&o.entity).chain(o.auxiliary_entities.iter().flatten()))
-        .filter_map(|e| e.as_inline().map(|def| (def.name.clone(), def.clone())))
-        .collect();
-    let mut facts = CallKeyFacts::default();
-    let guaranteed = GuaranteedPayloads::new();
-    for (trait_def, path) in super::inline_traits(schema) {
-        let scopes = TraitScopes::new(schema, trait_def, &entity_definitions, &guaranteed);
-        for (i, transition) in trait_def.state_machine.transitions.iter().enumerate() {
-            let payload = scopes.payload_for(&transition.event);
-            let types = scopes.types_for(schema, trait_def, &transition.event);
-            let ctx = set::ExprReturnCtx {
-                entity: &scopes.entity_field_types,
-                payload: &payload,
-                types: Some(&types),
-                schema: Some(schema),
-            };
-            for (j, effect) in transition.effects.iter().flatten().enumerate() {
-                let effect_path =
-                    format!("{}.stateMachine.transitions[{}].effects[{}]", path, i, j);
-                keyed_call::collect_call_key_facts(effect, &effect_path, &ctx, &mut facts);
-            }
-        }
-        for (i, tick) in trait_def.ticks.iter().flatten().enumerate() {
-            let ctx = set::ExprReturnCtx {
-                entity: &scopes.entity_field_types,
-                payload: &scopes.payload_field_types,
-                types: Some(&scopes.tick_types),
-                schema: Some(schema),
-            };
-            for (j, effect) in tick.effects.iter().enumerate() {
-                let effect_path = format!("{}.ticks[{}].effects[{}]", path, i, j);
-                keyed_call::collect_call_key_facts(effect, &effect_path, &ctx, &mut facts);
-            }
-        }
-    }
-    let mut result = ValidationResult::new();
-    if facts.call_key_calls == 0 {
-        for site in &facts.typed_cancels {
-            result.add_error(
-                super::ValidationError::error(
-                    super::ErrorCode::CancelCallKeyNeverCalled,
-                    site,
-                    "this `cancel-call` names a `CallKey`, but no keyed call in the finished program runs under a `CallKey`-typed `key:`, so it can never abort anything",
-                )
-                .with_suggestion(
-                    "Key the call it should abort with the same `CallKey` (`key: <a CallKey field or payload member>`, or `key: (as <string> CallKey)`)",
-                ),
-            );
-        }
-    }
-    result
 }

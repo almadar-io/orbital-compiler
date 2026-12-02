@@ -311,13 +311,3 @@ pub(crate) fn persist_entity_index(arr: &[SExpression]) -> usize {
     }
 }
 
-/// Extract the `emit:` object from a trailing options SExpression::Object.
-/// Returns None if the map has no `emit` key or if `emit` is not an object.
-pub(crate) fn extract_emit_object_ref(
-    options: &orbital_core_base::schema::SObject,
-) -> Option<&orbital_core_base::schema::SObject> {
-    match options.get("emit")? {
-        SExpression::Object(obj) => Some(&**obj),
-        _ => None,
-    }
-}
