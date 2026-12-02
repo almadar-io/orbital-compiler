@@ -162,22 +162,59 @@ impl InlineContext {
         }
     }
 
-    pub(crate) fn trait_origin(&self, td: &orbital_core_base::schema::TraitDefinition, alias: &str) -> Option<crate::loader::SourceTraitOrigin> {
-        let source_id = td.source_declaration.as_ref().map(|s| &s.trait_id).or(td.id.as_ref())?;
-        let source_path = self.aliases.get(alias).and_then(|entry| entry.source_path.clone());
+    pub(crate) fn trait_origin(
+        &self,
+        td: &orbital_core_base::schema::TraitDefinition,
+        alias: &str,
+    ) -> Option<crate::loader::SourceTraitOrigin> {
+        let source_id = td
+            .source_declaration
+            .as_ref()
+            .map(|s| &s.trait_id)
+            .or(td.id.as_ref())?;
+        let source_path = self
+            .aliases
+            .get(alias)
+            .and_then(|entry| entry.source_path.clone());
         if let Some(path) = source_path.as_ref() {
-            if let Some(origin) = td.id.as_ref().and_then(|id| self.trait_origins.borrow().get(&(path.clone(), id.clone())).cloned()) { return Some(origin); }
+            if let Some(origin) = td.id.as_ref().and_then(|id| {
+                self.trait_origins
+                    .borrow()
+                    .get(&(path.clone(), id.clone()))
+                    .cloned()
+            }) {
+                return Some(origin);
+            }
         }
         Some(crate::loader::SourceTraitOrigin {
             root_callsite: None,
             trait_id: source_id.clone(),
             source_path,
+            composed_at: None,
         })
     }
 
-    pub(crate) fn record_trait_origin(&self, td: &orbital_core_base::schema::TraitDefinition, origin: Option<crate::loader::SourceTraitOrigin>) {
+    pub(crate) fn record_composed_trait_origin(
+        &self,
+        td: &orbital_core_base::schema::TraitDefinition,
+        origin: Option<crate::loader::SourceTraitOrigin>,
+    ) {
+        let composed_at = self.current_source_path.clone().zip(td.id.clone());
+        self.record_trait_origin(
+            td,
+            origin.map(|o| crate::loader::SourceTraitOrigin { composed_at, ..o }),
+        );
+    }
+
+    pub(crate) fn record_trait_origin(
+        &self,
+        td: &orbital_core_base::schema::TraitDefinition,
+        origin: Option<crate::loader::SourceTraitOrigin>,
+    ) {
         if let (Some(path), Some(id), Some(origin)) = (&self.current_source_path, &td.id, origin) {
-            self.trait_origins.borrow_mut().insert((path.clone(), id.clone()), origin);
+            self.trait_origins
+                .borrow_mut()
+                .insert((path.clone(), id.clone()), origin);
         }
     }
 
@@ -382,7 +419,12 @@ impl InlineContext {
     }
 
     /// The orbital that owns an imported trait (same matching as [`Self::get_expects_for_trait_orbital`]).
-    pub(crate) fn get_trait_orbital(&self, alias: &str, trait_name: &str, trait_ref_id: Option<&str>) -> Option<&Orbital> {
+    pub(crate) fn get_trait_orbital(
+        &self,
+        alias: &str,
+        trait_name: &str,
+        trait_ref_id: Option<&str>,
+    ) -> Option<&Orbital> {
         let entry = self.aliases.get(alias)?;
         Self::find_orbital_for_trait(entry, trait_name, trait_ref_id).map(|(orbital, _)| orbital)
     }
@@ -621,7 +663,10 @@ impl InlineContext {
                 })
         };
         let declares_trait = |orbital: &Orbital, name: &str| {
-            orbital.traits.iter().any(|t| matches!(t, TraitReference::Inline(td) if td.name == name))
+            orbital
+                .traits
+                .iter()
+                .any(|t| matches!(t, TraitReference::Inline(td) if td.name == name))
         };
         let home = entry
             .orbitals
@@ -636,7 +681,11 @@ impl InlineContext {
             if a == alias && home.is_some_and(|h| &h.name == name) {
                 continue;
             }
-            let Some(orbital) = self.aliases.get(a).and_then(|e| e.orbitals.iter().find(|o| &o.name == name)) else {
+            let Some(orbital) = self
+                .aliases
+                .get(a)
+                .and_then(|e| e.orbitals.iter().find(|o| &o.name == name))
+            else {
                 continue;
             };
             if let Some(def) = declared(orbital) {
@@ -646,9 +695,14 @@ impl InlineContext {
         let Some((first_alias, first_name, first)) = found.first() else {
             return Ok(None);
         };
-        let shape = |d: &EntityDefinition| serde_json::to_value(&d.fields).expect("fields serialize");
+        let shape =
+            |d: &EntityDefinition| serde_json::to_value(&d.fields).expect("fields serialize");
         let first_shape = shape(first);
-        if let Some((second_alias, second_name, _)) = found.iter().skip(1).find(|(_, _, d)| shape(d) != first_shape) {
+        if let Some((second_alias, second_name, _)) = found
+            .iter()
+            .skip(1)
+            .find(|(_, _, d)| shape(d) != first_shape)
+        {
             return Err(InlineError::AmbiguousSiblingEntity {
                 entity: bound.to_string(),
                 first: format!("{first_alias}.orbitals.{first_name}"),
