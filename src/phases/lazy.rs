@@ -478,6 +478,10 @@ pub fn resolve_program_with_path(
     }
     let inline = program_inline(options);
     let mut lazy = split_lazy_and_resolve_in(&mut schema, options, &inline, source_path)?;
+    // A collecting session answers the program's own references: those its lazy behaviors resolved are not the program's.
+    if let Some(session) = &inline.session {
+        session.take_references();
+    }
     let mut schema = resolve_schema_with_inline(schema, options, &inline, source_path)?;
     super::reflect::fold_program(&mut schema, &mut lazy, source_path)?;
     Ok((schema, lazy))

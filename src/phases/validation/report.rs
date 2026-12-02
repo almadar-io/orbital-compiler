@@ -340,6 +340,12 @@ fn catalog_findings(schema: &OrbitalSchema, path: &Path) -> Vec<Finding> {
         .collect()
 }
 
+/// The `ORB_I18N_*` findings alone for one lowered program, checked against the catalogs beside `path`, as
+/// [`validate_parsed`] reports them: no inline and no validator runs.
+pub fn catalog_report(schema: &OrbitalSchema, path: &Path) -> Report {
+    Report { errors: catalog_findings(schema, path), ..Report::default() }
+}
+
 struct Core {
     errors: Vec<Finding>,
     warnings: Vec<Finding>,
