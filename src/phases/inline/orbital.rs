@@ -2597,7 +2597,7 @@ fn rewrite_role_literals_in_trait(
 /// the just-renamed `.entity`. A target missing from `entity_ids` (should not
 /// happen within one materialized closure) drops the id sibling rather than
 /// leaving it dangling — `entityId` is optional (pre-Phase-7).
-fn rename_relation_targets_in_fields(
+pub(super) fn rename_relation_targets_in_fields(
     fields: &mut [FieldDefinition],
     entity_subs: &orbital_core_base::collections::IndexMap<String, String>,
     entity_ids: &orbital_core_base::collections::IndexMap<String, String>,

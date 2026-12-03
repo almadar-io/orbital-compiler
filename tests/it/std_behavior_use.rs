@@ -925,3 +925,72 @@ fn callsite_capture_types_the_composing_payload_when_the_atom_is_composed_as_an_
 fn callsite_capture_of_an_undeclared_payload_field_has_the_same_verdict_composed_and_uncomposed() {
     assert_eq!(callsite_capture_errors("nope", None), callsite_capture_errors("nope", Some(CALLSITE_APP)));
 }
+
+const REBIND_AUX_BASE: &str = r#"app runs-base [version: "1.0.0"]
+orbital RunsOrbital {
+  entity Run [persistent: runs] {
+    @read none "test fixture"
+    @create none "test fixture"
+    id : string!
+    title : string = ""
+  }
+  entity RunStep [persistent: runSteps] {
+    @read none "test fixture"
+    @create none "test fixture"
+    id : string!
+    runId : Run!
+  }
+  trait RunBrowse -> @rebindable Run {
+    initial: idle
+    state idle {
+      INIT -> idle
+        (fetch RunStep { limit: 10, emit: { success: STEPS_LOADED, failure: STEPS_FAILED } })
+      STEPS_LOADED -> idle
+      STEPS_FAILED -> idle
+    }
+  }
+  page "/runs" -> RunBrowse
+}
+"#;
+
+const REBIND_AUX_APP: &str = r#"app runs-app [version: "1.0.0"]
+uses Base from "./runs-base"
+orbital HostOrbital {
+  entity HostRun [persistent: hostRuns] {
+    @read none "test fixture"
+    @create none "test fixture"
+    id : string!
+    title : string = ""
+  }
+  trait History = Base.traits.RunBrowse -> HostRun {}
+  page "/history" -> History
+}
+"#;
+
+fn carried_run_step_target(app: &str) -> Option<String> {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("runs-base.lolo"), REBIND_AUX_BASE).unwrap();
+    let entry = dir.path().join("runs-app.lolo");
+    std::fs::write(&entry, app).unwrap();
+    let mut schema = orbital_test_support::lower_lolo_file(&entry).expect("source lowers");
+    inline_schema(&mut schema, &std_inline_config(), Some(&entry)).expect("inline must succeed");
+    schema.orbitals[0]
+        .auxiliary_entities
+        .iter()
+        .flatten()
+        .filter_map(|e| e.as_inline())
+        .find(|e| e.name == "RunStep")
+        .and_then(|e| e.fields.iter().find(|f| f.name.as_deref() == Some("runId")))
+        .and_then(|f| f.relation.as_ref())
+        .map(|r| r.entity.clone())
+}
+
+/// G-ORB-679: a trait rebound from its atom's entity to the consumer's carries the atom's other entities it reads;
+/// a relation on such a carried entity that targets the rebound entity follows the rebind.
+#[test]
+fn a_rebound_traits_carried_entity_relation_follows_the_rebind() {
+    let unbound = REBIND_AUX_APP.replace(" -> HostRun {}", " {}");
+    assert_ne!(unbound, REBIND_AUX_APP);
+    assert_eq!(carried_run_step_target(&unbound).as_deref(), Some("Run"), "control: no rebind keeps the atom's target");
+    assert_eq!(carried_run_step_target(REBIND_AUX_APP).as_deref(), Some("HostRun"));
+}

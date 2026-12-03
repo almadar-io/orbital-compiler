@@ -1217,7 +1217,7 @@ fn check_field_ref_names(
     };
     let expected = element.and_then(|element| orbital_core_base::ir::types::field_shape(element).ok());
     let fits = |actual: &OrbitalOirType| match &expected {
-        Some(expected) => orbital_core_base::type_compat::assignable(actual, expected),
+        Some(expected) => orbital_core_base::type_compat::assignable(actual.effective(true).0, expected),
         None => true,
     };
     let mut valid: Vec<String> = fields
@@ -2981,6 +2981,41 @@ mod reference_binding_type_tests {
         let tags = r#"{ "name": "Tags", "entity": { "name": "Tag", "fields": [{ "name": "name", "type": "string" }, { "name": "weight", "type": "number" }, { "name": "owner", "type": "relation", "relation": { "entity": "Contact", "cardinality": "one" } }] }, "traits": [] }"#;
         let end = with_relation.rfind("]\n    }").expect("the orbitals list ends the schema");
         format!("{}, {tags}{}", &with_relation[..end], &with_relation[end..])
+    }
+
+    fn relation_field_knob_schema(named: &str, nullable: bool) -> String {
+        let config = format!(
+            r#""through": {{ "type": "field", "record": "@entity", "items": {{ "type": "relation", "relation": {{ "entity": "Tag" }} }}, "default": "{named}" }}"#
+        );
+        let schema = field_knob_schema(&config, "");
+        let with_relation = schema.replace(
+            r#"{ "name": "name", "type": "string" },"#,
+            &format!(
+                r#"{{ "name": "name", "type": "string" }}, {{ "name": "tag", "type": "relation", "nullable": {nullable}, "relation": {{ "entity": "Tag", "cardinality": "one" }} }},"#
+            ),
+        );
+        assert_ne!(with_relation, schema);
+        let tags = r#"{ "name": "Tags", "entity": { "name": "Tag", "fields": [{ "name": "name", "type": "string" }] }, "traits": [] }"#;
+        let end = with_relation.rfind("]\n    }").expect("the orbitals list ends the schema");
+        format!("{}, {tags}{}", &with_relation[..end], &with_relation[end..])
+    }
+
+    /// G-ORB-680: a knob names a field, so the named relation's nullability is not part of the match.
+    #[test]
+    fn a_relation_field_knob_accepts_an_optional_relation() {
+        let required = run(&relation_field_knob_schema("tag", false));
+        assert!(no_field_ref_errors(&required), "control: a required relation: {:?}", required.errors);
+
+        let optional = run(&relation_field_knob_schema("tag", true));
+        assert!(no_field_ref_errors(&optional), "an optional relation to the same entity: {:?}", optional.errors);
+
+        let wrong_kind = run(&relation_field_knob_schema("age", false));
+        assert_eq!(
+            field_ref_errors(&wrong_kind, ErrorCode::ConfigFieldRefTypeMismatch).len(),
+            1,
+            "edge: a number field is still no relation: {:?}",
+            wrong_kind.errors
+        );
     }
 
     #[test]
