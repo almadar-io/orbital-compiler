@@ -63,8 +63,8 @@ pub(crate) use r#trait::{collect_sibling_trait_refs, sibling_trait_refs_of};
 // references — re-exported so `phases::validation` (W4-R) can name them.
 use orbital::{
     derive_materialized_id, effective_page_remap, fold_declared_config_override,
-    materialized_primary_entity, materialized_trait_subs, only_closure, resolve_orbital_reference,
-    SiblingImportInfo,
+    materialized_primary_entity, materialized_trait_subs, only_closure, rename_relation_targets_in_fields,
+    resolve_orbital_reference, SiblingImportInfo,
 };
 pub use orbital::{OrbitalRefDiagnostic, UsesConfigSite};
 pub(crate) use orbital::expected_entity_names;
@@ -2835,11 +2835,19 @@ fn inline_orbital(
                     // same-named entity wins (`seen_aux_names`).
                     let source_primary =
                         ctx.get_entity_for_trait_orbital(&alias, &name, ref_id.as_deref());
-                    for aux_entity in ctx
+                    let rebind_subs: orbital_core_base::collections::IndexMap<String, String> =
+                        match (natural_bound_entity.as_ref(), linked_entity.as_deref()) {
+                            (Some(natural), Some(to)) if natural.name != to => {
+                                std::iter::once((natural.name.clone(), to.to_string())).collect()
+                            }
+                            _ => Default::default(),
+                        };
+                    for mut aux_entity in ctx
                         .get_aux_entities_for_trait_orbital(&alias, &name, ref_id.as_deref())
                         .into_iter()
                         .chain(source_primary)
                     {
+                        rename_relation_targets_in_fields(&mut aux_entity.fields, &rebind_subs, consumer_entity_ids);
                         // An explicit rebind names the entity this trait binds — the consumer's
                         // own or a sibling's, resolved by the rebind merge above. A same-named
                         // source copy must not travel: it would shadow that entity by name.
