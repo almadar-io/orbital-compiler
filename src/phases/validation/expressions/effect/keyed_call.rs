@@ -8,10 +8,6 @@ use super::super::{ErrorCode, ValidationError, ValidationResult};
 use super::set::ExprReturnCtx;
 use orbital_core_base::schema::{OrbitalSchema, SExpression};
 
-/// The `emit` slots a keyed call may declare (`onMessage` is accepted as the
-/// camelCase spelling of `on_message`).
-pub(super) const KEYED_CALL_EMIT_KEYS: [&str; 4] = ["success", "failure", "onMessage", "cancelled"];
-
 /// Operator heads that start a keyed call.
 pub(super) const KEYED_CALL_OPERATORS: [&str; 1] = ["call-service"];
 
@@ -123,58 +119,6 @@ fn is_call_key_typed(expr: &SExpression, ctx: &ExprReturnCtx<'_>) -> bool {
         Some(OirType::CallKey) => true,
         Some(OirType::Array { inner }) => matches!(*inner, OirType::CallKey),
         _ => false,
-    }
-}
-
-/// What one finished program does with `CallKey`s: the sites that cancel one, and how many keyed calls run under a
-/// `CallKey`-typed `key:`.
-#[derive(Default)]
-pub(crate) struct CallKeyFacts {
-    pub(crate) typed_cancels: Vec<String>,
-    pub(crate) call_key_calls: usize,
-}
-
-/// Records into `facts` every typed `cancel-call` and every `CallKey`-keyed call inside `expr`, at any depth.
-pub(super) fn collect_call_key_facts(
-    expr: &SExpression,
-    path: &str,
-    ctx: &ExprReturnCtx<'_>,
-    facts: &mut CallKeyFacts,
-) {
-    match expr {
-        SExpression::Array(arr) => {
-            if let Some(SExpression::String(head)) = arr.first() {
-                if head == "cancel-call"
-                    && arr.get(1).is_some_and(|arg| is_call_key_typed(arg, ctx))
-                {
-                    facts.typed_cancels.push(path.to_string());
-                }
-                let options = if KEYED_CALL_OPERATORS.contains(&head.as_str()) {
-                    trailing_options(arr)
-                } else if ON_DEVICE_OPERATORS.contains(&head.as_str()) {
-                    match arr.last() {
-                        Some(SExpression::Object(o)) => Some(&**o),
-                        _ => None,
-                    }
-                } else {
-                    None
-                };
-                if let Some(key) = options.and_then(declared_key) {
-                    if is_call_key_typed(key, ctx) && !matches!(key, SExpression::Null) {
-                        facts.call_key_calls += 1;
-                    }
-                }
-            }
-            for item in arr {
-                collect_call_key_facts(item, path, ctx, facts);
-            }
-        }
-        SExpression::Object(obj) => {
-            for value in obj.values() {
-                collect_call_key_facts(value, path, ctx, facts);
-            }
-        }
-        _ => {}
     }
 }
 

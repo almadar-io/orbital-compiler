@@ -4058,10 +4058,10 @@ pub(super) fn merge_expectation(into: &mut Vec<ExpectDeclaration>, incoming: Exp
                 *existing_browser |= browser;
                 *existing_own |= own;
                 for (slot, incoming) in [
-                    (existing_read, read_policy),
-                    (existing_create, create_policy),
-                    (existing_update, update_policy),
-                    (existing_delete, delete_policy),
+                    (&mut *existing_read, read_policy),
+                    (&mut *existing_create, create_policy),
+                    (&mut *existing_update, update_policy),
+                    (&mut *existing_delete, delete_policy),
                 ] {
                     if slot.is_none() {
                         *slot = incoming;
@@ -4075,6 +4075,13 @@ pub(super) fn merge_expectation(into: &mut Vec<ExpectDeclaration>, incoming: Exp
                     waivers.create_server = waivers.create_server.take().or(incoming.create_server);
                     waivers.update = waivers.update.take().or(incoming.update);
                     waivers.delete = waivers.delete.take().or(incoming.delete);
+                    // `@<op> anyone` is a rule of its own: a contributor's opens an operation the expectation leaves unstated.
+                    waivers.create_anyone |= incoming.create_anyone
+                        && existing_create.is_none()
+                        && waivers.create.is_none()
+                        && waivers.create_server.is_none();
+                    waivers.update_anyone |= incoming.update_anyone && existing_update.is_none() && waivers.update.is_none();
+                    waivers.delete_anyone |= incoming.delete_anyone && existing_delete.is_none() && waivers.delete.is_none();
                 }
                 // Every contributor's invariants are owed.
                 for invariant in invariants.into_iter().flatten() {
@@ -4248,6 +4255,22 @@ mod tests {
             "kind": "transition", "traitName": "Wallet", "from": "idle", "event": "SPEND", "to": "active" })).unwrap();
         merge_expectation(&mut other, control);
         assert_eq!(other.len(), 2, "control: a different edge is its own expectation");
+    }
+
+    /// EXEC-FIELD-4: an `@<op> anyone` a contributor states survives the merge of `expects entity` declarations, and
+    /// never overrides what the expectation already states for that operation.
+    #[test]
+    fn a_contributors_anyone_survives_the_merge_and_never_overrides_a_stated_operation() {
+        let entity = |waivers: serde_json::Value| -> ExpectDeclaration {
+            from_json_value(&serde_json::json!({ "kind": "entity", "name": "Ticket", "access_waivers": waivers })).unwrap()
+        };
+        let mut into = Vec::new();
+        merge_expectation(&mut into, entity(serde_json::json!({ "update": "kept as written" })));
+        merge_expectation(&mut into, entity(serde_json::json!({ "create_anyone": true, "update_anyone": true })));
+        let merged = serde_json::to_value(&into[0]).unwrap();
+        assert_eq!(merged["access_waivers"]["create_anyone"], serde_json::json!(true), "{merged}");
+        assert!(merged["access_waivers"].get("update_anyone").is_none(), "the stated `@update none` wins: {merged}");
+        assert_eq!(merged["access_waivers"]["update"], serde_json::json!("kept as written"));
     }
 
     #[test]

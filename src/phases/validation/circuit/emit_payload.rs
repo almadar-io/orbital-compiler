@@ -2605,7 +2605,7 @@ mod tests {
             .map(|(n, t)| format!(r#"{{ "name": "{n}", "type": "{t}" }}"#))
             .collect();
         format!(
-            r#"{{ "event": "Ticked", "payloadSchema": [{{ "name": "result", "type": "object", "properties": [{{ "name": "ran", "type": "{result_type}", "properties": [{}] }}] }}] }}"#,
+            r#"{{ "event": "Ticked", "payloadSchema": [{{ "name": "value", "type": "object", "properties": [{{ "name": "ran", "type": "{result_type}", "properties": [{}] }}] }}] }}"#,
             members.join(", ")
         )
     }
@@ -2622,7 +2622,7 @@ mod tests {
         );
         let found = nested_findings(&check(&emit, TICK));
         assert_eq!(found.len(), 1, "{found:?}");
-        assert!(found[0].contains("'result.ran[].guarded'"), "{found:?}");
+        assert!(found[0].contains("'value.ran[].guarded'"), "{found:?}");
     }
 
     #[test]
@@ -2658,25 +2658,18 @@ mod tests {
     }
 
     #[test]
-    fn an_agent_port_op_carries_its_result_as_text_and_a_program_op_does_not() {
+    fn no_program_op_answers_text_beside_its_value() {
         let dispatch =
             r#"["program/dispatch", "Api.Hook.CALLED", {}, { "emit": { "success": "Ticked" } }]"#;
         let emit =
             r#"{ "event": "Ticked", "payloadSchema": [{ "name": "text", "type": "string" }] }"#;
-        assert_eq!(
-            nested_findings(&check(emit, dispatch)),
-            Vec::<String>::new()
-        );
-        assert_eq!(
-            nested_findings(&check(emit, TICK)).len(),
-            1,
-            "control: program/tick answers no text"
-        );
+        assert_eq!(nested_findings(&check(emit, dispatch)).len(), 1);
+        assert_eq!(nested_findings(&check(emit, TICK)).len(), 1);
     }
 
     #[test]
     fn a_program_op_whose_return_type_names_an_unspelled_type_is_not_judged() {
-        let schema = r#"{ "event": "Ticked", "payloadSchema": [{ "name": "result", "type": "[Anything]", "properties": [{ "name": "whatever", "type": "string" }] }] }"#;
+        let schema = r#"{ "event": "Ticked", "payloadSchema": [{ "name": "value", "type": "[Anything]", "properties": [{ "name": "whatever", "type": "string" }] }] }"#;
         assert_eq!(
             nested_findings(&check(schema, CATALOG)),
             Vec::<String>::new()

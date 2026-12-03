@@ -2,8 +2,7 @@
 
 use super::super::{ErrorCode, PageInitPayload, ValidationError, ValidationResult};
 use super::{
-    effect_operators, extract_emit_object_ref, validate_os_effect, validate_program_eval,
-    validate_set_return_type, validate_set_value_type, DeclaredEmit, EntityFieldMeta,
+    effect_operators, validate_set_return_type, validate_set_value_type, DeclaredEmit, EntityFieldMeta,
 };
 use crate::embedded::ServiceRegistryData;
 use orbital_core_base::schema::{EntityDefinition, OrbitalSchema, SExpression, TraitDefinition};
@@ -22,7 +21,6 @@ pub(crate) fn collect_declared_emits(trait_def: &TraitDefinition) -> Vec<Declare
                 .unwrap_or_default();
 
             declared.push(DeclaredEmit {
-                event: emit.event.clone(),
                 payload_fields,
             });
         }
@@ -412,11 +410,7 @@ pub(crate) fn validate_effect_in(
         result.merge(validate_leaf_effect(
             effect,
             path,
-            known_entities,
             entity_definitions,
-            page_init_payloads,
-            service_registry,
-            declared_emits,
             entity_field_types,
             payload_field_types,
             payload_shapes,
@@ -427,14 +421,8 @@ pub(crate) fn validate_effect_in(
         return result;
     };
 
-    let value = |expr: &SExpression, result: &mut ValidationResult| {};
     let mut scoped = None;
     match head {
-        "if" | "when" => {
-            if let Some(cond) = arr.get(1) {
-                value(cond, &mut result);
-            }
-        }
         "let" => {
             scoped = scope_let_locals(
                 arr,
@@ -442,7 +430,7 @@ pub(crate) fn validate_effect_in(
                 entity_field_types,
                 payload_field_types,
                 schema,
-                &mut |bound| value(bound, &mut result),
+                &mut |_| {},
             );
         }
         _ => {}
@@ -473,11 +461,7 @@ pub(crate) fn validate_effect_in(
 fn validate_leaf_effect(
     effect: &SExpression,
     path: &str,
-    known_entities: &HashSet<String>,
     entity_definitions: &HashMap<String, EntityDefinition>,
-    page_init_payloads: &HashMap<String, PageInitPayload>,
-    service_registry: &ServiceRegistryData,
-    declared_emits: Option<&[DeclaredEmit]>,
     // SET-EMITS-PAYLOAD + ENUM-UNENFORCED backstop inputs: the linked entity's
     // per-field metadata (type + enum members) and the trait's declared payload
     // field types (`{ name -> type }`).
@@ -554,42 +538,15 @@ fn validate_leaf_effect(
                         );
                     }
                     "send-server" => {}
-                    "program/eval" => {
-                        result.merge(validate_program_eval(arr, path, declared_emits));
-                    }
+                    "program/eval" => {}
                     os_op
                         if orbital_core_base::language::registry::os_host_effects()
-                            .any(|name| name == os_op) =>
-                    {
-                        result.merge(validate_os_effect(os_op, arr, path, declared_emits));
-                    }
-                    browser_op if browser_op.starts_with("browser/") => {
-                        // Client device effects (file picker / clipboard /
-                        // geolocation). One-shot host calls carrying a trailing
-                        // `{ emit: { success, failure } }` envelope — validate
-                        // that the emit targets are declared events, mirroring
-                        // the os/watch-* arm but with success/failure keys.
-                        for arg in arr.iter().skip(1) {
-                            if let SExpression::Object(options) = arg {
-                                if let Some(emit_obj) = extract_emit_object_ref(options) {
-                                    let keys: &[&str] =
-                                        if matches!(browser_op, "browser/prompt" | "browser/embed")
-                                            || orbital_core_base::tab::TabOp::is_tab_effect(
-                                                browser_op,
-                                            )
-                                        {
-                                            &["success", "failure", "cancelled"]
-                                        } else {
-                                            &["success", "failure"]
-                                        };
-                                }
-                            }
-                        }
-                    }
+                            .any(|name| name == os_op) => {}
+                    browser_op if browser_op.starts_with("browser/") => {}
                     op if !effect_operators().contains(&op) => {
                         result.add_error(
                             ValidationError::error(
-                                ErrorCode::EffectUnknownType,
+                                ErrorCode::HeadUnknown,
                                 path,
                                 format!("Unknown effect operator: '{}'", op),
                             )
@@ -607,13 +564,6 @@ fn validate_leaf_effect(
         _ => {
             // Other forms are not effect-like, skip
         }
-    }
-
-    // I-8: nested call-service forms inside this effect's arguments get the
-    // same name/action/param checks the top-level form gets. The walk starts
-    // BELOW the top form so the arms above stay the single validators for it.
-    if let SExpression::Array(arr) = effect {
-        for arg in arr.iter().skip(1) {}
     }
 
     result

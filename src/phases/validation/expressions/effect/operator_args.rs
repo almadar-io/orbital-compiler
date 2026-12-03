@@ -629,13 +629,9 @@ mod tests {
     }
 
     #[test]
-    fn a_closed_shape_argument_names_a_missing_field_and_an_unknown_one() {
+    fn a_closed_shape_argument_names_an_unknown_field_and_lets_an_optional_one_go() {
         let missing = spawn_with(&SPAWN_OK.replace(r#", "detached": false"#, ""));
-        assert_eq!(missing.len(), 1, "{missing:?}");
-        assert!(
-            missing[0].contains("`detached`") && missing[0].contains("missing"),
-            "{missing:?}"
-        );
+        assert!(missing.is_empty(), "control: every spawn option is optional: {missing:?}");
         let unknown = spawn_with(&SPAWN_OK.replace(
             r#""detached": false"#,
             r#""detached": false, "shell": true"#,

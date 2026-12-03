@@ -3302,6 +3302,17 @@ fn resolve_type_arg_value(
 /// Recursive worker for `resolve_type_param_sentinels`. A field whose
 /// `field_type` is `"$<param>"` or `"[$<param>]"` is the sentinel; every
 /// other field's `properties` (if any) is walked for a nested sentinel.
+fn holds_param_sentinel(fields: &[PayloadField]) -> bool {
+    fields.iter().any(|f| {
+        f.field_type.starts_with('$')
+            || f.field_type.starts_with("[$")
+            || f.field_type == "@entity"
+            || f.field_type == "[@entity]"
+            || f.properties.as_deref().is_some_and(|nested| holds_param_sentinel(nested))
+            || f.items.as_deref().is_some_and(|item| holds_param_sentinel(std::slice::from_ref(item)))
+    })
+}
+
 fn resolve_sentinel_fields(
     fields: &mut [PayloadField],
     entity_def: Option<&EntityDefinition>,
@@ -3324,6 +3335,16 @@ fn resolve_sentinel_fields(
         {
             changed = true;
             continue;
+        }
+        if field.properties.as_deref().is_some_and(|nested| holds_param_sentinel(nested)) {
+            if let Some(nested) = field.properties.as_mut() {
+                changed |= resolve_sentinel_fields(nested, entity_def, subs, declared_names, entities_by_name);
+            }
+        }
+        if field.items.as_deref().is_some_and(|item| holds_param_sentinel(std::slice::from_ref(item))) {
+            if let Some(item) = field.items.as_mut() {
+                changed |= resolve_sentinel_fields(std::slice::from_mut(&mut **item), entity_def, subs, declared_names, entities_by_name);
+            }
         }
         // `@entity` — the bound-entity row SELF-reference. Semantically the
         // Entity-kind default without a parameter: substitute the trait's
@@ -5592,6 +5613,39 @@ mod payload_entity_marker_tests {
             payload_fields(&td)[0].items.is_none(),
             "the sentinel element is gone with the sentinel"
         );
+    }
+
+    /// G-ORBITAL-COMPILER-022: a type parameter nested inside an answer record (`value : { found, value : a }`) is
+    /// substituted like a top-level one, and a nested field naming no parameter is left as it was.
+    #[test]
+    fn a_type_parameter_nested_in_a_record_field_resolves_to_the_binding() {
+        use orbital_core_base::ir::OirType;
+        let mut td: TraitDefinition = from_json_value(&json!({
+            "name": "AnswerCache",
+            "typeParams": [ { "name": "e", "kind": "Type", "default": "string" } ],
+            "typeArgs": { "e": "number" },
+            "stateMachine": {
+                "states": [ { "name": "idle", "isInitial": true } ],
+                "events": [ { "key": "CACHE_READ", "payloadSchema": [
+                    { "name": "value", "type": "object", "properties": [
+                        { "name": "found", "type": "boolean" },
+                        { "name": "value", "type": "$e" },
+                        { "name": "values", "type": "[$e]", "items": { "name": "", "type": "$e" } }
+                    ] }
+                ] } ],
+                "transitions": []
+            }
+        }))
+        .expect("nested fixture deserializes");
+        assert!(resolve_type_param_sentinels(&mut td, None, &HashMap::new(), &BTreeMap::new()));
+        let outer = &payload_fields(&td)[0];
+        let nested = outer.properties.as_deref().expect("nested record kept");
+        let shape = |name: &str| {
+            orbital_core_base::ir::types::payload_field_shape(nested.iter().find(|f| f.name == name).expect("nested field")).unwrap()
+        };
+        assert_eq!(shape("value"), OirType::Number);
+        assert_eq!(shape("values"), OirType::array(OirType::Number));
+        assert_eq!(shape("found"), OirType::Boolean);
     }
 
     /// EDGE: a call-site binding that differs from the parameter's default wins on both sides.

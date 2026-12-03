@@ -27,7 +27,6 @@
 //! heuristics.
 
 use orbital_core_base::events::is_bus_excluded_event;
-use std::sync::Arc;
 use orbital_core_base::envelope::DELIVERY_REJECTED;
 use orbital_core_base::schema::{ListenSource, OrbitalSchema, SExpression, TraitDefinition, TraitReference};
 
@@ -464,6 +463,7 @@ fn collect_fired_with_knobs(
 mod tests {
     use orbital_core_base::json_value::{from_json_value};
     use super::*;
+    use std::sync::Arc;
     use orbital_core_base::schema::{
         EntityDefinition, EntityRef, Orbital, StateDefinition, StateMachine, StringOrArray,
         TransitionDefinition,

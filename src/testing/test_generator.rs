@@ -2,7 +2,6 @@
 //!
 //! Generates tests alongside application code for each backend.
 
-use orbital_core_base::json_value::{from_json_str};
 use orbital_core_base::ir::{OirEffect, OirEntity, OirModule, OirPage, OirTrait};
 use orbital_core_base::str_utils::to_snake_case;
 use std::path::PathBuf;

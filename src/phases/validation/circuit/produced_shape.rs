@@ -217,8 +217,8 @@ mod tests {
     fn the_selected_result_is_the_shape_the_event_is_judged_against() {
         let op = stepping();
         let members = |call: &[SExpression]| -> Vec<String> {
-            let payload = program_result_payload("program/step", call_has_key("program/step", call).expect("table"), op.result_for_call(call).unwrap(), &|_| None);
-            let result = payload.iter().find(|f| f.name == "result").expect("result");
+            let payload = program_result_payload(call_has_key("program/step", call).expect("table"), op.result_for_call(call).unwrap(), &|_| None);
+            let result = payload.iter().find(|f| f.name == "value").expect("value");
             result.properties.iter().flatten().map(|f| f.name.clone()).collect()
         };
         assert_eq!(members(&step_call(Some(r#"{"report":"raw"}"#))), ["steps", "success"]);
@@ -348,8 +348,8 @@ pub(super) fn scalar_field(name: &str, field_type: &str) -> PayloadField {
     }
 }
 
-/// A KEYED `call-service` success payload: the registry result record with
-/// `key: string` merged beside its fields (D-A82). Unkeyed calls and results
+/// A KEYED `call-service` success payload: the registry result record under `value`
+/// with `key: string` beside it (EXEC-QUEUE-10). Unkeyed calls and results
 /// that are not a known record carry no shape to check.
 fn keyed_call_service_payload(
     args: &[SExpression],
@@ -363,12 +363,14 @@ fn keyed_call_service_payload(
     if !keyed {
         return None;
     }
-    let mut fields: Vec<PayloadField> = registry
+    let record: Vec<PayloadField> = registry
         .response_shape(service, action)?
         .iter()
         .map(|f| scalar_field(&f.name, &f.field_type))
         .collect();
-    fields.push(scalar_field("key", "string"));
+    let mut value = scalar_field("value", "object");
+    value.properties = Some(record.into());
+    let mut fields = vec![value, scalar_field("key", "string")];
     fields.sort_by(|a, b| a.name.cmp(&b.name));
     Some(fields)
 }
@@ -518,7 +520,7 @@ fn produced_payload_for(
     if operator.effect.as_ref().and_then(|e| e.produces.as_ref()).is_none()
         && orbital_core_base::ir::is_substrate_operator(op_name)
     {
-        return Some(program_result_payload(op_name, keyed, operator.result_for_call(args)?, named_type));
+        return Some(program_result_payload(keyed, operator.result_for_call(args)?, named_type));
     }
     let produces = operator.effect.as_ref()?.produces.as_ref()?;
     let narrowed = narrow(op_name, args, produces)?;
@@ -545,12 +547,10 @@ fn produced_payload_for(
     }
 }
 
-/// A program-host or substrate op's success payload is `{ result }` (plus `text`, the result as JSON text, for an
-/// agent-port op, and the call's `key` when it has one), as the kernel's `completion_result` builds it; `result` is the
-/// operator's declared return type. A return type naming a type the table does not spell out is judged by the shape the
+/// A program-host or substrate op's success payload is `{ value }`, plus the call's `key` when it has one, as the
+/// kernel's `CompletionPayload::shape` builds it (EXEC-QUEUE-10); `value` is the operator's declared return type. A return type naming a type the table does not spell out is judged by the shape the
 /// program or the language declares for that name (`named_type`); a name neither declares is undecidable: `any`.
 fn program_result_payload(
-    op_name: &str,
     keyed: bool,
     return_type: &OperatorTypeRef,
     named_type: &dyn Fn(&str) -> Option<OirType>,
@@ -563,7 +563,7 @@ fn program_result_payload(
         nullable: None,
         additional_properties: open.then(|| orbital_core_base::value::Shared::new(scalar_field("", "any"))),
         values: None,
-        name: "result".to_string(),
+        name: "value".to_string(),
         field_type,
         required: None,
         description: None,
@@ -574,9 +574,6 @@ fn program_result_payload(
         items: None,
         relation: None,
     }];
-    if orbital_core_base::agent_ports::is_agent_port_operator(op_name) {
-        fields.push(scalar_field("text", "string"));
-    }
     if keyed {
         fields.push(scalar_field("key", "string"));
     }

@@ -15,10 +15,9 @@ pub(crate) use super::{
 
 use self::binding::validate_all_render_ui_bindings;
 pub(crate) mod node_fields;
-use self::sync::ExtraPatterns;
 
 use orbital_core_base::schema::row_route::parse_row_route;
-use orbital_core_base::schema::{EntityDefinition, OrbitalSchema, SExpression, TraitDefinition};
+use orbital_core_base::schema::{OrbitalSchema, SExpression, TraitDefinition};
 use std::collections::{HashMap, HashSet};
 
 // Pattern types and itemAction props are imported from sync::patterns
@@ -56,12 +55,7 @@ pub fn validate_all_render_ui(schema: &OrbitalSchema, ctx: &mut ValidationContex
     // Validate in orbital inline traits
     // Note: Traits are now only defined inline within orbitals, not at schema level.
     for (trait_def, path) in super::inline_traits(schema) {
-        let result = validate_trait_render_ui(
-            trait_def,
-            &path,
-            &ctx.entity_definitions,
-            ctx.extra_patterns.as_ref(),
-        );
+        let result = validate_trait_render_ui(trait_def, &path);
         ctx.merge(result);
     }
 
@@ -239,29 +233,15 @@ fn validate_collection_fields(schema: &OrbitalSchema, ctx: &mut ValidationContex
 /// Validate render_ui effects in a trait.
 /// Performs data flow analysis: tracks which entities are fetched across the state graph
 /// so that a state reachable from a fetch-state doesn't produce false positive warnings.
-pub fn validate_trait_render_ui(
-    trait_def: &TraitDefinition,
-    path: &str,
-    entity_definitions: &HashMap<String, EntityDefinition>,
-    extra_patterns: Option<&ExtraPatterns>,
-) -> ValidationResult {
+pub fn validate_trait_render_ui(trait_def: &TraitDefinition, path: &str) -> ValidationResult {
     let mut result = ValidationResult::new();
     let mut slots_per_transition: HashMap<usize, HashSet<String>> = HashMap::new();
 
     for (i, transition) in trait_def.state_machine.transitions.iter().enumerate() {
         if let Some(effects) = &transition.effects {
-            for (j, effect) in effects.iter().enumerate() {
-                let effect_path =
-                    format!("{}.stateMachine.transitions[{}].effects[{}]", path, i, j);
-
+            for effect in effects.iter() {
                 if is_render_ui_effect(effect) {
-                    let render_result = validate_render_ui_effect(
-                        effect,
-                        &effect_path,
-                        entity_definitions,
-                        extra_patterns,
-                        trait_def.linked_entity.as_deref(),
-                    );
+                    let render_result = validate_render_ui_effect(effect);
                     result.merge(render_result);
 
                     if let Some(slot) = extract_slot(effect) {
@@ -302,14 +282,8 @@ pub fn validate_trait_render_ui(
 }
 
 /// Validate a single render_ui effect
-pub fn validate_render_ui_effect(
-    effect: &SExpression,
-    path: &str,
-    entity_definitions: &HashMap<String, EntityDefinition>,
-    extra_patterns: Option<&ExtraPatterns>,
-    linked_entity: Option<&str>,
-) -> ValidationResult {
-    let mut result = ValidationResult::new();
+pub fn validate_render_ui_effect(effect: &SExpression) -> ValidationResult {
+    let result = ValidationResult::new();
 
     match effect {
         SExpression::Array(arr) if arr.len() >= 2 => {
@@ -453,8 +427,7 @@ mod tests {
             ),
         ].into());
 
-        let entity_defs = HashMap::new();
-        let result = validate_render_ui_effect(&effect, "test", &entity_defs, None, None);
+        let result = validate_render_ui_effect(&effect);
         assert!(result.is_valid(), "Errors: {:?}", result.errors);
     }
 
@@ -499,8 +472,7 @@ mod tests {
                 ("children", SExpression::Array(vec![cond].into())),
             ]),
         ].into());
-        let entity_defs = HashMap::new();
-        let result = validate_render_ui_effect(&effect, "test", &entity_defs, None, None);
+        let result = validate_render_ui_effect(&effect);
         assert!(
             !result
                 .errors
@@ -527,8 +499,7 @@ mod tests {
                 ("children", SExpression::Array(vec![cond].into())),
             ]),
         ].into());
-        let entity_defs = HashMap::new();
-        let result = validate_render_ui_effect(&effect, "test", &entity_defs, None, None);
+        let result = validate_render_ui_effect(&effect);
         assert!(
             !result
                 .errors
@@ -571,7 +542,7 @@ mod tests {
     }
 
     fn render_errors(effect: &SExpression) -> Vec<ValidationError> {
-        validate_render_ui_effect(effect, "test", &HashMap::new(), None, None).errors
+        validate_render_ui_effect(effect).errors
     }
 
     #[test]
@@ -643,8 +614,7 @@ mod tests {
                 ),
             ]),
         ].into());
-        let entity_defs = HashMap::new();
-        let result = validate_render_ui_effect(&effect, "test", &entity_defs, None, None);
+        let result = validate_render_ui_effect(&effect);
         assert!(
             !result
                 .errors
@@ -668,8 +638,7 @@ mod tests {
                 ("children", array_map("@entity.items", "item", badge)),
             ]),
         ].into());
-        let entity_defs = HashMap::new();
-        let result = validate_render_ui_effect(&effect, "test", &entity_defs, None, None);
+        let result = validate_render_ui_effect(&effect);
         assert!(
             !result
                 .errors
@@ -704,8 +673,7 @@ mod tests {
                     ("renderItem", lambda.clone()),
                 ]),
             ].into());
-            let entity_defs = HashMap::new();
-            let result = validate_render_ui_effect(&effect, "test", &entity_defs, None, None);
+            let result = validate_render_ui_effect(&effect);
             let renderitem_err = result.errors.iter().any(|e| {
                 (e.code == ErrorCode::RenderUIInvalidProp
                     || e.code == ErrorCode::RenderUIInvalidPattern)
@@ -757,8 +725,7 @@ mod tests {
             ),
         ].into());
 
-        let entity_defs = HashMap::new();
-        let result = validate_render_ui_effect(&effect, "test", &entity_defs, None, None);
+        let result = validate_render_ui_effect(&effect);
         // Should have no invalid prop errors
         assert!(
             !result
@@ -793,8 +760,7 @@ mod tests {
             ),
         ].into());
 
-        let entity_defs = HashMap::new();
-        let result = validate_render_ui_effect(&effect, "test", &entity_defs, None, None);
+        let result = validate_render_ui_effect(&effect);
         // Should have no invalid prop errors
         assert!(
             !result
@@ -976,7 +942,7 @@ mod tests {
             ),
         ].into());
 
-        let result = validate_render_ui_effect(&effect, "test", &entity_defs, None, None);
+        let result = validate_render_ui_effect(&effect);
         // Should have no field path errors
         assert!(
             !result
