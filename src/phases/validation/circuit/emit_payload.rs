@@ -1082,9 +1082,16 @@ fn produced_type_accepts(produced: &str, declared: &str) -> bool {
     if produced == declared {
         return true;
     }
+    if let (Some(p), Some(d)) = (list_element_type(produced), list_element_type(declared)) {
+        return produced_type_accepts(p, d);
+    }
     match produced {
         // Unresolvable produced side, or a genuinely open shape.
         "any" | "json" | "object" | "entity" => true,
+        // A type variable is bound per call and a union, literal or other non-value kind has no single tag:
+        // undecidable here, never a contradiction.
+        "var" | "union" | "literal" | "binding" | "sexpr" | "function" | "keyOf" | "fieldOf" | "shape"
+        | "entityRef" | "eventKey" | "uiSlot" | "patternType" => true,
         // A relation column stores an id; a payload may name the target entity
         // or type it as the id string.
         "relation" => true,

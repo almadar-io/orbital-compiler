@@ -236,6 +236,63 @@ mod tests {
     fn a_union_of_another_operator_is_still_undecidable() {
         assert!(narrow("fetch", &call("create"), &union_of_three()).is_none());
     }
+
+    fn parsed_call(json: &str) -> Vec<SExpression> {
+        let json: serde_json::Value = from_json_str(json).expect("a call");
+        match from_json_value::<SExpression>(&json).expect("an s-expression") {
+            SExpression::Array(items) => items.into_iter().collect(),
+            other => panic!("a call is an array, got {other:?}"),
+        }
+    }
+
+    fn produced(call: &[SExpression]) -> Vec<PayloadField> {
+        let SExpression::String(op) = &call[0] else { panic!("an operator") };
+        produced_payload(op.as_str(), call, &HashMap::new(), &ServiceRegistryData::default(), &|_| None)
+            .expect("table")
+            .expect("a decidable shape")
+    }
+
+    fn value_member(payload: &[PayloadField], member: &str) -> Option<bool> {
+        let value = payload.iter().find(|f| f.name == "value").expect("value");
+        value.properties.iter().flatten().find(|f| f.name == member).expect("member").required
+    }
+
+    fn spawn_call(stdout: &str) -> Vec<SExpression> {
+        parsed_call(&format!(
+            r#"["os/spawn","git",["status"],{{"stdout":{stdout}}},{{"key":"k","emit":{{"success":"SPAWNED","failure":"UNSPAWNED"}}}}]"#
+        ))
+    }
+
+    #[test]
+    fn a_spawn_whose_stdout_is_piped_produces_its_stdout_handle() {
+        let payload = produced(&spawn_call(r#""pipe""#));
+        assert_eq!(value_member(&payload, "stdout"), Some(true));
+        assert_eq!(value_member(&payload, "stdin"), Some(false), "control: a stream the call does not pipe may be left out");
+    }
+
+    #[test]
+    fn a_spawn_whose_stdout_is_inherited_may_omit_it() {
+        assert_eq!(value_member(&produced(&spawn_call(r#""inherit""#)), "stdout"), Some(false));
+        assert_eq!(value_member(&produced(&spawn_call(r#""@payload.mode""#)), "stdout"), Some(false), "edge: a computed mode");
+    }
+
+    #[test]
+    fn a_substrate_answer_declared_by_the_table_arrives_under_value_beside_the_key() {
+        let payload = produced(&parsed_call(
+            r#"["program/host-ask","clipboard/read",{"emit":{"success":"ASKED","failure":"UNASKED"}}]"#,
+        ));
+        let names: Vec<&str> = payload.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, ["value"], "{payload:?}");
+        assert_eq!(value_member(&payload, "answer"), Some(true));
+    }
+
+    #[test]
+    fn control_a_substrate_op_the_table_gives_no_answer_record_still_answers_its_return_type_under_value() {
+        let payload = produced(&parsed_call(
+            r#"["program/dispatch","App..GO",{},{"key":"d","emit":{"success":"DONE","failure":"FAILED"}}]"#,
+        ));
+        assert_eq!(payload.first().map(|f| f.name.as_str()), Some("value"), "{payload:?}");
+    }
 }
 
 /// Lower one `OperatorTypeRef` into the `(field_type, properties)` pair a
@@ -481,9 +538,12 @@ fn produced_payload_for(
     registry: &ServiceRegistryData,
     named_type: &dyn Fn(&str) -> Option<OirType>,
 ) -> Option<Vec<PayloadField>> {
-    if orbital_core_base::os::OsOp::from_name(op_name).is_some() {
+    if let Some(op) = orbital_core_base::os::OsOp::from_name(op_name) {
         let variant = if message_route {
             CallVariant::StdinStream
+        } else if op == orbital_core_base::os::OsOp::Spawn {
+            let (positional, _) = orbital_core_base::os::split_envelope(op, args.get(1..).unwrap_or_default()).ok()?;
+            CallVariant::Spawn(orbital_core_base::emit_contract::SpawnPiped::of_call(positional))
         } else {
             CallVariant::Plain
         };
@@ -523,10 +583,11 @@ fn produced_payload_for(
         return produced_to_fields(success_payload(op_name, CallVariant::PersistBefore(persist_action(args)?)));
     }
     let operator = get_operator(op_name)?;
-    if operator.effect.as_ref().and_then(|e| e.produces.as_ref()).is_none()
-        && orbital_core_base::ir::is_substrate_operator(op_name)
-    {
-        return Some(program_result_payload(keyed, operator.result_for_call(args)?, named_type));
+    if orbital_core_base::ir::is_substrate_operator(op_name) {
+        return match operator.effect.as_ref().and_then(|e| e.produces.as_ref()) {
+            None => Some(program_result_payload(keyed, operator.result_for_call(args)?, named_type)),
+            Some(produces) => Some(program_result_payload(keyed, &without_key(produces), named_type)),
+        };
     }
     let produces = operator.effect.as_ref()?.produces.as_ref()?;
     let narrowed = narrow(op_name, args, produces)?;
@@ -584,6 +645,20 @@ fn program_result_payload(
         fields.push(scalar_field("key", "string"));
     }
     fields
+}
+
+/// A substrate op's declared answer as its route reads it under `value`: the call's `key` sits beside it, not in it.
+fn without_key(produces: &OperatorTypeRef) -> OperatorTypeRef {
+    match produces {
+        OperatorTypeRef::Tagged(OperatorTypeRefKind::Object { fields, open, optional }) => {
+            OperatorTypeRef::Tagged(OperatorTypeRefKind::Object {
+                fields: fields.iter().filter(|(name, _)| name.as_str() != "key").map(|(n, t)| (n.clone(), t.clone())).collect(),
+                open: *open,
+                optional: optional.iter().filter(|name| name.as_str() != "key").cloned().collect(),
+            })
+        }
+        other => other.clone(),
+    }
 }
 
 /// `type_ref` with each bare name the table does not spell out replaced by the shape `named_type` declares for it;
