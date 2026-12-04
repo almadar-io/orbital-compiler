@@ -277,13 +277,12 @@ mod tests {
     }
 
     #[test]
-    fn a_substrate_answer_declared_by_the_table_arrives_under_value_beside_the_key() {
+    fn a_client_host_answer_reaches_its_route_as_the_tables_fields_not_under_value() {
         let payload = produced(&parsed_call(
             r#"["program/host-ask","clipboard/read",{"emit":{"success":"ASKED","failure":"UNASKED"}}]"#,
         ));
         let names: Vec<&str> = payload.iter().map(|f| f.name.as_str()).collect();
-        assert_eq!(names, ["value"], "{payload:?}");
-        assert_eq!(value_member(&payload, "answer"), Some(true));
+        assert_eq!(names, ["answer"], "{payload:?}");
     }
 
     #[test]
@@ -583,11 +582,13 @@ fn produced_payload_for(
         return produced_to_fields(success_payload(op_name, CallVariant::PersistBefore(persist_action(args)?)));
     }
     let operator = get_operator(op_name)?;
-    if orbital_core_base::ir::is_substrate_operator(op_name) {
-        return match operator.effect.as_ref().and_then(|e| e.produces.as_ref()) {
-            None => Some(program_result_payload(keyed, operator.result_for_call(args)?, named_type)),
-            Some(produces) => Some(program_result_payload(keyed, &without_key(produces), named_type)),
-        };
+    // A substrate op the table gives no answer record answers its return type under `value` (EXEC-QUEUE-10); one that
+    // declares `produces` runs on the client and its host's answer reaches the route as those fields plus `key`
+    // (EXEC-DIST-13, base `host_ask::return_route`).
+    if operator.effect.as_ref().and_then(|e| e.produces.as_ref()).is_none()
+        && orbital_core_base::ir::is_substrate_operator(op_name)
+    {
+        return Some(program_result_payload(keyed, operator.result_for_call(args)?, named_type));
     }
     let produces = operator.effect.as_ref()?.produces.as_ref()?;
     let narrowed = narrow(op_name, args, produces)?;
@@ -645,20 +646,6 @@ fn program_result_payload(
         fields.push(scalar_field("key", "string"));
     }
     fields
-}
-
-/// A substrate op's declared answer as its route reads it under `value`: the call's `key` sits beside it, not in it.
-fn without_key(produces: &OperatorTypeRef) -> OperatorTypeRef {
-    match produces {
-        OperatorTypeRef::Tagged(OperatorTypeRefKind::Object { fields, open, optional }) => {
-            OperatorTypeRef::Tagged(OperatorTypeRefKind::Object {
-                fields: fields.iter().filter(|(name, _)| name.as_str() != "key").map(|(n, t)| (n.clone(), t.clone())).collect(),
-                open: *open,
-                optional: optional.iter().filter(|name| name.as_str() != "key").cloned().collect(),
-            })
-        }
-        other => other.clone(),
-    }
 }
 
 /// `type_ref` with each bare name the table does not spell out replaced by the shape `named_type` declares for it;
