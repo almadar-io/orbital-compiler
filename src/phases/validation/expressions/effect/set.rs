@@ -496,7 +496,7 @@ pub(crate) fn validate_set_return_type(
 }
 
 /// `(persist create|upsert|update E { field: <expr> })`: each expression-valued field of the row literal is checked
-/// against the declared type of `E`'s field, as `set` checks a value against its target (the same finding); literal
+/// against the declared type of `E`'s field, absence included, as `set` checks a value against its target (the same finding); literal
 /// values are the lint's (`ORB_X_ROW_LITERAL_FIELD_TYPE_MISMATCH` in std-orb-lint-effect-forms).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn validate_persist_row_types(
@@ -538,7 +538,8 @@ pub(crate) fn validate_persist_row_types(
         if !matches!(value, SExpression::Array(_)) && !is_binding(value) {
             continue;
         }
-        if let Some(inferred) = value_kind_incompatible(value, &meta.shape, &ctx, guard, false) {
+        // A persist writes what it is given, null included (G-CROSS-760/759): unlike `set`, absence is judged.
+        if let Some(inferred) = value_kind_incompatible(value, &meta.shape, &ctx, guard, true) {
             result.add_error(
                 ValidationError::error(
                     ErrorCode::SetReturnTypeMismatch,
@@ -1313,9 +1314,14 @@ mod return_type_tests {
     }
 
     #[test]
-    fn a_bare_binding_differing_only_by_nullability_is_accepted_and_one_of_another_kind_is_not() {
-        assert_eq!(persist_row_errors("number", r#""@entity.count""#), 0);
+    fn a_bare_binding_that_may_be_absent_is_refused_for_a_required_field() {
+        assert_eq!(persist_row_errors("number", r#""@entity.count""#), 1, "G-CROSS-760: the store would write the null");
         assert_eq!(persist_row_errors("string", r#""@entity.count""#), 1);
+    }
+
+    #[test]
+    fn control_a_bare_binding_that_is_always_present_is_admitted() {
+        assert_eq!(persist_row_errors("instant", r#""@entity.when""#), 0);
     }
 
     #[test]
