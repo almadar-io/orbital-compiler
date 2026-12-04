@@ -990,6 +990,24 @@ fn check_fields_against_produced(
                 );
             }
             Some(produced_field) => {
+                // The kernel refuses a delivery that lacks a member declared `!` (EXEC-EVAL-9a, EXEC-EVAL-10).
+                if declared.required == Some(true) && produced_field.required == Some(false) {
+                    result.add_error(
+                        ValidationError::error(
+                            ErrorCode::EmitPayloadNotProduced,
+                            path,
+                            format!(
+                                "Event '{}' declares payload field '{}' required, but '{}' may leave it out on '{}', so the kernel refuses that delivery",
+                                success_event, declared_path, op_name, emit_key
+                            ),
+                        )
+                        .with_suggestion(format!(
+                            "Declare '{}.{}' without '!' and guard its read (`(!= ?{} null)`)",
+                            success_event, declared_path, declared_path
+                        )),
+                    );
+                    continue;
+                }
                 // Only a CONCRETE disagreement is reported — see
                 // `produced_type_accepts` for why most pairs cannot be one.
                 if !produced_type_accepts(&produced_field.field_type, &declared.field_type) {
@@ -1155,12 +1173,15 @@ fn check_repeated_emits(effects: &[SExpression], path: &str, ctx: &mut Validatio
     }
 }
 
-/// The type a payload field declares; `None` for one with no shape, which `validate_type_shapes` reports.
+/// The type a payload field declares, as the kernel checks a delivery against it (`payload_view`: a member without
+/// `!` admits null); `None` for one with no shape, which `validate_type_shapes` reports.
 fn declared_oir(
     field: &PayloadField,
     schema: &OrbitalSchema,
 ) -> Option<orbital_core_base::ir::OirType> {
-    crate::phases::resolve::payload_field_oir_type(field, schema).ok()
+    crate::phases::resolve::payload_field_oir_type(field, schema)
+        .ok()
+        .map(orbital_core_base::ir::types::payload_view)
 }
 
 /// The element type of a `[T]` slot (`[string]` -> `string`); `None` for a bare `array`, a tuple (`[a, b]`) or

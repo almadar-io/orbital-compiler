@@ -258,9 +258,9 @@ fn field_shape(
                 let (inner, props, open) = field_shape(of, entity);
                 (format!("[{inner}]"), props, open)
             }
-            OperatorTypeRefKind::Object { fields, open, .. } => (
+            OperatorTypeRefKind::Object { fields, open, optional } => (
                 "object".to_string(),
-                Some(object_payload_fields(fields, entity)),
+                Some(object_payload_fields(fields, optional, entity)),
                 open.unwrap_or(false),
             ),
             // A union / binding / sexpr / slot in a field position is not
@@ -270,8 +270,10 @@ fn field_shape(
     }
 }
 
+/// The table's object fields as payload fields: a field the table does not list as `optional` is always produced.
 fn object_payload_fields(
     fields: &HashMap<String, OperatorTypeRef>,
+    optional: &[String],
     entity: Option<&EntityDefinition>,
 ) -> Vec<PayloadField> {
     let mut out: Vec<PayloadField> = fields
@@ -284,7 +286,7 @@ fn object_payload_fields(
                 values: None,
                 name: name.clone(),
                 field_type,
-                required: None,
+                required: Some(!optional.contains(name)),
                 description: None,
                 properties: properties.map(Into::into),
                 type_when: None,
@@ -381,9 +383,13 @@ fn shape_fields(shape: &[ShapeField]) -> Vec<PayloadField> {
         .iter()
         .map(|f| {
             let mut field = scalar_field(f.name, f.field_type);
-            if f.required {
-                field.required = Some(true);
-            }
+            field.required = if f.required {
+                Some(true)
+            } else if f.omittable {
+                Some(false)
+            } else {
+                None
+            };
             if !f.fields.is_empty() {
                 field.properties = Some(shape_fields(f.fields).into());
             }
@@ -534,8 +540,8 @@ fn produced_payload_for(
         OperatorTypeRef::Tagged(OperatorTypeRefKind::Entity { .. }) => {
             entity.map(entity_payload_fields)
         }
-        OperatorTypeRef::Tagged(OperatorTypeRefKind::Object { fields, .. }) => {
-            let mut payload = object_payload_fields(fields, entity);
+        OperatorTypeRef::Tagged(OperatorTypeRefKind::Object { fields, optional, .. }) => {
+            let mut payload = object_payload_fields(fields, optional, entity);
             if op_name == "fetch" && keyed {
                 payload.push(scalar_field("key", "string"));
                 payload.sort_by(|a, b| a.name.cmp(&b.name));

@@ -7,7 +7,9 @@ Every open gap this repo owns lives here. This file is the source of truth; the 
 - **Codes:** new gaps use this repo's prefix `G-ORBITAL-COMPILER-`. Take the "Next code" below, then bump it in the same edit. Codes are never reused or renamed.
 - **Close by deleting.** Remove the entry in the same commit as the fix.
 
-Next code: `G-ORBITAL-COMPILER-023`
+Next code: `G-ORBITAL-COMPILER-024`
+
+- **G-ORBITAL-COMPILER-023** [mechanical] — The compiler's listen-payload check prints to stdout when an environment variable is set, inside a production function. Owner: orbital-compiler (`phases/validation/circuit/emit_payload.rs:267`, `ORB310_PROBE`). Symptom: tool litter in a non-test path (CLAUDE.md "no tool litter"); the `#[ignore]` tool test at `:3164` is its only intended reader. Reproduce: `rg ORB310_PROBE orbital-rust/crates/orbital-compiler/src`. Prevention rung: none of 1-3 (cleanup). Severity: low. Root cause: one-off. Found 2026-12-04 by P-058 step 11 v20 Track T.
 
 - **G-ORBITAL-COMPILER-022** [mechanical] — The emit check judges an optional payload member two ways, and reports a refused computed payload as every required field missing.
   - **Optional member, two answers.** Emitting an optional payload member into a required record behaves differently by depth.
