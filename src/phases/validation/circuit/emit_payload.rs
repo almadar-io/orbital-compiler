@@ -83,11 +83,6 @@ pub fn validate_all_emit_payloads(schema: &OrbitalSchema, ctx: &mut ValidationCo
                 let payload = scopes.payload_for(&transition.event);
                 let types = scopes.types_for(schema, trait_def, &transition.event);
                 if let Some(effects) = &transition.effects {
-                    check_repeated_emits(
-                        effects,
-                        &format!("{}.stateMachine.transitions[{}]", trait_path, i),
-                        ctx,
-                    );
                     let site = EmitSite {
                         emit_schemas: &emit_schemas,
                         route_schemas: &route_schemas,
@@ -1161,37 +1156,6 @@ fn emit_event_for_key(args: &[SExpression], key: &str) -> Option<String> {
 /// `Map<...>` tags vs object literals, `any`, the date family vs
 /// string/number, entity/relation vs object/string). The fork was deduped in
 /// Phase 4.1; the differential harness pins zero baseline movement.
-/// An `emit` that repeats an earlier emit of the same transition with the same event and payload, with nothing
-/// between them that writes state: the dispatch loop skips a delivery it already processed (EXEC-QUEUE-4), so the
-/// second is silently dropped. A repeat across arms or rounds depends on run-time state and is left to `orb verify`.
-fn check_repeated_emits(effects: &[SExpression], path: &str, ctx: &mut ValidationContext) {
-    let mut seen: Vec<&SExpression> = Vec::new();
-    for (index, effect) in effects.iter().enumerate() {
-        let SExpression::Array(items) = effect else {
-            continue;
-        };
-        match items.first() {
-            Some(SExpression::String(head)) if head == "emit" => {
-                if seen.contains(&effect) {
-                    let mut warning = ValidationError::error(
-                        ErrorCode::EmitRepeatsIdentically,
-                        format!("{path}.effects[{index}]"),
-                        "this `emit` repeats an earlier one of the same transition identically: the dispatch loop delivers an identical emit once, so this one is dropped",
-                    )
-                    .with_suggestion("Remove the repeat, or give the two emits different payloads if both are meant to be heard");
-                    warning.severity = super::Severity::Warning;
-                    ctx.result.add_error(warning);
-                } else {
-                    seen.push(effect);
-                }
-            }
-            Some(SExpression::String(head))
-                if matches!(head.as_str(), "render-ui" | "log" | "navigate" | "notify") => {}
-            _ => seen.clear(),
-        }
-    }
-}
-
 /// The type a payload field declares, as the kernel checks a delivery against it (`payload_view`: a member without
 /// `!` admits null); `None` for one with no shape, which `validate_type_shapes` reports.
 fn declared_oir(
@@ -2361,37 +2325,6 @@ mod tests {
     #[test]
     fn a_relation_id_list_does_not_fill_a_list_of_entity_rows_slot() {
         assert!(buffer_emit_mismatch(false));
-    }
-
-    fn repeats(effects: &str) -> bool {
-        let ctx = check(r#"{ "event": "PING", "payloadSchema": [] }"#, effects);
-        ctx.result
-            .warnings
-            .iter()
-            .chain(ctx.result.errors.iter())
-            .any(|e| e.code == ErrorCode::EmitRepeatsIdentically)
-    }
-
-    /// The dispatch loop collapses a second identical plain emit (EXEC-QUEUE-4); that is never silent.
-    #[test]
-    fn an_emit_repeated_identically_in_one_transition_is_flagged() {
-        assert!(repeats(r#"["emit", "PING", {}], ["emit", "PING", {}]"#));
-        assert!(repeats(
-            r#"["emit", "PING", { "a": 1 }], ["render-ui", "main", { "type": "typography" }], ["emit", "PING", { "a": 1 }]"#
-        ));
-    }
-
-    /// NEGATIVE CONTROLS — a different payload, a different event, or a write between the two is not a repeat.
-    #[test]
-    fn emits_that_differ_or_straddle_a_write_are_not_flagged() {
-        assert!(!repeats(
-            r#"["emit", "PING", { "a": 1 }], ["emit", "PING", { "a": 2 }]"#
-        ));
-        assert!(!repeats(r#"["emit", "PING", {}], ["emit", "PONG", {}]"#));
-        assert!(!repeats(
-            r#"["emit", "PING", {}], ["set", "@entity.id", "x"], ["emit", "PING", {}]"#
-        ));
-        assert!(!repeats(r#"["emit", "PING", {}]"#));
     }
 
     const FETCH_FAILING: &str = r#"["fetch", "ThreadPost", { "emit": { "success": "ThreadPostsLoaded", "failure": "ThreadPostsFailed" } }]"#;

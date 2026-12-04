@@ -272,8 +272,6 @@ pub enum ErrorCode {
     /// `(emit EVT {...})` literal provides a value whose primitive type
     /// does not match the declared `PayloadField.field_type`. Error severity.
     EmitPayloadFieldTypeMismatch,
-    /// An `emit` repeats an earlier one of the same transition identically: the dispatch loop collapses the second.
-    EmitRepeatsIdentically,
     /// A render-ui pattern prop typed `EntityWith<K>` declares required entity
     /// fields (`requiredFields` in the registry), but the bound entity does not
     /// provide them and no remap/field-map supplies them. The component would
@@ -467,7 +465,6 @@ impl ErrorCode {
             ErrorCode::EmitPayloadMissingRequired => "ORB_EMIT_PAYLOAD_MISSING_REQUIRED",
             ErrorCode::EmitPayloadExtraField => "ORB_EMIT_PAYLOAD_EXTRA_FIELD",
             ErrorCode::EmitPayloadFieldTypeMismatch => "ORB_EMIT_PAYLOAD_FIELD_TYPE_MISMATCH",
-            ErrorCode::EmitRepeatsIdentically => "ORB_EMIT_REPEATS_IDENTICALLY",
             ErrorCode::EntityPropContract => "ORB_X_ENTITY_PROP_CONTRACT",
             ErrorCode::EmitPayloadNotProduced => "ORB_EMIT_PAYLOAD_NOT_PRODUCED",
             ErrorCode::ListenPayloadTypeMismatch => "ORB_LISTEN_PAYLOAD_TYPE_MISMATCH",
@@ -592,7 +589,6 @@ impl ErrorCode {
             | ErrorCode::EmitPayloadMissingRequired
             | ErrorCode::EmitPayloadExtraField
             | ErrorCode::EmitPayloadFieldTypeMismatch
-            | ErrorCode::EmitRepeatsIdentically
             | ErrorCode::EmitPayloadNotProduced
             | ErrorCode::ListenPayloadTypeMismatch
             | ErrorCode::EffectInLambda => "binding",
