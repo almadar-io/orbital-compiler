@@ -61,6 +61,15 @@ pub fn validate_all_emit_payloads(schema: &OrbitalSchema, ctx: &mut ValidationCo
                 .iter()
                 .map(|e| (e.event.as_str(), e.payload_schema.as_deref().map(Vec::as_slice).unwrap_or(&[])))
                 .collect();
+            // A completion route's delivery is judged by the kernel against the payload the trait's own event
+            // declares (`event_payload_schema`), so the operator's answer is checked against that same declaration.
+            let route_schemas: HashMap<&str, &[PayloadField]> = trait_def
+                .state_machine
+                .events
+                .iter()
+                .flatten()
+                .filter_map(|e| e.payload_schema.as_deref().map(|p| (e.key.as_str(), p.as_slice())))
+                .collect();
             let trait_path = super::trait_path(oi, &orbital.name, ti, trait_ref);
 
             // Backstop inputs for the operator-call return-type inference below —
@@ -81,6 +90,7 @@ pub fn validate_all_emit_payloads(schema: &OrbitalSchema, ctx: &mut ValidationCo
                     );
                     let site = EmitSite {
                         emit_schemas: &emit_schemas,
+                        route_schemas: &route_schemas,
                         entity: &scopes.entity_field_types,
                         payload: &payload,
                         schema,
@@ -111,6 +121,7 @@ pub fn validate_all_emit_payloads(schema: &OrbitalSchema, ctx: &mut ValidationCo
                 for (i, tick) in ticks.iter().enumerate() {
                     let site = EmitSite {
                         emit_schemas: &emit_schemas,
+                        route_schemas: &route_schemas,
                         entity: &scopes.entity_field_types,
                         payload: &scopes.payload_field_types,
                         schema,
@@ -414,6 +425,7 @@ fn describe_declared_type(field: &PayloadField) -> String {
 /// What one trait's emit checks read, shared by every effect of a transition or tick.
 struct EmitSite<'a> {
     emit_schemas: &'a HashMap<&'a str, &'a [PayloadField]>,
+    route_schemas: &'a HashMap<&'a str, &'a [PayloadField]>,
     entity: &'a HashMap<String, EntityFieldMeta>,
     payload: &'a HashMap<String, String>,
     schema: &'a OrbitalSchema,
@@ -453,7 +465,7 @@ fn check_effect_tree(
     found.merge(validate_emit_success_return(
         effect,
         path,
-        site.emit_schemas,
+        site.route_schemas,
         site.entity_definitions,
         site.registry,
         site.schema,
@@ -839,7 +851,7 @@ fn missing_into_non_null_field(
 fn validate_emit_success_return(
     effect: &SExpression,
     path: &str,
-    emit_schemas: &HashMap<&str, &[PayloadField]>,
+    route_schemas: &HashMap<&str, &[PayloadField]>,
     entity_definitions: &HashMap<String, EntityDefinition>,
     registry: &ServiceRegistryData,
     schema: &OrbitalSchema,
@@ -902,7 +914,7 @@ fn validate_emit_success_return(
             continue;
         };
         // Unknown events are reported by `effect::validate_emit_against_declaration`.
-        let Some(declared_payload) = emit_schemas.get(success_event.as_str()) else {
+        let Some(declared_payload) = route_schemas.get(success_event.as_str()) else {
             continue;
         };
         check_declared_against_produced(
@@ -1487,6 +1499,8 @@ mod tests {
     /// `ctx.entity_definitions` — without a real entity it has no shape to
     /// compare against and, by design, declines to check rather than guess.
     fn persist_trait_json(emits: &str, effect: &str) -> String {
+        // The kernel judges a completion against the trait's own event declaration, so each declared emit is also an event.
+        let events = emits.replace(r#""event":"#, r#""key":"#);
         format!(
             r#"{{
                 "name": "wrap-app",
@@ -1504,6 +1518,7 @@ mod tests {
                         "emits": [{emits}],
                         "stateMachine": {{
                             "states": [{{ "name": "browsing", "isInitial": true }}],
+                            "events": [{events}],
                             "transitions": [{{
                                 "from": "browsing", "to": "browsing", "event": "SUBMIT",
                                 "effects": [{effect}]

@@ -1047,7 +1047,6 @@ pub(crate) struct BindingTypes {
 
 impl BindingTypes {
     /// Types every payload field the event does not require as `T?`, so each reader sees one declared type.
-    #[cfg(test)]
     pub(crate) fn type_optional_payload(&mut self) {
         for name in &self.optional_payload {
             if let Some(shape) = self.payload.get_mut(name) {

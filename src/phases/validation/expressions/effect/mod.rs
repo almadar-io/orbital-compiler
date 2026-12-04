@@ -121,6 +121,7 @@ impl<'g> TraitScopes<'g> {
         let mut tick_types = base.clone();
         tick_types.payload = collect_payload_shapes(trait_def, &declared);
         tick_types.optional_payload = optional_payload_fields(trait_def, None);
+        tick_types.type_optional_payload();
         Self {
             entity_field_types,
             per_event_payloads,
@@ -162,6 +163,7 @@ impl<'g> TraitScopes<'g> {
                         types.optional_payload.retain(|f| !fields.contains(f));
                     }
                 }
+                types.type_optional_payload();
                 types
             }
             None => self.tick_types.clone(),
@@ -647,7 +649,16 @@ fn binding_base(
             .into_iter()
             .flatten()
             .chain(trait_def.config.iter().flatten())
-            .map(|(name, field)| (name.clone(), declared.config_field(field).unwrap_or_else(|_| orbital_core_base::ir::OirType::erased())))
+            .map(|(name, field)| {
+                let declared = declared.config_field(field).unwrap_or_else(|_| orbital_core_base::ir::OirType::erased());
+                // A knob with no default and no `!` reads null where a call site leaves it unset (G-STD-498); a `!` knob
+                // is supplied at every call site (ORB_T_CONFIG_MISSING_REQUIRED_KEY).
+                let declared = match (&field.default, field.required, declared) {
+                    (None, _, ty @ orbital_core_base::ir::OirType::Optional { .. }) | (Some(_), _, ty) | (None, Some(true), ty) => ty,
+                    (None, _, ty) => orbital_core_base::ir::OirType::optional(ty),
+                };
+                (name.clone(), declared)
+            })
             .collect(),
     }
 }
@@ -794,7 +805,7 @@ mod per_event_payload_tests {
     }
 
     #[test]
-    fn an_orbital_knob_has_its_declared_type_with_or_without_a_default() {
+    fn an_orbital_knob_with_no_default_reads_optional_and_a_defaulted_one_its_declared_type() {
         use orbital_core_base::ir::OirType;
         let schema: OrbitalSchema = from_json_value(&serde_json::json!({
             "name": "App",
@@ -820,8 +831,8 @@ mod per_event_payload_tests {
         let types = binding_types(trait_def, &schema, HashMap::new(), &HashMap::new());
         assert_eq!(
             types.config.get("host"),
-            Some(&OirType::String),
-            "no default: the declared type"
+            Some(&OirType::optional(OirType::String)),
+            "no default and no `!`: may be unset at a call site, so it reads optional (G-STD-498)"
         );
         assert_eq!(
             types.config.get("port"),
