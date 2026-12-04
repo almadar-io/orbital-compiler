@@ -814,6 +814,16 @@ impl ValidationResult {
 mod tests {
 
     #[test]
+    fn refusal_twins_every_kernel_refusal_kind_names_codes_this_validator_raises() {
+        let raised: Vec<&str> = ErrorCode::ALL.iter().map(|code| code.as_str()).collect();
+        for kind in orbital_core_base::refusals::RefusalKind::ALL {
+            for twin in kind.static_twins() {
+                assert!(raised.contains(twin), "{kind:?}'s twin {twin} is no code validate raises");
+            }
+        }
+    }
+
+    #[test]
     fn every_error_code_carries_its_doc_comment_as_description() {
         assert!(!ErrorCode::ALL.is_empty());
         for code in ErrorCode::ALL {
