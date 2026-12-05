@@ -624,13 +624,15 @@ impl<'a> Resolver<'a> {
 
         // Copy pre-authored instances, converting SExpression values to OirValue
         if let Some(instances) = &entity.instances {
+            let mut rows = Vec::with_capacity(instances.len());
             for instance in instances {
                 let mut oir_instance = orbital_core_base::ir::OirObject::new();
                 for (key, value) in instance {
                     oir_instance.insert(key.to_string(), self.sexpr_to_value(value));
                 }
-                oir_entity.instances.push(oir_instance);
+                rows.push(oir_instance);
             }
+            oir_entity.instances = Some(rows);
         }
 
         Ok(oir_entity)
