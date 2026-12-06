@@ -1671,7 +1671,7 @@ pub(crate) fn resolve_orbital_reference(
                 }
             }
             let listed_before = page_def.traits.as_ref().map_or(0, Vec::len);
-            if listed_before > 0 && pd.traits.as_ref().map_or(true, Vec::is_empty) {
+            if listed_before > 0 && pd.traits.as_ref().is_none_or(Vec::is_empty) {
                 continue;
             }
             final_pages.push(PageRef::Inline(pd));
