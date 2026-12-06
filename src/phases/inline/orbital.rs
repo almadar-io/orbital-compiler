@@ -143,24 +143,54 @@ fn reopen_overridden_forwards(
 ) {
     let Some(overrides) = overrides else { return };
     for td in kept.iter_mut() {
-        let Some(cfg) = td.config.as_mut() else { continue };
-        for field in cfg.values_mut() {
-            let overridden = field
-                .forwarded_from
-                .iter()
-                .chain(field.nested_forwarded_from.iter())
-                .filter_map(|token| token.strip_prefix("@config."))
-                .any(|knob| overrides.contains_key(knob));
-            if !overridden {
-                continue;
+        reopen_forwards_reading(td, &|knob| overrides.contains_key(knob));
+    }
+}
+
+/// Put back every forward of `td` that read a knob `overridden` names.
+fn reopen_forwards_reading(td: &mut TraitDefinition, overridden: &dyn Fn(&str) -> bool) {
+    let Some(cfg) = td.config.as_mut() else { return };
+    for field in cfg.values_mut() {
+        let reads_overridden = field
+            .forwarded_from
+            .iter()
+            .chain(field.nested_forwarded_from.iter())
+            .filter_map(|token| token.strip_prefix("@config."))
+            .any(overridden);
+        if !reads_overridden {
+            continue;
+        }
+        if let Some(source) = field.forward_source.clone() {
+            field.default = Some(source);
+            field.forwarded_from = None;
+            field.nested_forwarded_from.clear();
+        } else if let Some(token) = field.forwarded_from.clone() {
+            field.default = Some(SExpression::string(token));
+        }
+    }
+}
+
+/// A `traits { Up { config { k: v } } }` override sets knob `k` of the trait `Up` only; what `Up`
+/// embeds (its inline traits and `<trait.X />` embeds, to any depth) resolved `@config.k` against
+/// `Up`'s default when the upstream was lowered, so those forwards reopen to resolve against `Up`'s
+/// overridden knob.
+fn reopen_forwards_of_embedded_traits(
+    kept: &mut [TraitDefinition],
+    overridden: &[(String, HashSet<String>)],
+) {
+    for (owner, knobs) in overridden {
+        let mut reached: HashSet<String> = HashSet::new();
+        let mut frontier: Vec<String> = vec![owner.clone()];
+        while let Some(name) = frontier.pop() {
+            let Some(td) = kept.iter().find(|td| td.name == name) else { continue };
+            for child in embedded_trait_refs_of(td) {
+                if child != *owner && reached.insert(child.clone()) {
+                    frontier.push(child);
+                }
             }
-            if let Some(source) = field.forward_source.clone() {
-                field.default = Some(source);
-                field.forwarded_from = None;
-                field.nested_forwarded_from.clear();
-            } else if let Some(token) = field.forwarded_from.clone() {
-                field.default = Some(SExpression::string(token));
-            }
+        }
+        for td in kept.iter_mut().filter(|td| reached.contains(&td.name)) {
+            reopen_forwards_reading(td, &|knob| knobs.contains(knob));
         }
     }
 }
@@ -695,6 +725,7 @@ pub(crate) fn resolve_orbital_reference(
         let mut names: Vec<&String> = overrides.keys().collect();
         names.sort();
         let mut recorder = Vec::new();
+        let mut overridden_knobs: Vec<(String, HashSet<String>)> = Vec::new();
         for name in names {
             let ov = &overrides[name];
             let in_upstream = upstream
@@ -726,7 +757,11 @@ pub(crate) fn resolve_orbital_reference(
             )?;
             apply_post_subst_overrides_to_trait(td, ov.listens.as_ref(), ov.emits_scope.as_ref())?;
             td.dispatch = ov.dispatch.or(td.dispatch);
+            if let Some(config) = ov.config.as_ref() {
+                overridden_knobs.push((name.clone(), config.keys().cloned().collect()));
+            }
         }
+        reopen_forwards_of_embedded_traits(&mut kept, &overridden_knobs);
     }
 
     // 2. Unconditional prefix (§4.3) — one combined rename map covering every
@@ -3481,6 +3516,100 @@ mod tests {
             kept_trait(&orbital, "LocalC").dispatch,
             Some(orbital_core_base::schema::DispatchMode::Client)
         );
+    }
+
+    fn embedded_forward_upstream() -> Orbital {
+        from_json_value(&json!({
+            "name": "HeaderOrbital",
+            "entity": { "name": "Widget", "persistence": "persistent", "fields": [ { "name": "id", "type": "string", "required": true } ] },
+            "traits": [
+                {
+                    "name": "Page", "linkedEntity": "Widget",
+                    "config": {
+                        "createLabel": { "type": "string", "default": "New" },
+                        "otherLabel": { "type": "string", "default": "Other" }
+                    },
+                    "stateMachine": {
+                        "states": [ { "name": "idle", "isInitial": true } ],
+                        "events": [ { "key": "OPEN" } ],
+                        "transitions": [ { "from": "idle", "to": "idle", "event": "OPEN",
+                            "effects": [ ["render-ui", "main", { "type": "stack", "children": ["@trait.Header"] }] ] } ]
+                    }
+                },
+                {
+                    "name": "Header", "linkedEntity": "Widget",
+                    "config": {
+                        "title": { "type": "string", "default": "New", "forwardedFrom": "@config.createLabel" },
+                        "subtitle": { "type": "string", "default": "Other", "forwardedFrom": "@config.otherLabel" }
+                    },
+                    "stateMachine": {
+                        "states": [ { "name": "idle", "isInitial": true } ],
+                        "events": [ { "key": "OPEN" } ],
+                        "transitions": [ { "from": "idle", "to": "idle", "event": "OPEN",
+                            "effects": [ ["render-ui", "main", { "type": "typography", "content": "@config.title" }] ] } ]
+                    }
+                }
+            ]
+        }))
+        .expect("fixture deserializes")
+    }
+
+    fn resolve_page_label_override(knobs: &[&str]) -> Orbital {
+        let mut ctx = InlineContext::new();
+        ctx.add_alias("Up", &embedded_forward_upstream());
+        let mut orbital = consumer_orbital("Local");
+        let config: orbital_core_base::collections::IndexMap<String, ConfigField> = knobs
+            .iter()
+            .map(|knob| {
+                let field: ConfigField = from_json_value(&json!({ "type": "string", "default": "Override" })).expect("config field");
+                (knob.to_string(), field)
+            })
+            .collect();
+        let obj = OrbitalRefObject {
+            reference: "Up.orbitals.HeaderOrbital".to_string(),
+            traits: Some(orbital_core_base::collections::IndexMap::from([(
+                "Page".to_string(),
+                orbital_core_base::schema::OrbitalRefTraitOverride { config: Some(config), ..Default::default() },
+            )])),
+            ..Default::default()
+        };
+        resolve_orbital_reference(
+            &mut orbital,
+            &obj,
+            &ctx,
+            &orbital_core_base::collections::IndexMap::new(),
+            &orbital_core_base::collections::IndexMap::new(),
+            &HashMap::new(),
+            None,
+            &mut Vec::new(),
+            None,
+            &mut Vec::new(),
+        )
+        .expect("resolves");
+        orbital
+    }
+
+    fn header_knob_default(orbital: &Orbital, knob: &str) -> Option<SExpression> {
+        kept_trait(orbital, "LocalHeader").config.as_ref()?.get(knob)?.default.clone()
+    }
+
+    #[test]
+    fn a_trait_override_of_a_knob_reaches_the_forward_of_the_trait_it_embeds() {
+        let orbital = resolve_page_label_override(&["createLabel"]);
+        assert_eq!(header_knob_default(&orbital, "title"), Some(SExpression::string("Override")));
+    }
+
+    #[test]
+    fn a_trait_override_leaves_the_embedded_forward_of_another_knob_resolved() {
+        let orbital = resolve_page_label_override(&["createLabel"]);
+        assert_eq!(header_knob_default(&orbital, "subtitle"), Some(SExpression::string("Other")));
+    }
+
+    #[test]
+    fn an_embedded_forward_keeps_the_atoms_default_when_the_trait_override_names_no_knob_it_reads() {
+        let orbital = resolve_page_label_override(&["otherLabel"]);
+        assert_eq!(header_knob_default(&orbital, "title"), Some(SExpression::string("New")));
+        assert_eq!(header_knob_default(&orbital, "subtitle"), Some(SExpression::string("Override")));
     }
 
     #[test]

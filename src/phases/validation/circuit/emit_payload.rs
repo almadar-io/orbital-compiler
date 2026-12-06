@@ -2422,6 +2422,50 @@ mod tests {
         }
     }
 
+    fn issues_declared(members: &str) -> String {
+        format!(
+            r#"{{ "event": "DISPATCH_FAILED", "payloadSchema": [{{ "name": "error", "type": "string" }}, {{ "name": "errors", "type": "[Issue]", "properties": [{members}] }}] }}"#
+        )
+    }
+
+    const DISPATCH_FAILING: &str =
+        r#"["program/dispatch", "O.T.E", {}, { "emit": { "failure": "DISPATCH_FAILED" } }]"#;
+
+    #[test]
+    fn a_program_dispatch_failure_issue_declaring_a_required_code_is_refused() {
+        let ctx = check(&issues_declared(r#"{ "name": "code", "type": "string", "required": true }"#), DISPATCH_FAILING);
+        let found = nested_findings(&ctx);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].contains("errors[].code"), "{found:?}");
+    }
+
+    #[test]
+    fn a_program_dispatch_failure_issue_declaring_an_optional_code_and_a_message_is_clean() {
+        let ctx = check(
+            &issues_declared(r#"{ "name": "message", "type": "string" }, { "name": "code", "type": "string" }"#),
+            DISPATCH_FAILING,
+        );
+        assert_eq!(nested_findings(&ctx), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_program_dispatch_failure_issue_declaring_a_field_no_issue_carries_is_refused() {
+        let ctx = check(&issues_declared(r#"{ "name": "detail", "type": "string" }"#), DISPATCH_FAILING);
+        let found = nested_findings(&ctx);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].contains("errors[].detail"), "{found:?}");
+    }
+
+    #[test]
+    fn a_substrate_op_failure_declaring_a_field_it_never_carries_is_refused() {
+        let clock = r#"["audio/clock", { "emit": { "failure": "CLOCK_FAILED" } }]"#;
+        let declared = |field: &str| {
+            format!(r#"{{ "event": "CLOCK_FAILED", "payloadSchema": [{{ "name": "{field}", "type": "string" }}] }}"#)
+        };
+        assert!(has_wrapped(&check(&declared("status"), clock), "CLOCK_FAILED"));
+        assert!(!has_wrapped(&check(&declared("error"), clock), "CLOCK_FAILED"), "control: the message is carried");
+    }
+
     /// NEGATIVE CONTROL — the FIXED shape. A bare `type X = Event ThreadPost`
     /// lowers to the entity's own fields flat at the payload root, which is
     /// exactly what persist emits. Nothing to report.

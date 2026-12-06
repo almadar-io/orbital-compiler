@@ -729,7 +729,7 @@ fn call_has_key_outside_os(op_name: &str, args: &[SExpression]) -> bool {
         // Agent-port and program ops take their emit options last at any arity (`program/dispatch`'s inbound ask
         // is two arguments, its address form four): the key is the one beside `emit`.
         op if orbital_core_base::agent_ports::is_agent_port_operator(op)
-            || orbital_core_base::language::registry::is_program_host_effect(op) =>
+            || orbital_core_base::ir::is_substrate_operator(op) =>
         {
             args.iter()
                 .skip(1)
