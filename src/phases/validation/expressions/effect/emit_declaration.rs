@@ -326,15 +326,19 @@ fn writes_entity(effect: &SExpression) -> bool {
 
 /// The binding types the body of `["let", [[name, value]…], body…]` is checked against: `types` plus each local, typed
 /// as it is bound (later bindings see earlier ones). A local whose type is not decidable is removed, so it stays
-/// permissive. `on_value` sees each binding's value expression. `None` when there are no outer types to extend.
+/// permissive. Each value is typed where `condition` holds (the guard and the branches the `let` is in), so a presence
+/// check on the way in types the locals it guards. `on_value` sees each binding's value expression. `None` when there
+/// are no outer types to extend.
 pub(crate) fn scope_let_locals(
     arr: &[SExpression],
     types: Option<&super::set::BindingTypes>,
     entity_field_types: &HashMap<String, EntityFieldMeta>,
     payload_field_types: &HashMap<String, String>,
     schema: Option<&OrbitalSchema>,
+    condition: Option<&SExpression>,
     on_value: &mut dyn FnMut(&SExpression),
 ) -> Option<super::set::BindingTypes> {
+    let condition = condition.and_then(|c| orbital_core_eval::lower::lower_sexpr(c).ok());
     let mut scoped = types.cloned();
     if let Some(SExpression::Array(bindings)) = arr.get(1) {
         for binding in bindings {
@@ -360,6 +364,7 @@ pub(crate) fn scope_let_locals(
                             crate::type_infer::local_initializer_type(
                                 &oir,
                                 declaration.as_ref(),
+                                condition.as_ref(),
                                 &ctx,
                             )
                         });
@@ -430,6 +435,7 @@ pub(crate) fn validate_effect_in(
                 entity_field_types,
                 payload_field_types,
                 schema,
+                condition,
                 &mut |_| {},
             );
         }

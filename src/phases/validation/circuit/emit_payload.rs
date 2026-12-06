@@ -473,6 +473,7 @@ fn check_effect_tree(
                 site.entity,
                 site.payload,
                 Some(site.schema),
+                condition,
                 &mut |_| {},
             )
         }
@@ -546,13 +547,27 @@ fn validate_emit_literal(
                 ),
                 "Default it (`(default … value)`), or branch on its presence before the emit",
             ),
-            Some(inferred) => (
-                format!(
-                    "Emit '{event_name}' payload evaluates to '{}', declared as '{wanted}'",
-                    orbital_core_base::signature::describe_type(&inferred)
-                ),
-                "Emit a value of the declared payload type",
-            ),
+            Some(inferred) => {
+                let shown = orbital_core_base::signature::describe_type(&inferred);
+                let detail = if shown == wanted {
+                    let resolve = |name: &str| check_resolve(schema_types, name);
+                    if orbital_core_base::type_compat::checked_sub_with_named(&inferred, &declared, &resolve).is_none() {
+                        format!(" (the two print alike but differ: inferred {inferred:?}, declared {declared:?})")
+                    } else {
+                        let found: Vec<String> = crate::type_infer::check_oir_expr_under(&expr, condition.as_ref(), type_ctx)
+                            .iter()
+                            .map(|d| format!("`{}` at argument {}: {:?}", d.expression, d.index, d.mismatch))
+                            .collect();
+                        format!(" (the type fits; the expression is refused where it is written: {})", found.join("; "))
+                    }
+                } else {
+                    String::new()
+                };
+                (
+                    format!("Emit '{event_name}' payload evaluates to '{shown}', declared as '{wanted}'{detail}"),
+                    "Emit a value of the declared payload type",
+                )
+            }
             None => (
                 format!("Emit '{event_name}' payload is not a value its declared payload '{wanted}' admits"),
                 "Emit a value of the declared payload type",
@@ -1819,6 +1834,93 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_let_local_bound_inside_a_null_test_branch_takes_the_narrowed_type() {
+        let rebound = r#"["let", [["y", "@x"]], ["emit", "Parsed", { "n": "@y" }]]"#;
+        let fail = r#"["log", "info", "none"]"#;
+        assert_eq!(
+            narrowed_emit_findings(&format!(r#"["if", ["!=", "@x", null], {rebound}, {fail}]"#)),
+            0,
+            "the then branch of an inequality test types the new local present"
+        );
+        assert_eq!(
+            narrowed_emit_findings(&format!(r#"["if", ["=", "@x", null], {rebound}, {fail}]"#)),
+            1,
+            "control: the null branch leaves the new local possibly null"
+        );
+    }
+
+    fn record_declaration(member: orbital_core_base::ir::OirType) -> String {
+        use orbital_core_base::ir::OirField;
+        serde_json::to_string(&orbital_core_base::ir::types::DeclaredShape {
+            version: Some(1),
+            name: None,
+            ty: orbital_core_base::ir::OirType::Struct {
+                additional: None,
+                fields: vec![OirField::new("n".to_string(), member)].into(),
+            },
+            named: Default::default(),
+        })
+        .unwrap()
+    }
+
+    fn whole_payload_findings(effect: &str) -> usize {
+        let ctx = check(
+            r#"{ "event": "Parsed", "payloadSchema": [{ "name": "n", "type": "number", "required": true }] }"#,
+            effect,
+        );
+        ctx.result
+            .errors
+            .iter()
+            .filter(|e| e.code == ErrorCode::EmitPayloadFieldTypeMismatch)
+            .count()
+    }
+
+    #[test]
+    fn an_annotated_let_local_of_the_declared_payload_type_is_emitted_whole() {
+        use orbital_core_base::ir::OirType;
+        let record = serde_json::to_string(&record_declaration(OirType::Number)).unwrap();
+        let other = serde_json::to_string(&record_declaration(OirType::String)).unwrap();
+        assert_eq!(
+            whole_payload_findings(&format!(
+                r#"["let", [["out", {{ "n": 1 }}, {record}]], ["emit", "Parsed", "@out"]]"#
+            )),
+            0,
+            "an annotated local of the declared type is admitted"
+        );
+        assert_eq!(
+            whole_payload_findings(&format!(
+                r#"["let", [["out", {{ "n": "a" }}, {other}]], ["emit", "Parsed", "@out"]]"#
+            )),
+            1,
+            "control: an annotated local of another record type is refused"
+        );
+    }
+
+    #[test]
+    fn a_nested_let_local_built_from_an_outer_annotated_local_is_emitted_whole() {
+        use orbital_core_base::ir::OirType;
+        let list = serde_json::to_string(
+            &serde_json::to_string(&orbital_core_base::ir::types::DeclaredShape {
+                version: Some(1),
+                name: None,
+                ty: OirType::array(OirType::Number),
+                named: Default::default(),
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        let record = serde_json::to_string(&record_declaration(OirType::Number)).unwrap();
+        assert_eq!(
+            whole_payload_findings(&format!(
+                r#"["let", [["xs", ["list", 1, 2], {list}]],
+                    ["let", [["out", {{ "n": ["array/sum", ["array/filter", "@xs", ["fn", "x", [">", "@x", 0]]]] }}, {record}]],
+                        ["emit", "Parsed", "@out"]]]"#
+            )),
+            0
+        );
+    }
+
     fn type_var_emit_findings(body: &str) -> Vec<String> {
         let json = format!(
             r#"{{
@@ -2610,6 +2712,63 @@ mod tests {
             has_wrapped(&ctx, "ThreadPostCreated"),
             "a declared field that is never emitted must warn regardless of its shape"
         );
+    }
+
+    fn persist_status_findings(declared: &str) -> Vec<String> {
+        let json = persist_trait_json(
+            &format!(
+                r#"{{ "event": "ThreadPostCreated", "payloadSchema": [{{ "name": "status", "type": {declared} }}] }}"#
+            ),
+            CREATE,
+        )
+        .replace(
+            r#"{ "name": "content", "type": "string" }"#,
+            r#"{ "name": "content", "type": "string" }, { "name": "status", "type": "string", "values": ["pending", "approved", "denied"] }"#,
+        );
+        let schema: OrbitalSchema = from_json_str(&json).expect("schema parses");
+        let mut ctx = ctx_with_seeded_entities(&schema);
+        validate_all_emit_payloads(&schema, &mut ctx);
+        ctx.result
+            .errors
+            .iter()
+            .filter(|e| e.code == ErrorCode::EmitPayloadNotProduced)
+            .map(|e| e.message.clone())
+            .collect()
+    }
+
+    const TAB_APPLY: &str = r#"["browser/tab-apply", { "tab": 1, "elementId": "e", "treatment": "hide" }, { "emit": { "success": "Applied" } }]"#;
+
+    fn tab_apply_findings(values: &str) -> Vec<String> {
+        let emit = format!(
+            r#"{{ "event": "Applied", "payloadSchema": [{{ "name": "treatment", "type": "string", "values": {values} }}] }}"#
+        );
+        nested_findings(&check(&emit, TAB_APPLY))
+    }
+
+    #[test]
+    fn an_operator_field_the_table_declares_as_a_literal_union_fills_an_event_field_declared_as_that_union() {
+        let findings = tab_apply_findings(r#"["hide", "blur", "highlight", "label", "restore"]"#);
+        assert!(findings.is_empty(), "{findings:?}");
+    }
+
+    #[test]
+    fn an_operator_field_the_table_declares_as_a_literal_union_is_refused_in_an_event_field_declared_as_another_union() {
+        let findings = tab_apply_findings(r#"["hide", "show"]"#);
+        assert_eq!(findings.len(), 1, "control: {findings:?}");
+    }
+
+    #[test]
+    fn a_persist_success_event_that_declares_the_entitys_enum_field_as_that_enum_is_accepted() {
+        let findings = persist_status_findings(
+            r#""string", "values": ["pending", "approved", "denied"]"#,
+        );
+        assert!(findings.is_empty(), "the row's declared enum is what persist produces: {findings:?}");
+    }
+
+    #[test]
+    fn a_persist_success_event_that_declares_a_different_enum_for_the_field_is_refused() {
+        let findings = persist_status_findings(r#""string", "values": ["open", "closed"]"#);
+        assert_eq!(findings.len(), 1, "control: another enum is not the row's enum: {findings:?}");
     }
 
     const CREDENTIAL_LIST: &str =

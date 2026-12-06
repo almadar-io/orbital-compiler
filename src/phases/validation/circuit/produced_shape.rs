@@ -319,11 +319,26 @@ fn field_shape(
                 Some(object_payload_fields(fields, optional, entity)),
                 open.unwrap_or(false),
             ),
+            OperatorTypeRefKind::Union { .. } if literal_members(type_ref).is_some() => ("string".to_string(), None, false),
             // A union / binding / sexpr / slot in a field position is not
             // something this check can adjudicate.
             _ => ("any".to_string(), None, false),
         },
     }
+}
+
+/// The members of a union whose every part is a string literal: the closed set an enum declares.
+fn literal_members(type_ref: &OperatorTypeRef) -> Option<Vec<String>> {
+    let OperatorTypeRef::Tagged(OperatorTypeRefKind::Union { of }) = type_ref else {
+        return None;
+    };
+    of.iter()
+        .map(|part| match part {
+            OperatorTypeRef::Tagged(OperatorTypeRefKind::Literal { value }) => value.as_str().map(str::to_string),
+            _ => None,
+        })
+        .collect::<Option<Vec<_>>>()
+        .filter(|members| !members.is_empty())
 }
 
 /// The table's object fields as payload fields: a field the table does not list as `optional` is always produced.
@@ -339,7 +354,7 @@ fn object_payload_fields(
             PayloadField {
                 nullable: None,
                 additional_properties: open.then(|| orbital_core_base::value::Shared::new(scalar_field("", "any"))),
-                values: None,
+                values: literal_members(ty),
                 name: name.clone(),
                 field_type,
                 required: Some(!optional.contains(name)),
@@ -371,7 +386,11 @@ fn entity_payload_fields(entity: &EntityDefinition) -> Vec<PayloadField> {
         .map(|(name, meta)| PayloadField {
             nullable: None,
             additional_properties: None,
-            values: None,
+            values: entity
+                .fields
+                .iter()
+                .find(|declared| declared.name.as_deref() == Some(name.as_str()))
+                .and_then(|declared| declared.values.clone()),
             name,
             field_type: meta.field_type,
             required: None,
@@ -400,6 +419,11 @@ fn lowered_tag(field: &PayloadField) -> Option<OirType> {
         return None;
     }
     let tag = field.field_type.trim();
+    if matches!(tag, "string" | "enum") {
+        if let Some(members) = field.values.as_deref().and_then(orbital_core_base::type_compat::literal_union_text) {
+            return Some(OirType::Enum { name: members });
+        }
+    }
     if let Some(item) = orbital_core_base::ir::types::payload_array_item_type(tag) {
         let mut element = field.clone();
         element.field_type = item.to_string();
@@ -498,6 +522,9 @@ fn shape_fields(shape: &[ShapeField]) -> Vec<PayloadField> {
             };
             if !f.fields.is_empty() {
                 field.properties = Some(shape_fields(f.fields).into());
+            }
+            if !f.values.is_empty() {
+                field.values = Some(f.values.iter().map(|v| v.to_string()).collect());
             }
             if f.open {
                 field.additional_properties = Some(orbital_core_base::value::Shared::new(scalar_field("", "any")));

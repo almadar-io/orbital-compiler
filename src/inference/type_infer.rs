@@ -381,6 +381,18 @@ impl<'c> Inferer<'c> {
         if self.present.borrow().contains(&binding) {
             return None;
         }
+        // The longest prefix a presence check shows present: it and every shorter prefix are values, so only the
+        // segments after it are judged, by the record's own field optionality.
+        let present_len = (1..binding.path.len())
+            .rev()
+            .find(|&depth| {
+                let prefix = OirBinding {
+                    root: binding.root.clone(),
+                    path: binding.path[..depth].to_vec(),
+                };
+                self.present.borrow().contains(&prefix)
+            })
+            .unwrap_or(0);
         let mut absent = match &binding.root {
             // A local holding a failable operator's result is reported once, naming that operator (MissingResult).
             OirBindingRoot::Local(name) => {
@@ -388,9 +400,9 @@ impl<'c> Inferer<'c> {
                     && self.absent_locals.borrow().contains(name)
                     && !self.missing_results.borrow().iter().any(|(local, _)| local == name)
             }
-            _ => self.ctx.may_be_absent(&binding),
+            _ => present_len == 0 && self.ctx.may_be_absent(&binding),
         };
-        for depth in 1..=binding.path.len() {
+        for depth in (present_len + 1)..=binding.path.len() {
             let prefix = OirBinding {
                 root: binding.root.clone(),
                 path: binding.path[..depth].to_vec(),
@@ -398,7 +410,9 @@ impl<'c> Inferer<'c> {
             if self.present.borrow().contains(&prefix) {
                 continue;
             }
-            absent |= self.ctx.may_be_absent(&prefix);
+            if present_len == 0 {
+                absent |= self.ctx.may_be_absent(&prefix);
+            }
             let parent = OirBinding {
                 root: binding.root.clone(),
                 path: binding.path[..depth - 1].to_vec(),
@@ -3418,9 +3432,17 @@ pub fn infer_under_condition<C: TypeCtx>(condition: &OirExpr, expr: &OirExpr, ct
 }
 
 /// The type a `let` binds its local to: an annotated binding (`(x : T value)`, `[x, value, shape]`) is its declared
-/// type when the value fits it, any other initializer its inferred type.
-pub fn local_initializer_type<C: TypeCtx>(expr: &OirExpr, declaration: Option<&OirExpr>, ctx: &C) -> Option<OirType> {
-    Inferer::new(ctx).infer_local_initializer(expr, declaration)
+/// type when the value fits it, any other initializer its inferred type. `condition` is what holds where the `let` runs
+/// (the transition's guard and the branches it is in).
+pub fn local_initializer_type<C: TypeCtx>(
+    expr: &OirExpr,
+    declaration: Option<&OirExpr>,
+    condition: Option<&OirExpr>,
+    ctx: &C,
+) -> Option<OirType> {
+    let inferer = Inferer::new(ctx);
+    inferer.assume(condition);
+    inferer.infer_local_initializer(expr, declaration)
 }
 
 /// The failable operator whose maybe-missing result `expr` is (a direct call or arithmetic still typed optional),
@@ -5316,6 +5338,140 @@ mod tests {
         orbital_core_eval::lower::lower_sexpr(&sexpr).expect("lowers")
     }
 
+    /// An entity whose `rect` and `other` records can be missing, whose members `w` and `label` are required and
+    /// whose member `opt` can be missing, with the contract's reading of absence: any optional hop on the path.
+    struct NestedRow;
+    impl NestedRow {
+        fn record() -> OirType {
+            let mut opt = OirField::new("opt", OirType::Number);
+            opt.required = false;
+            OirType::Struct {
+                additional: None,
+                fields: vec![
+                    OirField::new("w", OirType::Number),
+                    OirField::new("label", OirType::String),
+                    opt,
+                ]
+                .into(),
+            }
+        }
+        fn fields() -> Vec<OirField> {
+            let mut rect = OirField::new("rect", Self::record());
+            rect.required = false;
+            let mut other = OirField::new("other", Self::record());
+            other.required = false;
+            vec![rect, other, OirField::new("tags", OirType::array(OirType::String))]
+        }
+    }
+    impl TypeCtx for NestedRow {
+        fn binding_type(&self, binding: &OirBinding) -> Option<OirType> {
+            if !matches!(binding.root, OirBindingRoot::Entity) {
+                return None;
+            }
+            let whole = OirType::Struct { additional: None, fields: Self::fields().into() };
+            type_at_path(&whole, &binding.path)
+        }
+        fn may_be_absent(&self, binding: &OirBinding) -> bool {
+            if !matches!(binding.root, OirBindingRoot::Entity) {
+                return false;
+            }
+            let mut ty = OirType::Struct { additional: None, fields: Self::fields().into() };
+            for segment in &binding.path {
+                let OirType::Struct { fields, .. } = &ty else {
+                    return false;
+                };
+                let Some(field) = fields.iter().find(|field| &field.name == segment) else {
+                    return false;
+                };
+                if !field.required && field.default.is_none() {
+                    return true;
+                }
+                let next = field.field_type.clone();
+                ty = next;
+            }
+            false
+        }
+    }
+
+    fn nested_null_operands(expr: serde_json::Value, guard: Option<serde_json::Value>) -> usize {
+        let expr = lowered(expr);
+        let guard = guard.map(lowered);
+        check_oir_expr_under(&expr, guard.as_ref(), &NestedRow)
+            .iter()
+            .filter(|d| matches!(d.mismatch, Mismatch::NullOperand { .. }))
+            .count()
+    }
+
+    fn rect_width() -> serde_json::Value {
+        serde_json::json!(["-", "@entity.rect.w", 1])
+    }
+
+    #[test]
+    fn an_arm_guard_that_shows_the_parent_present_makes_its_nested_member_a_value_in_the_effects() {
+        let guard = serde_json::json!(["and", true, ["!=", "@entity.rect", null]]);
+        assert_eq!(nested_null_operands(rect_width(), Some(guard)), 0);
+    }
+
+    #[test]
+    fn a_nested_member_read_with_no_guard_on_its_parent_is_still_refused() {
+        assert!(nested_null_operands(rect_width(), None) > 0);
+    }
+
+    #[test]
+    fn a_guard_on_a_different_path_does_not_make_the_nested_member_a_value() {
+        let guard = serde_json::json!(["!=", "@entity.other", null]);
+        assert!(nested_null_operands(rect_width(), Some(guard)) > 0);
+    }
+
+    #[test]
+    fn a_guard_that_holds_when_the_parent_is_null_does_not_make_the_nested_member_a_value() {
+        let guard = serde_json::json!(["=", "@entity.rect", null]);
+        assert!(nested_null_operands(rect_width(), Some(guard)) > 0);
+    }
+
+    #[test]
+    fn a_member_that_is_itself_optional_is_still_refused_under_a_guard_on_its_parent() {
+        let guard = serde_json::json!(["!=", "@entity.rect", null]);
+        let read = serde_json::json!(["-", "@entity.rect.opt", 1]);
+        assert!(nested_null_operands(read, Some(guard)) > 0);
+    }
+
+    #[test]
+    fn a_later_conjunct_reads_the_nested_member_under_the_earlier_conjunct_that_shows_the_parent_present() {
+        let and = |first: serde_json::Value| {
+            serde_json::json!(["and", first, ["=", ["str/lower", "@entity.rect.label"], "x"]])
+        };
+        assert_eq!(nested_null_operands(and(serde_json::json!(["!=", "@entity.rect", null])), None), 0);
+        assert!(nested_null_operands(and(serde_json::json!(["!=", "@entity.other", null])), None) > 0);
+        assert!(nested_null_operands(and(serde_json::json!(["=", "@entity.rect", null])), None) > 0);
+    }
+
+    #[test]
+    fn the_else_branch_of_a_null_test_on_the_parent_reads_the_nested_member_and_the_then_branch_does_not() {
+        let null_test = |then: serde_json::Value, otherwise: serde_json::Value| {
+            serde_json::json!(["if", ["=", "@entity.rect", null], then, otherwise])
+        };
+        assert_eq!(nested_null_operands(null_test(serde_json::json!(0), rect_width()), None), 0);
+        assert!(nested_null_operands(null_test(rect_width(), serde_json::json!(0)), None) > 0);
+    }
+
+    #[test]
+    fn the_then_branch_of_a_presence_test_on_the_parent_reads_the_nested_member_and_the_else_branch_does_not() {
+        let presence_test = |then: serde_json::Value, otherwise: serde_json::Value| {
+            serde_json::json!(["if", ["!=", "@entity.rect", null], then, otherwise])
+        };
+        assert_eq!(nested_null_operands(presence_test(rect_width(), serde_json::json!(0)), None), 0);
+        assert!(nested_null_operands(presence_test(serde_json::json!(0), rect_width()), None) > 0);
+    }
+
+    #[test]
+    fn a_guard_on_the_parent_still_holds_inside_a_lambda_body_nested_in_the_guarded_conjunct() {
+        let mapped = serde_json::json!(["array/map", "@entity.tags", ["fn", "t", ["str/lower", "@entity.rect.label"]]]);
+        let guarded = |guard: serde_json::Value| serde_json::json!(["and", guard, ["!=", mapped.clone(), null]]);
+        assert_eq!(nested_null_operands(guarded(serde_json::json!(["!=", "@entity.rect", null])), None), 0);
+        assert!(nested_null_operands(guarded(serde_json::json!(["!=", "@entity.other", null])), None) > 0);
+    }
+
     /// The maps of two reads inside a lambda merge into one map, so the lambda's result is typed.
     #[test]
     fn a_merge_of_maps_read_in_a_lambda_is_a_typed_result() {
@@ -6864,7 +7020,7 @@ mod tests {
         let declaration = OirExpr::String { value: roster_declaration(hp) };
         let sexpr: orbital_core_base::schema::SExpression = from_json_value(&value).expect("s-expression");
         let initializer = orbital_core_eval::lower::lower_sexpr(&sexpr).expect("lowers");
-        local_initializer_type(&initializer, Some(&declaration), &Row(vec![]))
+        local_initializer_type(&initializer, Some(&declaration), None, &Row(vec![]))
     }
 
     #[test]
