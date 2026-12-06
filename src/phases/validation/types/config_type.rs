@@ -411,6 +411,7 @@ impl EventRefIndex {
 /// both a real declared type AND a resolvable binding co-exist).
 struct ReferenceBindingCtx<'a> {
     trait_def: &'a TraitDefinition,
+    schema: &'a OrbitalSchema,
     entity_definitions: &'a HashMap<String, EntityDefinition>,
     /// The record aliases in scope: the orbital's own, then the program's.
     aliases: Vec<&'a std::collections::BTreeMap<String, Vec<PayloadField>>>,
@@ -716,6 +717,7 @@ pub fn validate_all_config_types(schema: &OrbitalSchema, ctx: &mut ValidationCon
                         let event_ctx = trait_event_ctx(trait_def);
                         let binding_ctx = ReferenceBindingCtx {
                             trait_def,
+                            schema,
                             entity_definitions: &ctx.entity_definitions,
                             aliases: orbital.types.iter().chain(schema.types.iter()).collect(),
                             payload_fields: trait_own_payload_fields(trait_def),
@@ -1191,8 +1193,11 @@ fn related_entity_field(
         return None;
     }
     let relation = field.relation.as_ref()?;
-    let target = bctx.entity_definitions.get(relation.entity.as_str())?;
-    let declared = || target.fields.iter().filter(|f| f.merged_from.is_none());
+    let target: &[FieldDefinition] = match bctx.entity_definitions.get(relation.entity.as_str()) {
+        Some(target) => &target.fields,
+        None => crate::phases::inline::expected_entity_shape(bctx.schema, relation.entity.as_str())?,
+    };
+    let declared = || target.iter().filter(|f| f.merged_from.is_none());
     Some(match declared().find(|f| f.name.as_deref() == Some(tail)) {
         Some(field) => Ok(orbital_core_base::ir::types::field_shape(field).unwrap_or_else(|_| OrbitalOirType::erased())),
         None => {

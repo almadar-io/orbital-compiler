@@ -201,11 +201,14 @@ pub(crate) fn merge_into_expected_entity_shape(
     referenced_fields: &HashSet<String>,
 ) -> bool {
     for expectation in orbitals.iter_mut().flat_map(|orbital| orbital.expects.iter_mut().flatten()) {
-        if let ExpectDeclaration::Entity { name, shape: Some(shape), .. } = expectation {
-            if name == target {
-                merge_intrinsic_into_expected_shape(shape, imported, referenced_fields, intrinsic_only);
-                return true;
-            }
+        let (ExpectDeclaration::Entity { name, shape: Some(shape), .. }
+        | ExpectDeclaration::Identity { name: Some(name), shape: Some(shape), .. }) = expectation
+        else {
+            continue;
+        };
+        if name == target {
+            merge_intrinsic_into_expected_shape(shape, name, imported, referenced_fields, intrinsic_only);
+            return true;
         }
     }
     false
@@ -213,6 +216,7 @@ pub(crate) fn merge_into_expected_entity_shape(
 
 fn merge_intrinsic_into_expected_shape(
     shape: &mut Vec<FieldDefinition>,
+    target: &str,
     imported: &EntityDefinition,
     referenced_fields: &HashSet<String>,
     intrinsic_only: bool,
@@ -224,6 +228,7 @@ fn merge_intrinsic_into_expected_shape(
         }
         if !shape.iter().any(|existing| existing.name.as_ref() == Some(name)) {
             let mut carried = field.clone();
+            rewrite_self_relation_target(&mut carried, &imported.name, target, None);
             carried.merged_from = Some(imported.name.clone());
             shape.push(carried);
         }

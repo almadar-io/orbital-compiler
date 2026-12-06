@@ -44,24 +44,7 @@ pub use typed_args::record_declared_shapes;
 pub use utils::effect_operators;
 pub(crate) use utils::{extract_emit_object_ref, persist_entity_index};
 
-/// The shape an `expects entity` promises for `name`, when no orbital declares an entity of that name.
-fn expected_entity_shape<'a>(
-    schema: &'a OrbitalSchema,
-    name: &str,
-) -> Option<&'a [orbital_core_base::schema::FieldDefinition]> {
-    schema
-        .orbitals
-        .iter()
-        .flat_map(|orbital| orbital.expects.iter().flatten())
-        .find_map(|expectation| match expectation {
-            orbital_core_base::schema::ExpectDeclaration::Entity {
-                name: n,
-                shape: Some(shape),
-                ..
-            } if n == name => Some(shape.as_slice()),
-            _ => None,
-        })
-}
+use crate::phases::inline::expected_entity_shape;
 
 /// The program's guaranteed payload fields, computed at most once per pass and shared by every trait's scopes.
 pub(crate) type GuaranteedPayloads = std::sync::OnceLock<HashMap<String, HashSet<String>>>;
@@ -118,18 +101,6 @@ impl<'g> TraitScopes<'g> {
                 None => expected_entity_shape(schema, e).map(set::field_type_map),
             })
             .unwrap_or_default();
-        if std::env::var("ORB_DEBUG_SCOPES").is_ok() {
-            let mut keys: Vec<_> = entity_field_types.iter().map(|(k, m)| format!("{k}:{:?}", m.shape)).collect();
-            keys.sort();
-            eprintln!(
-                "SCOPES trait={} linked={:?} owned={} expected={} fields={:?}",
-                trait_def.name,
-                trait_def.linked_entity,
-                trait_def.linked_entity.as_ref().is_some_and(|e| entity_definitions.contains_key(e)),
-                trait_def.linked_entity.as_ref().is_some_and(|e| expected_entity_shape(schema, e).is_some()),
-                keys
-            );
-        }
         let per_event_payloads = collect_per_event_payload_field_types(trait_def);
         let payload_field_types = collect_payload_field_types(trait_def);
         let declared = crate::phases::resolve::DeclaredTypes::new(schema);
