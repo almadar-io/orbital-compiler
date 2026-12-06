@@ -38,8 +38,26 @@ fn validate(effects: Value, saved: Value) -> ValidationResult {
     validate_with(effects, saved, json!([{ "name": "error", "type": "string", "required": true }]))
 }
 
+fn events_follow_emits(schema: &mut Value) {
+    let Some(orbitals) = schema["orbitals"].as_array_mut() else { return };
+    for orbital in orbitals {
+        let Some(traits) = orbital["traits"].as_array_mut() else { continue };
+        for tr in traits {
+            let emits = tr["emits"].as_array().cloned().unwrap_or_default();
+            let Some(events) = tr["stateMachine"]["events"].as_array_mut() else { continue };
+            for emit in emits {
+                let (Some(name), Some(payload)) = (emit["event"].as_str(), emit.get("payloadSchema")) else { continue };
+                match events.iter_mut().find(|e| e["key"] == name) {
+                    Some(existing) => existing["payloadSchema"] = payload.clone(),
+                    None => events.push(json!({ "key": name, "payloadSchema": payload })),
+                }
+            }
+        }
+    }
+}
+
 fn validate_with(effects: Value, saved: Value, failed: Value) -> ValidationResult {
-    let schema: OrbitalSchema = from_json_value(&json!({
+    let mut schema = json!({
         "name": "fixture", "version": "1.0.0",
         "orbitals": [{
             "name": "Rows",
@@ -59,8 +77,9 @@ fn validate_with(effects: Value, saved: Value, failed: Value) -> ValidationResul
             }],
             "pages": []
         }]
-    }))
-    .expect("schema");
+    });
+    events_follow_emits(&mut schema);
+    let schema: OrbitalSchema = from_json_value(&schema).expect("schema");
     validate_comprehensive_without_services(&schema)
 }
 

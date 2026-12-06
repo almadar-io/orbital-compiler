@@ -42,14 +42,38 @@ fn program(effects: Value) -> OrbitalSchema {
     .expect("schema")
 }
 
+fn events_follow_emits(schema: &mut Value) {
+    let Some(orbitals) = schema["orbitals"].as_array_mut() else { return };
+    for orbital in orbitals {
+        let Some(traits) = orbital["traits"].as_array_mut() else { continue };
+        for tr in traits {
+            let emits = tr["emits"].as_array().cloned().unwrap_or_default();
+            let Some(events) = tr["stateMachine"]["events"].as_array_mut() else { continue };
+            for emit in emits {
+                let (Some(name), Some(payload)) = (emit["event"].as_str(), emit.get("payloadSchema")) else { continue };
+                match events.iter_mut().find(|e| e["key"] == name) {
+                    Some(existing) => existing["payloadSchema"] = payload.clone(),
+                    None => events.push(json!({ "key": name, "payloadSchema": payload })),
+                }
+            }
+        }
+    }
+}
+
+fn settled(mut schema: Value) -> OrbitalSchema {
+    events_follow_emits(&mut schema);
+    from_json_value(&schema).expect("schema")
+}
+
 fn check(effects: Value) -> ValidationResult {
-    validate_comprehensive_without_services(&program(effects))
+    let schema = serde_json::to_value(program(effects)).expect("program");
+    validate_comprehensive_without_services(&settled(schema))
 }
 
 fn check_declaring(effects: Value, types: Value) -> ValidationResult {
     let mut schema = serde_json::to_value(program(effects)).expect("program");
     schema["types"] = types;
-    validate_comprehensive_without_services(&from_json_value(&schema).expect("schema"))
+    validate_comprehensive_without_services(&settled(schema))
 }
 
 fn fires(r: &ValidationResult, code: ErrorCode) -> bool {
@@ -85,7 +109,7 @@ fn os_binary_payloads_reject_string_handlers_and_accept_bytes() {
             schema["orbitals"][0]["traits"][0]["emits"] = json!([
                 { "event": "DATA", "payloadSchema": [{ "name": "value", "type": "object", "required": true, "properties": [{ "name": "data", "type": field_type, "required": true }] }] }
             ]);
-            let schema: OrbitalSchema = from_json_value(&schema).unwrap();
+            let schema: OrbitalSchema = settled(schema);
             let result = validate_comprehensive_without_services(&schema);
             assert_eq!(fires(&result, ErrorCode::EmitPayloadNotProduced), rejected, "{effect}, {field_type}: {:?}", result.errors);
         }
@@ -110,7 +134,7 @@ fn stdin_success_allows_data_only_for_a_single_read() {
                 { "event": "DATA", "payloadSchema": [{ "name": "value", "type": "object", "required": true, "properties": record }] },
                 { "event": "CHUNK", "payloadSchema": [{ "name": "value", "type": "object", "required": true, "properties": [{ "name": "data", "type": "bytes", "required": true }] }] }
             ]);
-            let schema: OrbitalSchema = from_json_value(&schema).unwrap();
+            let schema: OrbitalSchema = settled(schema);
             let result = validate_comprehensive_without_services(&schema);
             let streamed = options["key"] == "stdin" && options["emit"]["onMessage"] == "CHUNK";
             assert_eq!(fires(&result, ErrorCode::EmitPayloadNotProduced), streamed && include_data, "{options}, data={include_data}: {:?}", result.errors);
@@ -145,7 +169,7 @@ fn os_keys_extend_success_failure_and_stream_messages_only_when_keyed() {
             schema["orbitals"][0]["traits"][0]["emits"] = json!([
                 { "event": "DATA", "payloadSchema": [declared, { "name": "key", "type": "string", "required": true }] }
             ]);
-            let schema: OrbitalSchema = from_json_value(&schema).unwrap();
+            let schema: OrbitalSchema = settled(schema);
             let result = validate_comprehensive_without_services(&schema);
             assert_eq!(fires(&result, ErrorCode::EmitPayloadNotProduced), !keyed, "{operator}, {route}, keyed={keyed}: {:?}", result.errors);
         }
