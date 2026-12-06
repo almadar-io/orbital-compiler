@@ -362,9 +362,9 @@ fn object_payload_fields(
 /// An entity's own fields, flat — the same conversion `orbital-lolo`'s
 /// `resolve_payload_type` performs for a bare `type X = Event EntityName`
 /// alias, so both sides of the comparison speak one alphabet. The produced
-/// side of `produced_type_accepts` speaks the COARSE `field_type_str` tag
+/// side of the payload comparison speaks the COARSE `field_type_str` tag
 /// dialect (`"array"`, `"relation"`) — `EntityFieldMeta::field_type` already
-/// is that flat tag.
+/// is that flat tag, which `produced_oir` reads as the checker's type.
 fn entity_payload_fields(entity: &EntityDefinition) -> Vec<PayloadField> {
     let mut out: Vec<PayloadField> = entity_field_type_map(entity)
         .into_iter()
@@ -386,6 +386,56 @@ fn entity_payload_fields(entity: &EntityDefinition) -> Vec<PayloadField> {
         .collect();
     out.sort_by(|a, b| a.name.cmp(&b.name));
     out
+}
+
+/// The checker's type for a produced field, or `None` where the produced side says too little to judge it: an opaque
+/// part (`any`, a bare `object` or `array`, a union, a relation or enum tag), an open record, or a name no declaration
+/// is in hand for. An undecidable part is never a contradiction.
+pub(super) fn produced_oir(field: &PayloadField) -> Option<OirType> {
+    lowered_tag(field)
+}
+
+fn lowered_tag(field: &PayloadField) -> Option<OirType> {
+    if field.additional_properties.is_some() {
+        return None;
+    }
+    let tag = field.field_type.trim();
+    if let Some(item) = orbital_core_base::ir::types::payload_array_item_type(tag) {
+        let mut element = field.clone();
+        element.field_type = item.to_string();
+        return Some(OirType::array(lowered_tag(&element)?));
+    }
+    match tag {
+        "any" | "json" | "entity" | "relation" | "enum" | "array" | "list" | "tensor" | "var" | "union"
+        | "literal" | "binding" | "sexpr" | "function" | "keyOf" | "fieldOf" | "shape" | "entityRef"
+        | "eventKey" | "uiSlot" | "patternType" => None,
+        "object" => {
+            let members = field.properties.as_deref().filter(|members| !members.is_empty())?;
+            let mut fields = members
+                .iter()
+                .map(|member| {
+                    let mut lowered = orbital_core_base::ir::OirField::new(member.name.clone(), lowered_tag(member)?);
+                    lowered.required = member.required != Some(false);
+                    Some(lowered)
+                })
+                .collect::<Option<Vec<_>>>()?;
+            fields.sort_by(|a, b| a.name.cmp(&b.name));
+            Some(OirType::Struct { fields: fields.into(), additional: None })
+        }
+        _ => {
+            let ty = orbital_core_base::ir::types::payload_type_shape(tag).ok()?;
+            let mut names = Vec::new();
+            orbital_core_base::ir::types::names_in(&ty, &mut names);
+            let open = std::cell::Cell::new(false);
+            ty.clone().rewrite(&|node| {
+                if matches!(node, OirType::Var { .. }) {
+                    open.set(true);
+                }
+                None
+            });
+            (!open.get() && names.iter().all(|name| orbital_core_base::sealed::is_sealed_type(name))).then_some(ty)
+        }
+    }
 }
 
 pub(super) fn scalar_field(name: &str, field_type: &str) -> PayloadField {

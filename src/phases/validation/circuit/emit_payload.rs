@@ -257,8 +257,8 @@ fn validate_listen_payload_types(schema: &OrbitalSchema, ctx: &mut ValidationCon
                                 else {
                                     continue;
                                 };
-                                if !type_is_decidable(&sent, &resolve, ctx)
-                                    || !type_is_decidable(&taken, &resolve, ctx)
+                                if !type_is_decidable(&sent, &resolve, &ctx.entity_definitions)
+                                    || !type_is_decidable(&taken, &resolve, &ctx.entity_definitions)
                                 {
                                     continue;
                                 }
@@ -325,7 +325,7 @@ fn route_names_emitter(
 fn type_is_decidable(
     ty: &orbital_core_base::ir::OirType,
     resolve: &dyn Fn(&str) -> Option<orbital_core_base::ir::OirType>,
-    ctx: &ValidationContext,
+    entities: &HashMap<String, EntityDefinition>,
 ) -> bool {
     let open = std::cell::Cell::new(false);
     ty.clone().rewrite(&|node| {
@@ -347,7 +347,7 @@ fn type_is_decidable(
         match resolve(&name) {
             Some(body) => orbital_core_base::ir::types::names_in(&body, &mut pending),
             None if orbital_core_base::sealed::is_sealed_type(&name)
-                || ctx.entity_definitions.contains_key(&name) => {}
+                || entities.contains_key(&name) => {}
             None => return false,
         }
     }
@@ -521,17 +521,48 @@ fn validate_emit_literal(
     };
 
     // A computed payload (`(object/merge …)`, a binding) is checked whole: its inferred type must be one the declared
-    // payload record admits. The literal walk below is for literal payloads only.
+    // payload record admits, and is reported once when it does not. The literal walk below is for literal payloads only.
     if let Some(computed) = arr.get(2).filter(|p| !matches!(p, SExpression::Object(_))) {
-        if let (Ok(expr), Ok(declared)) = (
+        let (Ok(expr), Ok(declared)) = (
             orbital_core_eval::lower::lower_sexpr(computed),
             orbital_core_base::ir::types::declared_alias_shape(schema),
-        ) {
-            let condition = guard.and_then(|guard| orbital_core_eval::lower::lower_sexpr(guard).ok());
-            if crate::type_infer::admits(&expr, &declared, condition.as_ref(), type_ctx) {
-                return result;
-            }
+        ) else {
+            return result;
+        };
+        let condition = guard.and_then(|guard| orbital_core_eval::lower::lower_sexpr(guard).ok());
+        if crate::type_infer::admits(&expr, &declared, condition.as_ref(), type_ctx) {
+            return result;
         }
+        let inferred = match &condition {
+            Some(condition) => crate::type_infer::infer_under_condition(condition, &expr, type_ctx),
+            None => crate::type_infer::infer_oir_expr_type(&expr, type_ctx),
+        };
+        let wanted = orbital_core_base::signature::describe_type(&declared);
+        let (message, suggestion) = match inferred {
+            Some(inferred) if inferred.is_optional() => (
+                format!(
+                    "Emit '{event_name}' payload may be absent ('{}'), but its declared payload '{wanted}' requires a value",
+                    orbital_core_base::signature::describe_type(&inferred)
+                ),
+                "Default it (`(default … value)`), or branch on its presence before the emit",
+            ),
+            Some(inferred) => (
+                format!(
+                    "Emit '{event_name}' payload evaluates to '{}', declared as '{wanted}'",
+                    orbital_core_base::signature::describe_type(&inferred)
+                ),
+                "Emit a value of the declared payload type",
+            ),
+            None => (
+                format!("Emit '{event_name}' payload is not a value its declared payload '{wanted}' admits"),
+                "Emit a value of the declared payload type",
+            ),
+        };
+        result.add_error(
+            ValidationError::error(ErrorCode::EmitPayloadFieldTypeMismatch, path, message)
+                .with_suggestion(suggestion),
+        );
+        return result;
     }
 
     // The literal payload object is at index 2; absent when an emit has no payload.
@@ -913,17 +944,80 @@ fn validate_emit_success_return(
             continue;
         };
         check_declared_against_produced(
-            op_name,
-            emit_key,
-            &success_event,
+            &ProducedCheck {
+                op_name,
+                emit_key,
+                success_event: &success_event,
+                path,
+                schema,
+                entities: entity_definitions,
+            },
             declared_payload,
             &produced,
-            path,
             &mut result,
         );
     }
 
     result
+}
+
+/// One operator call's produced payload judged against an event's declared payload.
+struct ProducedCheck<'a> {
+    op_name: &'a str,
+    emit_key: &'a str,
+    success_event: &'a str,
+    path: &'a str,
+    schema: &'a OrbitalSchema,
+    entities: &'a HashMap<String, EntityDefinition>,
+}
+
+/// The produced and the declared types of one payload field, as the checker's types, when both can be judged: a
+/// produced side that says too little (an opaque, open or relation-valued part) or a declared side that names a type no
+/// program, entity or sealed declaration spells is not decidable, never a contradiction.
+fn comparable_types(
+    check: &ProducedCheck<'_>,
+    produced: &PayloadField,
+    declared: &PayloadField,
+) -> Option<(orbital_core_base::ir::OirType, orbital_core_base::ir::OirType)> {
+    let produced_type = produced_shape::produced_oir(produced)?;
+    let declared_type = crate::phases::resolve::payload_field_oir_type(declared, check.schema).ok()?;
+    type_is_decidable(&declared_type, &|name| check_resolve(check.schema, name), check.entities)
+        .then_some((produced_type, declared_type))
+}
+
+/// A produced list whose element type is not known is still a list: declared as a scalar it is a contradiction.
+fn list_into_scalar(
+    check: &ProducedCheck<'_>,
+    produced: &PayloadField,
+    declared: &PayloadField,
+) -> Option<(String, orbital_core_base::ir::OirType)> {
+    use orbital_core_base::ir::OirType;
+    let tag = produced.field_type.trim();
+    let is_list = matches!(tag, "array" | "list") || orbital_core_base::ir::types::payload_array_item_type(tag).is_some();
+    if !is_list {
+        return None;
+    }
+    let declared_type = crate::phases::resolve::payload_field_oir_type(declared, check.schema).ok()?;
+    matches!(
+        declared_type,
+        OirType::String
+            | OirType::Number
+            | OirType::Integer
+            | OirType::Sized { .. }
+            | OirType::Boolean
+            | OirType::Date
+            | OirType::DateTime
+            | OirType::Instant
+            | OirType::Money
+            | OirType::Bytes
+    )
+    .then(|| (tag.to_string(), declared_type))
+}
+
+fn check_resolve(schema: &OrbitalSchema, name: &str) -> Option<orbital_core_base::ir::OirType> {
+    crate::phases::resolve::declared_struct_type(schema, name)
+        .ok()
+        .flatten()
 }
 
 /// The code of a declared field the operator does not emit: `browser/page-facts` names the unrequested fact.
@@ -936,38 +1030,29 @@ fn not_produced_code(op_name: &str) -> ErrorCode {
 }
 
 fn check_declared_against_produced(
-    op_name: &str,
-    emit_key: &str,
-    success_event: &str,
+    check: &ProducedCheck<'_>,
     declared_payload: &[PayloadField],
     produced: &[PayloadField],
-    path: &str,
     result: &mut ValidationResult,
 ) {
-    check_fields_against_produced(
-        op_name,
-        emit_key,
-        success_event,
-        declared_payload,
-        produced,
-        false,
-        "",
-        path,
-        result,
-    );
+    check_fields_against_produced(check, declared_payload, produced, false, "", result);
 }
 
 fn check_fields_against_produced(
-    op_name: &str,
-    emit_key: &str,
-    success_event: &str,
+    check: &ProducedCheck<'_>,
     declared_payload: &[PayloadField],
     produced: &[PayloadField],
     open: bool,
     prefix: &str,
-    path: &str,
     result: &mut ValidationResult,
 ) {
+    let ProducedCheck {
+        op_name,
+        emit_key,
+        success_event,
+        path,
+        ..
+    } = *check;
     for declared in declared_payload.iter() {
         let declared_path = format!("{prefix}{}", declared.name);
         match produced.iter().find(|p| p.name == declared.name) {
@@ -1015,28 +1100,43 @@ fn check_fields_against_produced(
                     );
                     continue;
                 }
-                // Only a CONCRETE disagreement is reported — see
-                // `produced_type_accepts` for why most pairs cannot be one.
-                if !produced_type_accepts(&produced_field.field_type, &declared.field_type) {
-                    result.add_error(
-                        ValidationError::error(
-                            ErrorCode::EmitPayloadNotProduced,
-                            path,
-                            format!(
-                                "Event '{}' declares payload field '{}' as '{}', but '{}' emits it as '{}'",
-                                success_event,
-                                declared_path,
-                                declared.field_type,
-                                op_name,
-                                produced_field.field_type
-                            ),
-                        )
-                        .with_suggestion(format!(
-                            "Align '{}.{}' with the emitted type '{}'",
-                            success_event, declared_path, produced_field.field_type
-                        )),
-                    );
-                    continue;
+                // Two records are compared member by member below, each member through this same comparison.
+                let records = declared.properties.as_deref().is_some_and(|members| !members.is_empty())
+                    && produced_field.properties.is_some();
+                // Only a CONCRETE disagreement is reported: a part the produced side leaves opaque is not decidable.
+                if !records {
+                    let refused = match comparable_types(check, produced_field, declared) {
+                        Some((produced_type, declared_type)) => {
+                            let resolve = |name: &str| check_resolve(check.schema, name);
+                            orbital_core_base::type_compat::checked_sub_with_named(&produced_type, &declared_type, &resolve)
+                                .is_none()
+                                .then(|| (orbital_core_base::signature::describe_type(&produced_type), declared_type))
+                        }
+                        None => list_into_scalar(check, produced_field, declared),
+                    };
+                    {
+                        if let Some((produced_text, declared_type)) = refused {
+                            result.add_error(
+                                ValidationError::error(
+                                    ErrorCode::EmitPayloadNotProduced,
+                                    path,
+                                    format!(
+                                        "Event '{}' declares payload field '{}' as '{}', but '{}' emits it as '{}'",
+                                        success_event,
+                                        declared_path,
+                                        orbital_core_base::signature::describe_type(&declared_type),
+                                        op_name,
+                                        produced_text
+                                    ),
+                                )
+                                .with_suggestion(format!(
+                                    "Align '{}.{}' with the emitted type '{}'",
+                                    success_event, declared_path, produced_text
+                                )),
+                            );
+                            continue;
+                        }
+                    }
                 }
                 if let (Some(declared_members), Some(produced_members)) = (
                     declared.properties.as_deref(),
@@ -1048,70 +1148,16 @@ fn check_fields_against_produced(
                         ""
                     };
                     check_fields_against_produced(
-                        op_name,
-                        emit_key,
-                        success_event,
+                        check,
                         declared_members,
                         produced_members,
                         produced_field.additional_properties.is_some(),
                         &format!("{declared_path}{item}."),
-                        path,
                         result,
                     );
                 }
             }
         }
-    }
-}
-
-/// Can a field the operator emits as `produced` legitimately be declared as
-/// `declared`?
-///
-/// The two sides speak different dialects and the produced side is strictly
-/// COARSER, because it is derived from `EntityDefinition` field tags
-/// (`field_type_str` → the lowercase serde tag: `relation`, `array`, `money`,
-/// `object`). A payload declaration is richer and names the thing precisely:
-/// the relation's target entity (`Member`), the array's element type
-/// (`[string]`), the semantic scalar (`number` for a money column). Comparing
-/// those two vocabularies with the literal-value table produced ~93 findings
-/// across the corpus that were purely dialect noise — `skills: [string]` vs
-/// `array`, `parentId: StripTag` vs `relation`, `subtotal: number` vs `money`.
-/// Reporting those would have been worse than useless: it pressures authors to
-/// downgrade a precise declaration to the validator's internal tag, discarding
-/// the element type and the relation target.
-///
-/// So a coarse produced tag ACCEPTS any refinement of itself, and a mismatch is
-/// only reported when both sides are concrete and genuinely disagree (declared
-/// `string` where a `number` is emitted). The access-path half of the rule —
-/// the field existing at all — is unaffected and remains exact; that is the
-/// half that catches the actual defect class.
-fn produced_type_accepts(produced: &str, declared: &str) -> bool {
-    if produced == declared {
-        return true;
-    }
-    if let (Some(p), Some(d)) = (list_element_type(produced), list_element_type(declared)) {
-        return produced_type_accepts(p, d);
-    }
-    match produced {
-        // Unresolvable produced side, or a genuinely open shape.
-        "any" | "json" | "object" | "entity" => true,
-        // A type variable is bound per call and a union, literal or other non-value kind has no single tag:
-        // undecidable here, never a contradiction.
-        "var" | "union" | "literal" | "binding" | "sexpr" | "function" | "keyOf" | "fieldOf" | "shape"
-        | "entityRef" | "eventKey" | "uiSlot" | "patternType" => true,
-        // A relation column stores an id; a payload may name the target entity
-        // or type it as the id string.
-        "relation" => true,
-        // The element type lives only on the declared side.
-        "array" => declared.starts_with('[') || declared == "array",
-        "money" => matches!(declared, "number" | "money"),
-        // Semantic string domains.
-        "email" | "url" | "phone" | "uuid" | "image" | "file" => {
-            matches!(declared, "string" | "object") || declared == produced
-        }
-        // Both concrete: defer to the shared literal-compat table, which is
-        // itself lenient about `any` and the date family.
-        _ => primitive_types_compatible(declared, produced),
     }
 }
 
@@ -1411,40 +1457,91 @@ mod tests {
         assert_eq!(fields[0].field_type, OirType::String, "edge: an unqualified literal stays a string");
     }
 
+    fn empty_program() -> OrbitalSchema {
+        from_json_str(r#"{ "name": "empty", "orbitals": [] }"#).expect("schema parses")
+    }
+
+    /// The findings the operator-to-event comparison reports for one produced field against one declared field.
+    fn produced_findings(produced: PayloadField, declared: PayloadField) -> Vec<String> {
+        let schema = empty_program();
+        let entities = HashMap::new();
+        let mut found = ValidationResult::new();
+        check_declared_against_produced(
+            &ProducedCheck {
+                op_name: "op",
+                emit_key: "success",
+                success_event: "Ev",
+                path: "p",
+                schema: &schema,
+                entities: &entities,
+            },
+            &[declared],
+            &[produced],
+            &mut found,
+        );
+        found.errors.iter().map(|e| e.message.clone()).collect()
+    }
+
+    fn scalar_pair(produced: &str, declared: &str) -> Vec<String> {
+        produced_findings(
+            produced_shape::scalar_field("x", produced),
+            produced_shape::scalar_field("x", declared),
+        )
+    }
+
+    fn record(name: &str, members: Vec<PayloadField>) -> PayloadField {
+        let mut record = produced_shape::scalar_field(name, "object");
+        record.properties = Some(members.into());
+        record
+    }
+
     #[test]
     fn a_produced_point_in_time_is_only_ever_iso_text_of_its_own_shape() {
         for produced in ["datetime", "instant", "timestamp"] {
-            assert!(
-                produced_type_accepts(produced, produced),
-                "{produced} fits itself"
-            );
-            assert!(
-                !produced_type_accepts(produced, "number"),
-                "{produced} is not a number"
-            );
-            assert!(
-                !produced_type_accepts(produced, "date"),
-                "{produced} is not a date"
-            );
+            assert!(scalar_pair(produced, produced).is_empty(), "{produced} fits itself");
+            assert_eq!(scalar_pair(produced, "number").len(), 1, "{produced} is not a number");
+            assert_eq!(scalar_pair(produced, "date").len(), 1, "{produced} is not a date");
         }
-        assert!(produced_type_accepts("date", "date"));
-        assert!(
-            !produced_type_accepts("date", "number"),
-            "a date is not a number"
-        );
-        assert!(
-            !produced_type_accepts("date", "datetime"),
-            "date and datetime never mix"
-        );
-        assert!(
-            !produced_type_accepts("date", "instant"),
-            "date and instant never mix"
-        );
-        assert!(
-            produced_type_accepts("money", "number"),
-            "control: money is numeric at rest"
-        );
-        assert!(!produced_type_accepts("money", "date"), "control");
+        assert!(scalar_pair("date", "date").is_empty());
+        assert_eq!(scalar_pair("date", "number").len(), 1, "a date is not a number");
+        assert_eq!(scalar_pair("date", "datetime").len(), 1, "date and datetime never mix");
+        assert_eq!(scalar_pair("date", "instant").len(), 1, "date and instant never mix");
+        assert!(scalar_pair("money", "number").is_empty(), "control: money is numeric at rest");
+        assert_eq!(scalar_pair("money", "date").len(), 1, "control");
+    }
+
+    #[test]
+    fn a_produced_number_declared_as_a_string_is_refused_and_equal_shapes_pass() {
+        let found = scalar_pair("number", "string");
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].contains("'x'") && found[0].contains("number") && found[0].contains("string"), "{found:?}");
+        assert!(scalar_pair("string", "string").is_empty(), "control: equal scalars");
+    }
+
+    #[test]
+    fn a_produced_record_whose_member_has_another_type_than_the_declared_record_is_refused() {
+        let produced = |title: &str| record("row", vec![produced_shape::scalar_field("title", title)]);
+        let declared = record("row", vec![produced_shape::scalar_field("title", "string")]);
+        let found = produced_findings(produced("number"), declared.clone());
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].contains("'row.title'"), "{found:?}");
+        assert!(produced_findings(produced("string"), declared).is_empty(), "control: equal record shapes");
+    }
+
+    #[test]
+    fn a_produced_record_declared_as_a_scalar_is_refused() {
+        let produced = record("row", vec![produced_shape::scalar_field("title", "string")]);
+        assert_eq!(produced_findings(produced, produced_shape::scalar_field("row", "string")).len(), 1);
+    }
+
+    #[test]
+    fn an_opaque_produced_element_type_yields_no_finding() {
+        let list = |tag: &str| produced_shape::scalar_field("rows", tag);
+        let declared = produced_shape::scalar_field("rows", "[string]");
+        assert!(produced_findings(list("[object]"), declared.clone()).is_empty(), "an element with no shape");
+        assert!(produced_findings(list("[any]"), declared.clone()).is_empty(), "an unspelled element");
+        assert!(produced_findings(list("object"), produced_shape::scalar_field("rows", "string")).is_empty(), "a bare object");
+        assert_eq!(produced_findings(list("[number]"), declared).len(), 1, "control: a known element of another type");
     }
 
     /// True when the payload-invariant check flagged `event`. Scans both
@@ -2556,17 +2653,9 @@ mod tests {
             ],
             open,
         )];
-        let mut found = ValidationResult::new();
-        check_declared_against_produced(
-            "op",
-            "success",
-            "Ev",
-            &declared_items(declared),
-            &produced,
-            "p",
-            &mut found,
-        );
-        found.errors.iter().map(|e| e.message.clone()).collect()
+        let [declared] = <[PayloadField; 1]>::try_from(declared_items(declared)).expect("one declared list");
+        let [produced] = <[PayloadField; 1]>::try_from(produced).expect("one produced list");
+        produced_findings(produced, declared)
     }
 
     #[test]
@@ -3180,6 +3269,74 @@ mod tests {
         );
         assert!(listen_mismatches(&schema).is_empty());
     }
+    fn computed_emit_findings(effect: &str) -> Vec<(String, String)> {
+        let json = r#"{
+            "name": "nested-app",
+            "orbitals": [{
+                "name": "Reader",
+                "entity": { "name": "ReaderRow", "fields": [] },
+                "traits": [{
+                    "name": "Read",
+                    "emits": [{ "event": "OUT", "payloadSchema": [
+                        { "name": "n", "type": "string", "required": true },
+                        { "name": "m", "type": "string", "required": true }
+                    ] }],
+                    "stateMachine": {
+                        "states": [{ "name": "idle", "isInitial": true }],
+                        "events": [{ "key": "READ", "payloadSchema": [
+                            { "name": "value", "type": "object", "required": true, "properties": [
+                                { "name": "found", "type": "boolean", "required": true },
+                                { "name": "inner", "type": "object", "properties": [
+                                    { "name": "n", "type": "string", "required": true },
+                                    { "name": "m", "type": "string", "required": true }
+                                ] }
+                            ] }
+                        ] }],
+                        "transitions": [{ "from": "idle", "to": "idle", "event": "READ", "effects": [@EFFECT@] }]
+                    }
+                }]
+            }]
+        }"#
+        .replace("@EFFECT@", effect);
+        let schema: OrbitalSchema = from_json_str(&json).expect("schema parses");
+        let mut ctx = ctx_with_seeded_entities(&schema);
+        validate_all_emit_payloads(&schema, &mut ctx);
+        ctx.result
+            .errors
+            .iter()
+            .filter(|e| {
+                matches!(
+                    e.code,
+                    ErrorCode::EmitPayloadMissingRequired
+                        | ErrorCode::EmitPayloadFieldTypeMismatch
+                        | ErrorCode::OperatorNullOperand
+                )
+            })
+            .map(|e| (e.code.as_str().to_string(), e.message.clone()))
+            .collect()
+    }
+
+    #[test]
+    fn a_nested_optional_payload_read_emitted_into_a_required_payload_is_refused_once() {
+        let found = computed_emit_findings(r#"["emit", "OUT", "@payload.value.inner"]"#);
+        assert_eq!(found.len(), 1, "one finding, not one per required field: {found:?}");
+        assert_eq!(found[0].0, ErrorCode::EmitPayloadFieldTypeMismatch.as_str(), "{found:?}");
+        assert!(found[0].1.contains("may be absent"), "{found:?}");
+    }
+
+    #[test]
+    fn control_a_nested_optional_payload_read_under_a_default_is_admitted() {
+        let found = computed_emit_findings(r#"["emit", "OUT", ["default", "@payload.value.inner", { "n": "a", "m": "b" }]]"#);
+        assert!(found.is_empty(), "{found:?}");
+    }
+
+    #[test]
+    fn control_a_required_nested_payload_read_is_not_reported_as_absent() {
+        let found = computed_emit_findings(r#"["emit", "OUT", "@payload.value.found"]"#);
+        assert_eq!(found.len(), 1, "a boolean is not the declared record: {found:?}");
+        assert!(!found[0].1.contains("may be absent"), "{found:?}");
+    }
+
     #[test]
     #[ignore = "tool: prints the listen-payload findings for each program in ORB310_PROBE"]
     fn probe_310_real_programs() {

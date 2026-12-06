@@ -920,20 +920,57 @@ impl crate::type_infer::TypeCtx for ExprReturnCtx<'_> {
     }
 
     fn may_be_absent(&self, binding: &orbital_core_base::ir::OirBinding) -> bool {
-        use orbital_core_base::ir::OirBindingRoot;
-        let [field] = binding.path.as_slice() else {
+        use orbital_core_base::ir::{OirBinding, OirBindingRoot, OirType};
+        let Some((head, rest)) = binding.path.split_first() else {
             return false;
         };
-        match binding.root {
+        let head_absent = match binding.root {
             OirBindingRoot::Entity => self
                 .entity
-                .get(field)
+                .get(head)
                 .is_some_and(|meta| !meta.required && !meta.defaulted),
             OirBindingRoot::Payload => self
                 .types
-                .is_some_and(|types| types.optional_payload.contains(field)),
-            _ => false,
+                .is_some_and(|types| types.optional_payload.contains(head)),
+            _ => return false,
+        };
+        if head_absent || rest.is_empty() {
+            return head_absent;
         }
+        let Some(mut ty) = crate::type_infer::TypeCtx::binding_type(
+            self,
+            &OirBinding {
+                root: binding.root.clone(),
+                path: vec![head.clone()],
+            },
+        ) else {
+            return false;
+        };
+        for segment in rest {
+            let mut hops = 0;
+            while let OirType::TypeRef { name } | OirType::Reference { entity: name } = &ty {
+                hops += 1;
+                match crate::type_infer::TypeCtx::named_type(self, name).filter(|_| hops <= 16) {
+                    Some(next) => ty = next,
+                    None => break,
+                }
+            }
+            if ty.is_optional() {
+                return true;
+            }
+            let OirType::Struct { fields, .. } = &ty else {
+                return false;
+            };
+            let Some(field) = fields.iter().find(|field| &field.name == segment) else {
+                return false;
+            };
+            if field.default.is_none() && (!field.required || field.field_type.is_optional()) {
+                return true;
+            }
+            let next = field.field_type.clone();
+            ty = next;
+        }
+        false
     }
 
     fn delivery_payload(&self) -> Option<orbital_core_base::ir::OirType> {
@@ -2544,6 +2581,50 @@ mod absent_entity_read_tests {
         assert_eq!(knob_errors("slot"), 0, "control: a nullable field takes the null");
         assert_eq!(knob_errors("kept"), 1, "a defaulted, non-null field is refused by the kernel at dispatch");
         assert_eq!(knob_errors("loose"), 1, "a non-required, non-null field is refused by the kernel at dispatch");
+    }
+
+    fn nested_payload_absent(path: &[&str]) -> bool {
+        use orbital_core_base::ir::OirField;
+        let member = |name: &str, ty: OirType, required: bool| {
+            let mut field = OirField::new(name.to_string(), ty);
+            field.required = required;
+            field
+        };
+        let inner = OirType::Struct {
+            additional: None,
+            fields: vec![member("n", OirType::String, true)].into(),
+        };
+        let value = OirType::Struct {
+            additional: None,
+            fields: vec![member("found", OirType::Boolean, true), member("inner", inner, false)].into(),
+        };
+        let types = BindingTypes {
+            payload: HashMap::from([("value".to_string(), value)]),
+            user: OirType::Struct { additional: None, fields: Default::default() },
+            config: HashMap::new(),
+            prev_payload: None,
+            optional_payload: std::collections::HashSet::new(),
+            locals: HashMap::new(),
+            type_params: std::collections::HashSet::new(),
+        };
+        let (entity, payload) = (HashMap::new(), HashMap::new());
+        let ctx = ExprReturnCtx { entity: &entity, payload: &payload, types: Some(&types), schema: None };
+        ctx.may_be_absent(&OirBinding::new(
+            OirBindingRoot::Payload,
+            path.iter().map(|segment| segment.to_string()).collect(),
+        ))
+    }
+
+    #[test]
+    fn a_nested_payload_read_through_an_optional_member_may_be_absent_at_any_depth() {
+        assert!(nested_payload_absent(&["value", "inner"]), "the member is not required");
+        assert!(nested_payload_absent(&["value", "inner", "n"]), "a required member under an absent one");
+    }
+
+    #[test]
+    fn control_a_nested_payload_read_through_required_members_is_present() {
+        assert!(!nested_payload_absent(&["value"]));
+        assert!(!nested_payload_absent(&["value", "found"]));
     }
 
     #[test]

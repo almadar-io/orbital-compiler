@@ -124,9 +124,9 @@ fn a_keyed_call_service_success_payload_is_the_record_under_value_plus_key() {
         )
         .unwrap()
     };
-    let reads = |name: &str| {
+    let reads_as = |declared: Value| {
         let mut value = serde_json::to_value(program(ok_egress(), config(), call_service("queue", "enqueue", keyed_options()))).unwrap();
-        value["orbitals"][0]["traits"][0]["emits"][0]["payloadSchema"] = json!([{ "name": name, "type": "string" }]);
+        value["orbitals"][0]["traits"][0]["emits"][0]["payloadSchema"] = json!([declared]);
         validate_comprehensive_full(
             &settled(value),
             None,
@@ -135,8 +135,11 @@ fn a_keyed_call_service_success_payload_is_the_record_under_value_plus_key() {
             Vec::new(),
         )
     };
+    let reads = |name: &str| reads_as(json!({ "name": name, "type": "string" }));
+    let record = json!({ "name": "value", "type": "object", "properties": [{ "name": "jobId", "type": "string" }] });
     assert!(!fires(&reads("key"), ErrorCode::EmitPayloadNotProduced));
-    assert!(!fires(&reads("value"), ErrorCode::EmitPayloadNotProduced));
+    assert!(!fires(&reads_as(record), ErrorCode::EmitPayloadNotProduced));
+    assert!(fires(&reads("value"), ErrorCode::EmitPayloadNotProduced), "the record under `value` is not a string");
     assert!(fires(&reads("jobId"), ErrorCode::EmitPayloadNotProduced), "the record is read as `value.jobId`, never at the payload root");
     assert!(fires(&reads("nonsense"), ErrorCode::EmitPayloadNotProduced));
 }
