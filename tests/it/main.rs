@@ -15,6 +15,7 @@ mod event_address_values;
 mod event_ref_values;
 mod event_typed_knob_rename_fold;
 mod events_rename_sourced_listen;
+mod expects_entity_rebind_typing;
 mod expects_page_slice;
 mod expression_lowering;
 mod external_input_oir;
