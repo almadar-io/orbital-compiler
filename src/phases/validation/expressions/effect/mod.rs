@@ -118,6 +118,18 @@ impl<'g> TraitScopes<'g> {
                 None => expected_entity_shape(schema, e).map(set::field_type_map),
             })
             .unwrap_or_default();
+        if std::env::var("ORB_DEBUG_SCOPES").is_ok() {
+            let mut keys: Vec<_> = entity_field_types.iter().map(|(k, m)| format!("{k}:{:?}", m.shape)).collect();
+            keys.sort();
+            eprintln!(
+                "SCOPES trait={} linked={:?} owned={} expected={} fields={:?}",
+                trait_def.name,
+                trait_def.linked_entity,
+                trait_def.linked_entity.as_ref().is_some_and(|e| entity_definitions.contains_key(e)),
+                trait_def.linked_entity.as_ref().is_some_and(|e| expected_entity_shape(schema, e).is_some()),
+                keys
+            );
+        }
         let per_event_payloads = collect_per_event_payload_field_types(trait_def);
         let payload_field_types = collect_payload_field_types(trait_def);
         let declared = crate::phases::resolve::DeclaredTypes::new(schema);
