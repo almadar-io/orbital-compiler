@@ -64,6 +64,22 @@ pub(crate) fn expected_entity_names(orbital: &Orbital) -> Vec<&str> {
         .collect()
 }
 
+/// Each record the orbital borrows through `expects entity` (or a named identity), with the field shape it declares.
+pub(crate) fn expected_entity_shapes(orbital: &Orbital) -> Vec<(&str, &[orbital_core_base::schema::FieldDefinition])> {
+    orbital
+        .expects
+        .iter()
+        .flatten()
+        .filter_map(|e| match e {
+            ExpectDeclaration::Entity { name, shape: Some(shape), .. }
+            | ExpectDeclaration::Identity { name: Some(name), shape: Some(shape), .. } => {
+                Some((name.as_str(), shape.as_slice()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 /// Whether an orbital of the program promises an entity of this name through `expects entity`.
 pub(crate) fn is_expected_entity(schema: &orbital_core_base::schema::OrbitalSchema, name: &str) -> bool {
     schema.orbitals.iter().any(|orbital| expected_entity_names(orbital).contains(&name))

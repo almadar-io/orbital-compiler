@@ -2534,6 +2534,9 @@ pub(crate) fn rewrite_payload_entity_refs(
             if let Some(props) = field.properties.as_mut() {
                 rewrite_fields(props, entity_subs);
             }
+            if let Some(items) = field.items.as_mut() {
+                rewrite_fields(std::slice::from_mut(&mut **items), entity_subs);
+            }
         }
     }
     if let Some(emits) = trait_def.emits.as_mut() {
@@ -3506,6 +3509,17 @@ pub(crate) fn resolve_orbital_type_param_sentinels(orbital: &mut Orbital) {
             if let EntityRef::Inline(def) = e {
                 entities.insert(def.name.clone(), def.clone());
             }
+        }
+    }
+    for (name, shape) in super::orbital::expected_entity_shapes(orbital) {
+        if entities.contains_key(name) {
+            continue;
+        }
+        let borrowed = orbital_core_base::json_value::from_json_value::<EntityDefinition>(
+            &serde_json::json!({ "name": name, "fields": shape }),
+        );
+        if let Ok(def) = borrowed {
+            entities.insert(name.to_string(), def);
         }
     }
     // Gap A: cloned ahead of the mutable trait-iteration below (both would

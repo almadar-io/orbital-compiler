@@ -639,3 +639,147 @@ fn an_identity_obligation_carried_onto_an_identity_the_consumer_expects_stays_de
 fn control_an_identity_obligation_the_consumer_does_not_expect_stays_strict() {
     assert_eq!(member_identity_strictness(false), Some(true));
 }
+
+const ROWS_ATOM: &str = r#"{
+  "name": "rows-atom",
+  "version": "1.0.0",
+  "orbitals": [{
+    "name": "RowsOrbital",
+    "entity": { "name": "Item", "persistence": "runtime", "fields": [
+      { "name": "id", "type": "string", "required": true },
+      { "name": "name", "type": "string" } ] },
+    "traits": [{
+      "name": "Browse",
+      "linkedEntity": "Item",
+      "stateMachine": {
+        "states": [ { "name": "idle", "isInitial": true } ],
+        "events": [ { "key": "INIT" }, { "key": "Loaded", "payloadSchema": [
+          { "name": "data", "type": "[Item]", "items": { "name": "", "type": "Item" } } ] } ],
+        "transitions": [
+          { "from": "idle", "to": "idle", "event": "INIT", "effects": [ ["fetch", "Item", { "emit": { "success": "Loaded" } }] ] },
+          { "from": "idle", "to": "idle", "event": "Loaded", "effects": [] } ]
+      }
+    }],
+    "pages": []
+  }]
+}"#;
+
+/// The `Loaded` payload's row type (`type`, `items.type`) after `Browse` is rebound onto Task.
+fn rebound_rows(borrows_task: bool) -> (String, Option<String>) {
+    let task = if borrows_task {
+        r#""expects": [ { "kind": "entity", "name": "Task", "shape": [ { "name": "id", "type": "string", "required": true }, { "name": "title", "type": "string" } ] } ],
+    "entity": { "name": "Holder", "persistence": "runtime", "fields": [ { "name": "id", "type": "string", "required": true } ] },"#
+    } else {
+        r#""entity": { "name": "Task", "persistence": "runtime", "fields": [ { "name": "id", "type": "string", "required": true }, { "name": "title", "type": "string" } ] },"#
+    };
+    let consumer = format!(
+        r#"{{
+  "name": "rows-consumer",
+  "version": "1.0.0",
+  "orbitals": [{{
+    "name": "Consumer",
+    "uses": [ {{ "from": "./rows.orb", "as": "Rows" }} ],
+    {task}
+    "traits": [ {{ "ref": "Rows.traits.Browse", "name": "TaskRows", "linkedEntity": "Task" }} ],
+    "pages": []
+  }}]
+}}"#
+    );
+    let dir = tempfile::TempDir::new().expect("temp dir");
+    std::fs::write(dir.path().join("rows.orb"), ROWS_ATOM).expect("write atom");
+    let path = dir.path().join("consumer.orb");
+    std::fs::write(&path, consumer).expect("write consumer");
+    let mut schema = parse_file(&path).expect("consumer parses");
+    inline_schema(&mut schema, &InlineConfig::default(), Some(&path)).expect("inline");
+    let td = schema.orbitals[0]
+        .traits
+        .iter()
+        .find_map(|t| match t {
+            orbital_core_base::schema::TraitReference::Inline(td) if td.name == "TaskRows" => Some(td.clone()),
+            _ => None,
+        })
+        .expect("TaskRows inlined");
+    let field = td
+        .state_machine
+        .events
+        .iter()
+        .flatten()
+        .find(|e| e.key == "Loaded")
+        .and_then(|e| e.payload_schema.as_ref())
+        .and_then(|s| s.iter().find(|f| f.name == "data"))
+        .cloned()
+        .expect("Loaded.data");
+    (field.field_type.clone(), field.items.as_ref().map(|i| i.field_type.clone()))
+}
+
+#[test]
+fn rows_rebound_onto_a_borrowed_record_name_that_record() {
+    assert_eq!(rebound_rows(true), ("[Task]".to_string(), Some("Task".to_string())));
+}
+
+#[test]
+fn control_rows_rebound_onto_an_owned_record_name_that_record() {
+    assert_eq!(rebound_rows(false), ("[Task]".to_string(), Some("Task".to_string())));
+}
+
+/// The `Loaded` row fields after `Browse` is rebound onto Task, when the atom lowered its rows as `[object]` tagged
+/// `Item` with Item's fields copied inline (the shape `.lolo` lowering gives a record-typed payload).
+fn rebound_row_fields(borrows_task: bool) -> (Option<String>, Vec<String>) {
+    let atom = ROWS_ATOM.replace(
+        r#"{ "name": "data", "type": "[Item]", "items": { "name": "", "type": "Item" } }"#,
+        r#"{ "name": "data", "type": "[object]", "entity": "Item", "properties": [ { "name": "id", "type": "string", "required": true }, { "name": "name", "type": "string" } ], "items": { "name": "", "type": "Item" } }"#,
+    );
+    assert_ne!(atom, ROWS_ATOM, "fixture payload replaced");
+    let task = if borrows_task {
+        r#""expects": [ { "kind": "entity", "name": "Task", "shape": [ { "name": "id", "type": "string", "required": true }, { "name": "title", "type": "string" } ] } ],
+    "entity": { "name": "Holder", "persistence": "runtime", "fields": [ { "name": "id", "type": "string", "required": true } ] },"#
+    } else {
+        r#""entity": { "name": "Task", "persistence": "runtime", "fields": [ { "name": "id", "type": "string", "required": true }, { "name": "title", "type": "string" } ] },"#
+    };
+    let consumer = format!(
+        r#"{{
+  "name": "rows-consumer",
+  "version": "1.0.0",
+  "orbitals": [{{
+    "name": "Consumer",
+    "uses": [ {{ "from": "./rows.orb", "as": "Rows" }} ],
+    {task}
+    "traits": [ {{ "ref": "Rows.traits.Browse", "name": "TaskRows", "linkedEntity": "Task" }} ],
+    "pages": []
+  }}]
+}}"#
+    );
+    let dir = tempfile::TempDir::new().expect("temp dir");
+    std::fs::write(dir.path().join("rows.orb"), atom).expect("write atom");
+    let path = dir.path().join("consumer.orb");
+    std::fs::write(&path, consumer).expect("write consumer");
+    let mut schema = parse_file(&path).expect("consumer parses");
+    inline_schema(&mut schema, &InlineConfig::default(), Some(&path)).expect("inline");
+    let field = schema.orbitals[0]
+        .traits
+        .iter()
+        .find_map(|t| match t {
+            orbital_core_base::schema::TraitReference::Inline(td) if td.name == "TaskRows" => td
+                .state_machine
+                .events
+                .iter()
+                .flatten()
+                .find(|e| e.key == "Loaded")
+                .and_then(|e| e.payload_schema.as_ref())
+                .and_then(|s| s.iter().find(|f| f.name == "data"))
+                .cloned(),
+            _ => None,
+        })
+        .expect("TaskRows.Loaded.data");
+    (field.entity.clone(), field.properties.iter().flatten().map(|p| p.name.clone()).collect())
+}
+
+#[test]
+fn rows_rebound_onto_a_borrowed_record_carry_its_declared_fields() {
+    assert_eq!(rebound_row_fields(true), (Some("Task".to_string()), vec!["id".to_string(), "title".to_string()]));
+}
+
+#[test]
+fn control_rows_rebound_onto_an_owned_record_carry_its_fields() {
+    assert_eq!(rebound_row_fields(false), (Some("Task".to_string()), vec!["id".to_string(), "title".to_string()]));
+}
