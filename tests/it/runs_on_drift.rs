@@ -247,3 +247,51 @@ fn a_table_walk_metadata_change_is_reported() {
     assert!(drift.iter().any(|d| d.starts_with("array/len: registry valueSourceSlots Some(Args), orbital-core None")));
     assert!(drift.contains(&"array/filter: dispatched by the evaluator but not in the registry".to_string()));
 }
+
+type CredentialSlot = (String, usize, Option<(usize, String)>);
+
+/// Every `credentialSlots` entry of the operator table text, as (operator, operand, key-form condition), sorted.
+fn declared_credential_slots(table_json: &str) -> Vec<CredentialSlot> {
+    let table: serde_json::Value = serde_json::from_str(table_json).expect("the operator table is JSON");
+    let mut slots = Vec::new();
+    for (name, entry) in table["operators"].as_object().expect("the table has operators") {
+        for slot in entry.get("credentialSlots").and_then(|s| s.as_array()).into_iter().flatten() {
+            let operand = slot["operand"].as_u64().expect("a credential slot names its operand") as usize;
+            let when = slot.get("whenKeyForm").map(|form| {
+                let key_operand = form["operand"].as_u64().expect("a key form names its operand") as usize;
+                (key_operand, form["literal"].as_str().expect("a key form names its literal").to_string())
+            });
+            slots.push((name.clone(), operand, when));
+        }
+    }
+    slots.sort();
+    slots
+}
+
+/// The kernel's `CREDENTIAL_OPERATORS` in the same shape, sorted.
+fn kernel_credential_slots() -> Vec<CredentialSlot> {
+    let mut slots: Vec<CredentialSlot> = orbital_core_base::secrets::CREDENTIAL_OPERATORS
+        .iter()
+        .map(|c| (c.operator.to_string(), c.operand, c.when.as_ref().map(|form| (form.operand, form.credential.to_string()))))
+        .collect();
+    slots.sort();
+    slots
+}
+
+#[test]
+fn the_operator_tables_credential_slots_are_the_kernels_credential_operators() {
+    assert_eq!(declared_credential_slots(orbital_compiler::embedded::operators_json()), kernel_credential_slots());
+}
+
+#[test]
+fn a_table_that_drops_a_credential_slot_or_its_key_form_is_reported() {
+    let table = orbital_compiler::embedded::operators_json();
+    let mut value: serde_json::Value = serde_json::from_str(table).expect("the operator table is JSON");
+    value["operators"]["rsa/sign"].as_object_mut().expect("rsa/sign is an operator").remove("credentialSlots");
+    let without_slot = serde_json::to_string(&value).expect("serializes");
+    assert_ne!(declared_credential_slots(&without_slot), kernel_credential_slots());
+    let mut value: serde_json::Value = serde_json::from_str(table).expect("the operator table is JSON");
+    value["operators"]["hmac/sha"]["credentialSlots"][0].as_object_mut().expect("a slot").remove("whenKeyForm");
+    let without_form = serde_json::to_string(&value).expect("serializes");
+    assert_ne!(declared_credential_slots(&without_form), kernel_credential_slots());
+}
