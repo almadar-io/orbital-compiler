@@ -493,25 +493,27 @@ fn rename_imported_obligation(
     }
 }
 
-/// An `expects entity N` an upstream owes on behalf of the traits linked to `N`: once `omit`/`only` removes every
-/// trait linked to it (and at least one was removed), nothing the import keeps needs it.
+/// An `expects entity N` an upstream owes on behalf of the traits that read `N` (linked, or named in an entity slot
+/// of a guard, effect, tick, listen or config default): once `omit`/`only` removes every such trait (and at least
+/// one was removed), nothing the import keeps needs it.
 fn entity_expect_orphaned_by_trim(
     name: &str,
     upstream: &Orbital,
     kept_traits: &HashMap<String, (String, String)>,
 ) -> bool {
-    let mut linked_removed = false;
+    let candidates: HashSet<String> = HashSet::from([name.to_string()]);
+    let mut reader_removed = false;
     for tr in &upstream.traits {
         let TraitReference::Inline(td) = tr else { continue };
-        if td.linked_entity.as_deref() != Some(name) {
+        if entity_names_read_by_trait(td, &candidates).is_empty() {
             continue;
         }
         if kept_traits.contains_key(td.name.as_str()) {
             return false;
         }
-        linked_removed = true;
+        reader_removed = true;
     }
-    linked_removed
+    reader_removed
 }
 
 pub(crate) fn materialized_trait_subs(
@@ -5113,6 +5115,46 @@ mod tests {
         let expects_flight = |o: &Orbital| o.expects.iter().flatten().any(|e| matches!(e, orbital_core_base::schema::ExpectDeclaration::Entity { name, .. } if name == "HttpFlight"));
         assert!(expects_flight(&resolve(&["Keep", "Flight"])), "control: the trait linked to the entity is kept, so its expectation travels");
         assert!(!expects_flight(&resolve(&["Keep"])), "an import that omits every trait linked to the entity does not owe it");
+    }
+
+    #[test]
+    fn an_omit_import_drops_the_entity_expectation_only_an_omitted_trait_persists() {
+        let upstream: Orbital = from_json_value(&json!({
+            "name": "DocOrbital",
+            "entity": { "name": "Page", "persistence": "persistent", "fields": [
+                { "name": "id", "type": "string", "required": true }
+            ] },
+            "expects": [
+                { "kind": "entity", "name": "Approval", "shape": [{ "name": "id", "type": "string", "required": true }] }
+            ],
+            "traits": [
+                { "name": "Keep", "linkedEntity": "Page", "stateMachine": {
+                    "states": [ { "name": "idle", "isInitial": true } ], "events": [], "transitions": [] } },
+                { "name": "Hold", "linkedEntity": "Page", "stateMachine": {
+                    "states": [ { "name": "idle", "isInitial": true } ],
+                    "events": [ { "key": "HOLD", "name": "HOLD" } ],
+                    "transitions": [ { "from": "idle", "to": "idle", "event": "HOLD",
+                        "effects": [ ["persist", "create", "Approval", { "id": "a" }] ] } ] } }
+            ]
+        }))
+        .unwrap();
+        let mut ctx = InlineContext::new();
+        ctx.add_alias_multi("Up", vec![upstream], "doc".to_string());
+        let resolve = |omit: &[&str]| {
+            let mut orbital: Orbital = from_json_value(&json!({ "name": "Local", "entity": "Up.orbitals.DocOrbital.entity", "traits": [] })).unwrap();
+            orbital.uses = Some(vec![UseDeclaration { lazy: None, from: "doc".to_string(), alias: "Up".to_string(), config: None }]);
+            let obj = OrbitalRefObject {
+                reference: "Up.orbitals.DocOrbital".to_string(),
+                omit: Some(omit.iter().map(|n| n.to_string()).collect()),
+                ..Default::default()
+            };
+            resolve_orbital_reference(&mut orbital, &obj, &ctx, &orbital_core_base::collections::IndexMap::new(), &orbital_core_base::collections::IndexMap::new(), &HashMap::new(), None, &mut Vec::new(), None, &mut Vec::new())
+                .expect("resolves");
+            orbital
+        };
+        let expects_approval = |o: &Orbital| o.expects.iter().flatten().any(|e| matches!(e, orbital_core_base::schema::ExpectDeclaration::Entity { name, .. } if name == "Approval"));
+        assert!(expects_approval(&resolve(&[])), "control: the trait that persists the entity is kept, so its expectation travels");
+        assert!(!expects_approval(&resolve(&["Hold"])), "an import that omits the only trait persisting the entity does not owe it");
     }
 
     fn stage_b_ctx() -> InlineContext {
