@@ -2587,28 +2587,22 @@ fn inline_orbital(
                                 .and_then(|td| td.entity_contract.as_ref())
                                 .map(|c| c.requires.iter().cloned().collect::<HashSet<String>>())
                                 .unwrap_or_default();
-                            // R-ENTITY-FIELD-UNION-ACROSS-SAME-NAMED-ENTITY: on
-                            // an explicit rebind, only the fields the composed
-                            // trait (or its hoisted children) actually uses
-                            // merge onto the differently-named host entity.
-                            // The no-rebind intrinsic_only path is untouched —
-                            // it never consults this set.
-                            let mut referenced_fields = if !intrinsic_only {
-                                resolved_trait_def
-                                    .as_ref()
-                                    .map(|td| {
-                                        collect_trait_referenced_entity_fields(
-                                            td,
-                                            &imported_entity,
-                                            &alias,
-                                            &ctx,
-                                            &mut HashSet::new(),
-                                        )
-                                    })
-                                    .unwrap_or_default()
-                            } else {
-                                HashSet::new()
-                            };
+                            // R-ENTITY-FIELD-UNION-ACROSS-SAME-NAMED-ENTITY: only
+                            // the fields the composed trait (or its hoisted
+                            // children) actually uses merge, on a rebind and on
+                            // the no-rebind intrinsic path alike.
+                            let mut referenced_fields = resolved_trait_def
+                                .as_ref()
+                                .map(|td| {
+                                    collect_trait_referenced_entity_fields(
+                                        td,
+                                        &imported_entity,
+                                        &alias,
+                                        &ctx,
+                                        &mut HashSet::new(),
+                                    )
+                                })
+                                .unwrap_or_default();
                             // A call-site `fields { <old>: <new> }` rename
                             // rewrites every `@entity.<old>` read in the
                             // resolved trait to `@entity.<new>` before this
@@ -7398,13 +7392,13 @@ mod tests {
         .expect("entity");
         let referenced: HashSet<String> = ["browseTotalCount", "title"].into_iter().map(String::from).collect();
         assert!(!merge_into_named_entity(&mut orbitals, "Post", &imported, false, &HashSet::new(), &referenced));
-        assert!(merge_into_expected_entity_shape(&mut orbitals, "Post", &imported, false, &referenced));
+        assert!(merge_into_expected_entity_shape(&mut orbitals, "Post", &imported, &referenced));
         let Some(ExpectDeclaration::Entity { shape: Some(shape), .. }) = orbitals[0].expects.as_ref().and_then(|e| e.first()) else {
             panic!("the expectation keeps its shape")
         };
         let names: Vec<_> = shape.iter().filter_map(|f| f.name.as_deref()).collect();
         assert_eq!(names, vec!["likes", "browseTotalCount"], "the intrinsic field joins, the data field does not");
-        assert!(!merge_into_expected_entity_shape(&mut orbitals, "Nobody", &imported, false, &referenced), "control: a name nothing expects");
+        assert!(!merge_into_expected_entity_shape(&mut orbitals, "Nobody", &imported, &referenced), "control: a name nothing expects");
     }
 
     #[test]
@@ -7429,7 +7423,8 @@ mod tests {
             ]
         }))
         .expect("entity");
-        assert!(merge_into_expected_entity_shape(&mut orbitals, "Budget", &imported, true, &HashSet::new()));
+        let referenced: HashSet<String> = ["readRows", "owners"].into_iter().map(String::from).collect();
+        assert!(merge_into_expected_entity_shape(&mut orbitals, "Budget", &imported, &referenced));
         let Some(ExpectDeclaration::Entity { shape: Some(shape), .. }) = orbitals[0].expects.as_ref().and_then(|e| e.first()) else {
             panic!("the expectation keeps its shape")
         };
@@ -10220,7 +10215,7 @@ fn settle_shadowed_auxiliaries(orbitals: &mut [Orbital], deferred_merges: &[Defe
             &dm.referenced_fields,
         );
         if !landed {
-            merge_into_expected_entity_shape(orbitals, &dm.target, &dm.imported, dm.intrinsic_only, &dm.referenced_fields);
+            merge_into_expected_entity_shape(orbitals, &dm.target, &dm.imported, &dm.referenced_fields);
         }
     }
     dropped.extend(drop_shadowed_auxiliaries(orbitals));

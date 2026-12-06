@@ -334,3 +334,59 @@ fn control_intrinsic_lands_when_the_rebinding_orbital_is_the_first_to_carry_the_
         assert!(fields.contains(&"viewState".to_string()), "{orbital}'s Record lacks the intrinsic: {copies:?}");
     }
 }
+
+// A same-named composition with no rebind carries the intrinsic machinery the COMPOSED traits use, never the
+// scratch of the atom's other traits (Friday's notification preferences pulled six fields of uncomposed traits).
+fn two_trait_base() -> String {
+    let mut base: serde_json::Value = serde_json::from_str(BASE).expect("base json");
+    let orbital = &mut base["orbitals"][0];
+    orbital["entity"]["fields"]
+        .as_array_mut()
+        .expect("fields")
+        .push(serde_json::json!({ "name": "otherScratch", "type": "string", "intrinsic": true }));
+    orbital["traits"].as_array_mut().expect("traits").push(serde_json::json!({
+        "name": "WidgetOther",
+        "linkedEntity": "WidgetView",
+        "stateMachine": {
+            "states": [ { "name": "idle", "isInitial": true } ],
+            "events": [],
+            "transitions": [{ "from": "idle", "to": "idle", "event": "TOUCH", "effects": [ ["set", "@entity.otherScratch", "x"] ] }]
+        }
+    }));
+    base.to_string()
+}
+
+fn composing(traits: &[&str]) -> String {
+    serde_json::json!({
+        "name": "test-widget-composing", "version": "1.0.0",
+        "orbitals": [{
+            "name": "ComposingOrbital",
+            "uses": [ { "from": "./base.orb", "as": "Base" } ],
+            "entity": { "name": "WidgetView", "persistence": "persistent", "fields": [ { "name": "id", "type": "string", "required": true } ] },
+            "traits": traits.iter().map(|t| serde_json::json!({ "ref": format!("Base.traits.{t}") })).collect::<Vec<_>>()
+        }]
+    })
+    .to_string()
+}
+
+fn composed_fields(traits: &[&str]) -> Vec<String> {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(dir.path().join("base.orb"), two_trait_base()).expect("write base");
+    let path = dir.path().join("consumer.orb");
+    std::fs::write(&path, composing(traits)).expect("write consumer");
+    entity_field_names(&inline(&path), "WidgetView")
+}
+
+#[test]
+fn intrinsic_of_an_uncomposed_trait_does_not_carry_without_a_rebind() {
+    let fields = composed_fields(&["WidgetReview"]);
+    assert!(fields.contains(&"viewState".to_string()), "fields: {fields:?}");
+    assert!(!fields.contains(&"otherScratch".to_string()), "fields: {fields:?}");
+}
+
+#[test]
+fn control_intrinsic_of_a_composed_trait_carries_without_a_rebind() {
+    let fields = composed_fields(&["WidgetReview", "WidgetOther"]);
+    assert!(fields.contains(&"viewState".to_string()), "fields: {fields:?}");
+    assert!(fields.contains(&"otherScratch".to_string()), "fields: {fields:?}");
+}
