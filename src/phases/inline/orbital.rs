@@ -1670,6 +1670,10 @@ pub(crate) fn resolve_orbital_reference(
                     });
                 }
             }
+            let listed_before = page_def.traits.as_ref().map_or(0, Vec::len);
+            if listed_before > 0 && pd.traits.as_ref().map_or(true, Vec::is_empty) {
+                continue;
+            }
             final_pages.push(PageRef::Inline(pd));
         }
     }
@@ -3848,6 +3852,72 @@ mod tests {
             let cfg = orbital.config.as_ref().expect("config kept");
             assert!(cfg.contains_key("headline") && cfg.contains_key("href"));
         }
+    }
+
+    fn resolve_with_pages(omit: Option<Vec<String>>, only: Option<Vec<String>>) -> Vec<(String, usize)> {
+        let mut upstream = upstream_orbital(None);
+        upstream.pages = Some(
+            from_json_value(&json!([
+                { "name": "Boot", "path": "/boot", "protocol": "boot", "traits": [ { "ref": "C" } ] },
+                { "name": "Empty", "path": "/empty", "protocol": "boot", "traits": [] }
+            ]))
+            .expect("pages deserialize"),
+        );
+        let mut ctx = InlineContext::new();
+        ctx.add_alias("Up", &upstream);
+        let mut orbital = consumer_orbital("Local");
+        let obj = OrbitalRefObject {
+            reference: "Up.orbitals.UpOrbital".to_string(),
+            omit,
+            only,
+            ..Default::default()
+        };
+        resolve_orbital_reference(
+            &mut orbital,
+            &obj,
+            &ctx,
+            &orbital_core_base::collections::IndexMap::new(),
+            &orbital_core_base::collections::IndexMap::new(),
+            &HashMap::new(),
+            None,
+            &mut Vec::new(),
+            None,
+            &mut Vec::new(),
+        )
+        .expect("resolves");
+        orbital
+            .pages
+            .iter()
+            .flatten()
+            .filter_map(|p| match p {
+                PageRef::Inline(pd) => Some((pd.path.clone(), pd.traits.as_ref().map_or(0, Vec::len))),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn only_removing_every_trait_of_a_page_drops_the_page() {
+        let pages = resolve_with_pages(None, Some(vec!["B".to_string()]));
+        assert_eq!(pages, vec![("/empty".to_string(), 0)]);
+    }
+
+    #[test]
+    fn only_keeping_one_trait_of_a_page_keeps_the_page_with_it() {
+        let pages = resolve_with_pages(None, Some(vec!["C".to_string()]));
+        assert_eq!(pages, vec![("/boot".to_string(), 1), ("/empty".to_string(), 0)]);
+    }
+
+    #[test]
+    fn a_page_empty_before_the_selection_stays_empty() {
+        let pages = resolve_with_pages(None, None);
+        assert_eq!(pages, vec![("/boot".to_string(), 1), ("/empty".to_string(), 0)]);
+    }
+
+    #[test]
+    fn omit_removing_every_trait_of_a_page_drops_the_page() {
+        let pages = resolve_with_pages(Some(vec!["C".to_string()]), None);
+        assert_eq!(pages, vec![("/empty".to_string(), 0)]);
     }
 
     #[test]
