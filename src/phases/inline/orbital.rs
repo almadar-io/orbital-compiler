@@ -64,6 +64,43 @@ pub(crate) fn expected_entity_names(orbital: &Orbital) -> Vec<&str> {
         .collect()
 }
 
+/// Each record the orbital borrows through `expects entity` (or a named identity), with the field shape it declares.
+pub(crate) fn expected_entity_shapes(orbital: &Orbital) -> Vec<(&str, &[orbital_core_base::schema::FieldDefinition])> {
+    orbital
+        .expects
+        .iter()
+        .flatten()
+        .filter_map(|e| match e {
+            ExpectDeclaration::Entity { name, shape: Some(shape), .. }
+            | ExpectDeclaration::Identity { name: Some(name), shape: Some(shape), .. } => {
+                Some((name.as_str(), shape.as_slice()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// Whether an orbital of the program promises an entity of this name through `expects entity`.
+pub(crate) fn is_expected_entity(schema: &orbital_core_base::schema::OrbitalSchema, name: &str) -> bool {
+    schema.orbitals.iter().any(|orbital| expected_entity_names(orbital).contains(&name))
+}
+
+/// The field shape an `expects entity` promises for `name`: a borrowed entity's fields type the reads through it.
+pub(crate) fn expected_entity_shape<'a>(
+    schema: &'a orbital_core_base::schema::OrbitalSchema,
+    name: &str,
+) -> Option<&'a [orbital_core_base::schema::FieldDefinition]> {
+    schema.orbitals.iter().flat_map(|orbital| orbital.expects.iter().flatten()).find_map(|expectation| match expectation {
+        ExpectDeclaration::Entity { name: n, shape: Some(shape), .. }
+        | ExpectDeclaration::Identity { name: Some(n), shape: Some(shape), .. }
+            if n == name =>
+        {
+            Some(shape.as_slice())
+        }
+        _ => None,
+    })
+}
+
 /// What resolving one `orbital X = Alias.orbitals.Y { … }` reference hands the schema-level passes that run
 /// after every reference is resolved. It carries no validation finding: the call-site checks are the std lint
 /// atoms `std-orb-lint-orbital-ref-config` and `std-orb-lint-orbital-ref-closure`.
@@ -955,7 +992,10 @@ pub(crate) fn resolve_orbital_reference(
             "every aux entity has a subs entry (built from the same `aux_entities` list above)",
         );
         let retargeted = in_closure_targets.contains_key(&e.name);
-        if retargeted && consumer_entity_ids.contains_key(&final_name) {
+        if retargeted
+            && (consumer_entity_ids.contains_key(&final_name)
+                || expected_entity_names(orbital).contains(&final_name.as_str()))
+        {
             continue;
         }
         let final_id = match (retargeted, e.id.as_ref()) {

@@ -79,8 +79,8 @@ fn apply_overrides_to_entity(entity_def: &mut EntityDefinition, extends: &Entity
 /// field usage decides what merges onto a differently-named host entity,
 /// never the imported entity's whole field list (see
 /// `collect_trait_referenced_entity_fields`). The no-rebind
-/// `intrinsic_only` path is unaffected — `referenced_fields` is ignored
-/// there, matching its existing "all intrinsic fields carry" contract.
+/// `intrinsic_only` path is gated the same way: an intrinsic field of a trait
+/// the consumer does not compose never carries.
 pub(crate) fn merge_imported_entity_fields(
     caller_entity: &mut EntityDefinition,
     imported_entity: &EntityDefinition,
@@ -98,8 +98,7 @@ pub(crate) fn merge_imported_entity_fields(
     required_data: &HashSet<String>,
     // Field names the composed trait (or a hoisted synthetic child of it)
     // actually reads, writes, fetch-includes, or persists — see
-    // `collect_trait_referenced_entity_fields`. Only consulted when
-    // `!intrinsic_only`; ignored on the no-rebind path.
+    // `collect_trait_referenced_entity_fields`.
     referenced_fields: &HashSet<String>,
 ) {
     let existing_names: HashSet<String> = caller_entity
@@ -154,7 +153,7 @@ fn merge_carried_field_name<'a>(
     }
     // Explicit rebind: the composed trait's own field usage gates
     // the merge (R-ENTITY-FIELD-UNION-ACROSS-SAME-NAMED-ENTITY).
-    if !intrinsic_only && !referenced_fields.contains(fname) {
+    if !referenced_fields.contains(fname) {
         return None;
     }
     Some(fname)
@@ -232,15 +231,17 @@ pub(crate) fn merge_into_expected_entity_shape(
     orbitals: &mut [Orbital],
     target: &str,
     imported: &EntityDefinition,
-    intrinsic_only: bool,
     referenced_fields: &HashSet<String>,
 ) -> bool {
     for expectation in orbitals.iter_mut().flat_map(|orbital| orbital.expects.iter_mut().flatten()) {
-        if let ExpectDeclaration::Entity { name, shape: Some(shape), .. } = expectation {
-            if name == target {
-                merge_intrinsic_into_expected_shape(shape, imported, referenced_fields, intrinsic_only);
-                return true;
-            }
+        let (ExpectDeclaration::Entity { name, shape: Some(shape), .. }
+        | ExpectDeclaration::Identity { name: Some(name), shape: Some(shape), .. }) = expectation
+        else {
+            continue;
+        };
+        if name == target {
+            merge_intrinsic_into_expected_shape(shape, name, imported, referenced_fields);
+            return true;
         }
     }
     false
@@ -248,17 +249,18 @@ pub(crate) fn merge_into_expected_entity_shape(
 
 fn merge_intrinsic_into_expected_shape(
     shape: &mut Vec<FieldDefinition>,
+    target: &str,
     imported: &EntityDefinition,
     referenced_fields: &HashSet<String>,
-    intrinsic_only: bool,
 ) {
     for field in &imported.fields {
         let Some(name) = field.name.as_ref() else { continue };
-        if field.intrinsic != Some(true) || (!intrinsic_only && !referenced_fields.contains(name)) {
+        if field.intrinsic != Some(true) || !referenced_fields.contains(name) {
             continue;
         }
         if !shape.iter().any(|existing| existing.name.as_ref() == Some(name)) {
             let mut carried = field.clone();
+            rewrite_self_relation_target(&mut carried, &imported.name, target, None);
             carried.merged_from = Some(imported.name.clone());
             shape.push(carried);
         }

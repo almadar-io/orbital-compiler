@@ -39,24 +39,7 @@ pub use typed_args::record_declared_shapes;
 pub use utils::effect_operators;
 pub(crate) use utils::persist_entity_index;
 
-/// The shape an `expects entity` promises for `name`, when no orbital declares an entity of that name.
-fn expected_entity_shape<'a>(
-    schema: &'a OrbitalSchema,
-    name: &str,
-) -> Option<&'a [orbital_core_base::schema::FieldDefinition]> {
-    schema
-        .orbitals
-        .iter()
-        .flat_map(|orbital| orbital.expects.iter().flatten())
-        .find_map(|expectation| match expectation {
-            orbital_core_base::schema::ExpectDeclaration::Entity {
-                name: n,
-                shape: Some(shape),
-                ..
-            } if n == name => Some(shape.as_slice()),
-            _ => None,
-        })
-}
+use crate::phases::inline::expected_entity_shape;
 
 /// The program's guaranteed payload fields, computed at most once per pass and shared by every trait's scopes.
 pub(crate) type GuaranteedPayloads = std::sync::OnceLock<HashMap<String, HashSet<String>>>;

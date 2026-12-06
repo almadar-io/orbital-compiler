@@ -236,8 +236,19 @@ pub(crate) fn resolve_sigil_types(schema: &mut OrbitalSchema) {
                         .or_insert_with(|| shape.clone().into());
                 }
                 ExpectDeclaration::Identity {
-                    shape: Some(shape), ..
-                } if identity.is_none() => identity = Some(shape.clone().into()),
+                    name,
+                    shape: Some(shape),
+                    ..
+                } => {
+                    if let Some(name) = name {
+                        entities
+                            .entry(name.clone())
+                            .or_insert_with(|| shape.clone().into());
+                    }
+                    if identity.is_none() {
+                        identity = Some(shape.clone().into());
+                    }
+                }
                 _ => {}
             }
         }

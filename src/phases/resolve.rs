@@ -1722,13 +1722,14 @@ fn declared_entity_names(schema: &OrbitalSchema) -> HashSet<String> {
     names
 }
 
+
 fn payload_field_to_oir_type(
     field: &orbital_core_base::schema::PayloadField,
     ctx: &NamedTypeCtx,
 ) -> Result<OirType, ResolveError> {
     let shape = orbital_core_base::ir::types::payload_field_shape_named(
         field,
-        &|entity| ctx.entity_names.contains(entity),
+        &|entity| ctx.entity_names.contains(entity) || crate::phases::inline::is_expected_entity(ctx.schema, entity),
         &|name| declared_alias(name, ctx.schema).is_some(),
     )?;
     if let OirType::Struct { fields, .. } = &shape {
