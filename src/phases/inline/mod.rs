@@ -49,7 +49,7 @@ const RENAME_UNSTAMPED: &str = "";
 use context::{parse_reference, InlineContext, ParsedReference};
 use entity::{
     collect_trait_referenced_entity_fields, inline_entity, merge_imported_entity_fields,
-    merge_into_expected_entity_shape, merge_into_named_entity, trait_referenced_fields_of_entity_recursive,
+    merge_field_disagreements, merge_into_expected_entity_shape, merge_into_named_entity, trait_referenced_fields_of_entity_recursive,
 };
 use page::inline_pages;
 use r#trait::inline_traits;
@@ -238,6 +238,26 @@ pub enum InlineError {
     },
 
     #[error(
+        "Entity '{target}' (at {path}) already declares field '{field}' as {declared}, and the composed entity '{composed}' \
+         carries '{field}' as {carried}; one declaration would stand in for the other and the kernel would refuse the \
+         rows the other writes. Rename one of the two fields, or map the entities with `fields {{ ... }}` so they stop sharing the name."
+    )]
+    EntityFieldDisagrees {
+        /// The entity the merge lands on.
+        target: String,
+        /// The composed entity whose field was carried.
+        composed: String,
+        /// The field both declare.
+        field: String,
+        /// The target's declaration of it.
+        declared: String,
+        /// The composed entity's declaration of it.
+        carried: String,
+        /// Source-tagged path to the orbital holding the target.
+        path: String,
+    },
+
+    #[error(
         "Orbital import `listens` at {path} routes into '{target}', which is not a trait of the imported set (after omit/only)"
     )]
     OrbitalRefListenTargetUnknown {
@@ -359,6 +379,7 @@ impl InlineError {
             InlineError::ConflictingTypeAlias { path, .. } => path,
             InlineError::AmbiguousTypeName { path, .. } => path,
             InlineError::AmbiguousSiblingEntity { path, .. } => path,
+            InlineError::EntityFieldDisagrees { path, .. } => path,
             InlineError::TypeImportRefused { path, .. } => path,
             InlineError::DuplicateUseAlias { path, .. } => path,
             InlineError::OrbitalRefListenTargetUnknown { path, .. } => path,
@@ -385,6 +406,7 @@ impl InlineError {
             InlineError::ConflictingTypeAlias { .. } => T_CONFLICTING_TYPE_ALIAS.code,
             InlineError::AmbiguousTypeName { .. } => T_AMBIGUOUS_TYPE_NAME.code,
             InlineError::AmbiguousSiblingEntity { .. } => O_SIBLING_ENTITY_AMBIGUOUS.code,
+            InlineError::EntityFieldDisagrees { .. } => O_ENTITY_FIELD_DISAGREES.code,
             InlineError::TypeImportRefused { .. } => T_TYPE_IMPORT_REFUSED.code,
             InlineError::DuplicateUseAlias { .. } => "ORB_O_DUPLICATE_USE_ALIAS",
             InlineError::OrbitalRefListenTargetUnknown { .. } => O_LISTEN_TARGET_UNKNOWN.code,
@@ -435,6 +457,7 @@ const BEHAVIOR_PREFIX_CONFLICT: InlineCode = InlineCode { code: "ORB_BEHAVIOR_PR
 const LAZY_EAGER_REF: InlineCode = InlineCode { code: "ORB_LAZY_EAGER_REF", category: "uses", description: "An eager orbital references a lazily imported alias beyond a whole page-bearing orbital" };
 const LAZY_NOT_SPLIT: InlineCode = InlineCode { code: "ORB_LAZY_NOT_SPLIT", category: "uses", description: "An orbital that references a lazy import reached inlining before the lazy split" };
 const LAZY_NO_PAGES: InlineCode = InlineCode { code: "ORB_LAZY_NO_PAGES", category: "uses", description: "An orbital imported lazily declares no pages, so nothing can load it" };
+const O_ENTITY_FIELD_DISAGREES: InlineCode = InlineCode { code: "ORB_O_ENTITY_FIELD_DISAGREES", category: "orbital_ref", description: "An entity map or rebind merges two entities whose same-named field differs in type or enum domain" };
 const O_LISTEN_SOURCE_UNKNOWN: InlineCode = InlineCode { code: "ORB_O_LISTEN_SOURCE_UNKNOWN", category: "orbital_ref", description: "An orbital import listens route names a source trait that is neither imported nor authored in the import body" };
 const O_LISTEN_TARGET_UNKNOWN: InlineCode = InlineCode { code: "ORB_O_LISTEN_TARGET_UNKNOWN", category: "orbital_ref", description: "An orbital import listens route targets a trait that is not in the imported set" };
 const O_PAGE_ACCESS_WEAKENED: InlineCode = InlineCode { code: "ORB_O_PAGE_ACCESS_WEAKENED", category: "orbital_ref", description: "A page reference sets public access on an upstream page that requires authentication" };
@@ -458,6 +481,7 @@ pub const INLINE_CODES: &[&InlineCode] = &[
     &LAZY_EAGER_REF,
     &LAZY_NOT_SPLIT,
     &LAZY_NO_PAGES,
+    &O_ENTITY_FIELD_DISAGREES,
     &O_LISTEN_SOURCE_UNKNOWN,
     &O_LISTEN_TARGET_UNKNOWN,
     &O_PAGE_ACCESS_WEAKENED,
@@ -1026,6 +1050,7 @@ pub fn inline_schema_with_orbital_diagnostics(
     // import in the same orbital, or a sibling orbital's own entity. A
     // target still unresolved after this is left unmerged; there is no
     // further fallback, and `ORB_T_REBIND_TARGET_UNRESOLVED` reports it.
+    reject_disagreeing_entity_merges(&schema.orbitals, &deferred_merges)?;
     let shadow_dropped = settle_shadowed_auxiliaries(&mut schema.orbitals, &deferred_merges);
     rewrite::resolve_schema_type_param_sentinels(&mut schema.orbitals);
     if let Some(ledger) = schema.ledger.as_mut() {
@@ -4058,10 +4083,10 @@ pub(super) fn merge_expectation(into: &mut Vec<ExpectDeclaration>, incoming: Exp
                 *existing_browser |= browser;
                 *existing_own |= own;
                 for (slot, incoming) in [
-                    (existing_read, read_policy),
-                    (existing_create, create_policy),
-                    (existing_update, update_policy),
-                    (existing_delete, delete_policy),
+                    (&mut *existing_read, read_policy),
+                    (&mut *existing_create, create_policy),
+                    (&mut *existing_update, update_policy),
+                    (&mut *existing_delete, delete_policy),
                 ] {
                     if slot.is_none() {
                         *slot = incoming;
@@ -4075,6 +4100,13 @@ pub(super) fn merge_expectation(into: &mut Vec<ExpectDeclaration>, incoming: Exp
                     waivers.create_server = waivers.create_server.take().or(incoming.create_server);
                     waivers.update = waivers.update.take().or(incoming.update);
                     waivers.delete = waivers.delete.take().or(incoming.delete);
+                    // `@<op> anyone` is a rule of its own: a contributor's opens an operation the expectation leaves unstated.
+                    waivers.create_anyone |= incoming.create_anyone
+                        && existing_create.is_none()
+                        && waivers.create.is_none()
+                        && waivers.create_server.is_none();
+                    waivers.update_anyone |= incoming.update_anyone && existing_update.is_none() && waivers.update.is_none();
+                    waivers.delete_anyone |= incoming.delete_anyone && existing_delete.is_none() && waivers.delete.is_none();
                 }
                 // Every contributor's invariants are owed.
                 for invariant in invariants.into_iter().flatten() {
@@ -4248,6 +4280,22 @@ mod tests {
             "kind": "transition", "traitName": "Wallet", "from": "idle", "event": "SPEND", "to": "active" })).unwrap();
         merge_expectation(&mut other, control);
         assert_eq!(other.len(), 2, "control: a different edge is its own expectation");
+    }
+
+    /// EXEC-FIELD-4: an `@<op> anyone` a contributor states survives the merge of `expects entity` declarations, and
+    /// never overrides what the expectation already states for that operation.
+    #[test]
+    fn a_contributors_anyone_survives_the_merge_and_never_overrides_a_stated_operation() {
+        let entity = |waivers: serde_json::Value| -> ExpectDeclaration {
+            from_json_value(&serde_json::json!({ "kind": "entity", "name": "Ticket", "access_waivers": waivers })).unwrap()
+        };
+        let mut into = Vec::new();
+        merge_expectation(&mut into, entity(serde_json::json!({ "update": "kept as written" })));
+        merge_expectation(&mut into, entity(serde_json::json!({ "create_anyone": true, "update_anyone": true })));
+        let merged = serde_json::to_value(&into[0]).unwrap();
+        assert_eq!(merged["access_waivers"]["create_anyone"], serde_json::json!(true), "{merged}");
+        assert!(merged["access_waivers"].get("update_anyone").is_none(), "the stated `@update none` wins: {merged}");
+        assert_eq!(merged["access_waivers"]["update"], serde_json::json!("kept as written"));
     }
 
     #[test]
@@ -10110,6 +10158,35 @@ mod tests {
     }
 }
 
+/// A merge onto an entity that already declares a field it would carry, with another type or enum domain, is refused
+/// with both declarations named: the target's declaration would win silently and the composed atom would write
+/// values the kernel then refuses.
+fn reject_disagreeing_entity_merges(orbitals: &[Orbital], deferred_merges: &[DeferredMerge]) -> Result<(), InlineError> {
+    for dm in deferred_merges {
+        for orbital in orbitals {
+            let primary = std::iter::once(&orbital.entity);
+            for entity_ref in primary.chain(orbital.auxiliary_entities.iter().flatten()) {
+                let EntityRef::Inline(target) = entity_ref else { continue };
+                if target.name != dm.target {
+                    continue;
+                }
+                let found = merge_field_disagreements(target, &dm.imported, dm.intrinsic_only, &dm.required_data, &dm.referenced_fields);
+                if let Some((field, declared, carried)) = found.into_iter().next() {
+                    return Err(InlineError::EntityFieldDisagrees {
+                        target: target.name.clone(),
+                        composed: dm.imported.name.clone(),
+                        field,
+                        declared,
+                        carried,
+                        path: format!("orbitals[name={}]", orbital.name),
+                    });
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Drop every auxiliary copy that is a narrower view of an entity some orbital owns as its primary.
 /// Drop shadowed auxiliary copies, run the deferred merges onto the owners, then drop again: a
 /// copy that only lacked a field a deferred merge brings to the owner is a narrower view once the
@@ -10462,6 +10539,57 @@ mod shadowed_auxiliary_tests {
             matches!(&o[0].entity, EntityRef::Inline(d) if d.name == "OrderRecord" && d.fields.len() == 3)
         );
         assert!(aux_names(&o[1]).contains(&"ExportPanel".to_string()));
+    }
+
+    fn entity_map_merge(source_field: serde_json::Value, referenced: &str) -> DeferredMerge {
+        DeferredMerge {
+            target: "OrderRecord".to_string(),
+            imported: from_json_value(&serde_json::json!({
+                "name": "OnlineUser",
+                "fields": [ { "name": "id", "type": "string" }, source_field ]
+            }))
+            .expect("entity"),
+            intrinsic_only: false,
+            required_data: HashSet::new(),
+            referenced_fields: [referenced.to_string()].into_iter().collect(),
+        }
+    }
+
+    fn owner_with_status() -> Vec<Orbital> {
+        from_json_value(&serde_json::json!([
+            { "name": "OrderDesk", "entity": { "name": "OrderRecord", "fields": [
+                { "name": "id", "type": "string" },
+                { "name": "status", "type": "enum", "values": ["active", "inactive"] } ] },
+              "traits": [] }
+        ]))
+        .expect("orbitals")
+    }
+
+    #[test]
+    fn an_entity_merge_whose_carried_field_has_another_enum_domain_is_refused_naming_both_declarations() {
+        let merge = entity_map_merge(
+            serde_json::json!({ "name": "status", "type": "enum", "values": ["online", "away", "offline"] }),
+            "status",
+        );
+        let err = reject_disagreeing_entity_merges(&owner_with_status(), &[merge]).expect_err("the domains differ");
+        assert_eq!(err.structured_code(), "ORB_O_ENTITY_FIELD_DISAGREES", "{err}");
+        let text = err.to_string();
+        assert!(text.contains("OrderRecord") && text.contains("OnlineUser") && text.contains("status"), "{text}");
+        assert!(text.contains("active | inactive") && text.contains("away | offline | online"), "{text}");
+    }
+
+    #[test]
+    fn control_an_entity_merge_with_the_same_domain_or_an_unreferenced_field_is_accepted() {
+        let same = entity_map_merge(
+            serde_json::json!({ "name": "status", "type": "enum", "values": ["inactive", "active"] }),
+            "status",
+        );
+        assert!(reject_disagreeing_entity_merges(&owner_with_status(), &[same]).is_ok());
+        let unreferenced = entity_map_merge(
+            serde_json::json!({ "name": "status", "type": "enum", "values": ["online", "away", "offline"] }),
+            "id",
+        );
+        assert!(reject_disagreeing_entity_merges(&owner_with_status(), &[unreferenced]).is_ok());
     }
 }
 

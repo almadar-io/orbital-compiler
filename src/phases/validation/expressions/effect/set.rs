@@ -258,7 +258,7 @@ pub(crate) fn validate_set_return_type(
     let Some(meta) = entity_field_types.get(entity_field) else {
         return result;
     };
-    let reads_entity_field = matches!(&arr[2], SExpression::String(s) if s.strip_prefix("@entity.").is_some_and(|rest| !rest.is_empty()));
+    let reads_entity_field = is_binding(&arr[2]);
     let numeric_literal = matches!(&arr[2], SExpression::Number(_))
         && orbital_core_base::type_compat::is_number_kind(match &meta.shape {
             orbital_core_base::ir::OirType::Optional { inner } => inner,
@@ -345,6 +345,10 @@ pub(crate) fn validate_set_return_type(
         return result;
     }
     if !reads_entity_field && !numeric_literal && !matches!(&arr[2], SExpression::Array(_)) {
+        return result;
+    }
+    let reads_this_entity = matches!(&arr[2], SExpression::String(s) if s.strip_prefix("@entity.").is_some_and(|rest| !rest.is_empty()));
+    if matches!(meta.shape, orbital_core_base::ir::OirType::Reference { .. }) && is_binding(&arr[2]) && !reads_this_entity {
         return result;
     }
     if let orbital_core_base::ir::OirType::Reference { entity } = &meta.shape {
@@ -452,7 +456,7 @@ pub(crate) fn validate_set_return_type(
         }
         return result;
     }
-    if let Some(inferred) = expr_return_incompatible_given(&arr[2], &meta.shape, &ctx, guard) {
+    if let Some(inferred) = value_kind_incompatible(&arr[2], &meta.shape, &ctx, guard, reads_this_entity) {
         result.add_error(
             ValidationError::error(
                 ErrorCode::SetReturnTypeMismatch,
@@ -492,7 +496,7 @@ pub(crate) fn validate_set_return_type(
 }
 
 /// `(persist create|upsert|update E { field: <expr> })`: each expression-valued field of the row literal is checked
-/// against the declared type of `E`'s field, as `set` checks a value against its target (the same finding); literal
+/// against the declared type of `E`'s field, absence included, as `set` checks a value against its target (the same finding); literal
 /// values are the lint's (`ORB_X_ROW_LITERAL_FIELD_TYPE_MISMATCH` in std-orb-lint-effect-forms).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn validate_persist_row_types(
@@ -531,10 +535,11 @@ pub(crate) fn validate_persist_row_types(
         let Some(meta) = declared.get(key.as_str()) else {
             continue;
         };
-        if !matches!(value, SExpression::Array(_)) {
+        if !matches!(value, SExpression::Array(_)) && !is_binding(value) {
             continue;
         }
-        if let Some(inferred) = expr_return_incompatible_given(value, &meta.shape, &ctx, guard) {
+        // A persist writes what it is given, null included (G-CROSS-760/759): unlike `set`, absence is judged.
+        if let Some(inferred) = value_kind_incompatible(value, &meta.shape, &ctx, guard, true) {
             result.add_error(
                 ValidationError::error(
                     ErrorCode::SetReturnTypeMismatch,
@@ -553,6 +558,57 @@ pub(crate) fn validate_persist_row_types(
         }
     }
     result
+}
+
+fn is_binding(value: &SExpression) -> bool {
+    matches!(value, SExpression::String(s) if s.strip_prefix('@').is_some_and(|rest| !rest.is_empty()))
+}
+
+/// A bare binding other than a `set` of an `@entity` read (ruling 093, judged in full) is judged by kind only: the kernel
+/// refuses a null `set` and keeps the old value (`null_refused_by`), so `T?` into `T` is not a kind mismatch (G-CROSS-870/700).
+fn value_kind_incompatible<C: crate::type_infer::TypeCtx>(
+    value: &SExpression,
+    declared: &orbital_core_base::ir::OirType,
+    ctx: &C,
+    guard: Option<&SExpression>,
+    judge_nullability: bool,
+) -> Option<orbital_core_base::ir::OirType> {
+    let inferred = expr_return_incompatible_given(value, declared, ctx, guard)?;
+    let same_kind = || {
+        orbital_core_base::type_compat::sub_with_named(&same_kind_form(&inferred, ctx), &same_kind_form(declared, ctx), &|name| ctx.named_type(name).map(|named| same_kind_form(&named, ctx)))
+            .is_some_and(|c| !c.requires_cast())
+    };
+    if !judge_nullability && is_binding(value) && same_kind() {
+        return None;
+    }
+    Some(inferred)
+}
+
+/// `ty` read as the kind of value it holds, at any depth: `T?` as `T`, a literal union as `string`, every number as
+/// `number`, and a declared alias named inside another alias as that alias (`DeclaredShape::of_alias` records it as an
+/// entity reference).
+fn same_kind_form<C: crate::type_infer::TypeCtx>(ty: &orbital_core_base::ir::OirType, ctx: &C) -> orbital_core_base::ir::OirType {
+    use orbital_core_base::ir::OirType;
+    let mut out = ty.clone();
+    out.rewrite(&|t: &OirType| match t {
+        OirType::Optional { inner } => Some(same_kind_form(inner, ctx)),
+        OirType::Enum { name } if orbital_core_base::type_compat::literal_union_members(name).is_some() => Some(OirType::String),
+        number if orbital_core_base::type_compat::is_number_kind(number) && *number != OirType::Number => Some(OirType::Number),
+        OirType::Reference { entity } if ctx.declared_type(entity) == Some(true) => Some(OirType::TypeRef { name: entity.clone() }),
+        _ => None,
+    });
+    out
+}
+
+#[cfg(test)]
+fn without_nulls(ty: &orbital_core_base::ir::OirType) -> orbital_core_base::ir::OirType {
+    struct Bare;
+    impl crate::type_infer::TypeCtx for Bare {
+        fn binding_type(&self, _: &orbital_core_base::ir::OirBinding) -> Option<orbital_core_base::ir::OirType> {
+            None
+        }
+    }
+    same_kind_form(ty, &Bare)
 }
 
 /// The declared type of the never-null slot a literal `null` written inside `value` flows into, read top-down from
@@ -864,20 +920,57 @@ impl crate::type_infer::TypeCtx for ExprReturnCtx<'_> {
     }
 
     fn may_be_absent(&self, binding: &orbital_core_base::ir::OirBinding) -> bool {
-        use orbital_core_base::ir::OirBindingRoot;
-        let [field] = binding.path.as_slice() else {
+        use orbital_core_base::ir::{OirBinding, OirBindingRoot, OirType};
+        let Some((head, rest)) = binding.path.split_first() else {
             return false;
         };
-        match binding.root {
+        let head_absent = match binding.root {
             OirBindingRoot::Entity => self
                 .entity
-                .get(field)
+                .get(head)
                 .is_some_and(|meta| !meta.required && !meta.defaulted),
             OirBindingRoot::Payload => self
                 .types
-                .is_some_and(|types| types.optional_payload.contains(field)),
-            _ => false,
+                .is_some_and(|types| types.optional_payload.contains(head)),
+            _ => return false,
+        };
+        if head_absent || rest.is_empty() {
+            return head_absent;
         }
+        let Some(mut ty) = crate::type_infer::TypeCtx::binding_type(
+            self,
+            &OirBinding {
+                root: binding.root.clone(),
+                path: vec![head.clone()],
+            },
+        ) else {
+            return false;
+        };
+        for segment in rest {
+            let mut hops = 0;
+            while let OirType::TypeRef { name } | OirType::Reference { entity: name } = &ty {
+                hops += 1;
+                match crate::type_infer::TypeCtx::named_type(self, name).filter(|_| hops <= 16) {
+                    Some(next) => ty = next,
+                    None => break,
+                }
+            }
+            if ty.is_optional() {
+                return true;
+            }
+            let OirType::Struct { fields, .. } = &ty else {
+                return false;
+            };
+            let Some(field) = fields.iter().find(|field| &field.name == segment) else {
+                return false;
+            };
+            if field.default.is_none() && (!field.required || field.field_type.is_optional()) {
+                return true;
+            }
+            let next = field.field_type.clone();
+            ty = next;
+        }
+        false
     }
 
     fn delivery_payload(&self) -> Option<orbital_core_base::ir::OirType> {
@@ -1224,6 +1317,83 @@ mod return_type_tests {
         );
         assert_eq!(persist_row_errors("instant", "5"), 0);
         assert_eq!(persist_row_errors("instant", r#""@entity.when""#), 0);
+    }
+
+    fn set_binding_errors(field_type: &str, value: &str) -> usize {
+        let target: EntityDefinition = from_json_value(&serde_json::json!({
+            "name": "E", "collection": "es", "fields": [{ "name": "n", "type": field_type }]
+        }))
+        .unwrap();
+        let arr = vec![
+            SExpression::String("set".into()),
+            SExpression::string("@entity.n"),
+            SExpression::string(value),
+        ];
+        validate_set_return_type(&arr, "p", &entity_field_type_map(&target), &HashMap::new(), None, None, None)
+            .errors
+            .len()
+    }
+
+    #[test]
+    fn a_bare_binding_of_another_type_is_refused_in_a_row_and_a_set() {
+        assert_eq!(persist_row_errors("number", r#""@now""#), 1);
+        assert_eq!(set_binding_errors("number", "@now"), 1);
+    }
+
+    #[test]
+    fn control_a_bare_binding_of_its_type_or_an_unknowable_one_is_accepted() {
+        assert_eq!(persist_row_errors("instant", r#""@now""#), 0);
+        assert_eq!(persist_row_errors("datetime", r#""@now""#), 0);
+        assert_eq!(set_binding_errors("instant", "@now"), 0);
+        assert_eq!(set_binding_errors("datetime", "@now"), 0);
+        assert_eq!(persist_row_errors("number", r#""@payload.x""#), 0);
+        assert_eq!(set_binding_errors("number", "@payload.x"), 0);
+    }
+
+    #[test]
+    fn a_bare_binding_that_may_be_absent_is_refused_for_a_required_field() {
+        assert_eq!(persist_row_errors("number", r#""@entity.count""#), 1, "G-CROSS-760: the store would write the null");
+        assert_eq!(persist_row_errors("string", r#""@entity.count""#), 1);
+    }
+
+    #[test]
+    fn control_a_bare_binding_that_is_always_present_is_admitted() {
+        assert_eq!(persist_row_errors("instant", r#""@entity.when""#), 0);
+    }
+
+    #[test]
+    fn a_list_of_records_whose_field_may_be_null_is_the_same_kind_as_its_declared_list() {
+        use orbital_core_base::ir::{OirField, OirType};
+        let row = |cell: OirType| OirType::map(OirType::String, OirType::optional(cell));
+        let docs = |fields: OirType| OirType::array(OirType::Struct { fields: vec![OirField::new("fields", fields)].into(), additional: None });
+        let inferred = OirType::optional(docs(OirType::optional(row(OirType::Number))));
+        assert_eq!(without_nulls(&inferred), without_nulls(&docs(row(OirType::Number))));
+        assert_ne!(without_nulls(&inferred), without_nulls(&docs(row(OirType::String))), "control: another cell kind stays apart");
+    }
+
+    #[test]
+    fn a_literal_union_is_a_string_and_every_number_is_a_number_in_kind() {
+        use orbital_core_base::ir::OirType;
+        let tag = OirType::Enum { name: "\"text\" | \"image\"".into() };
+        assert_eq!(without_nulls(&tag), OirType::String);
+        assert_eq!(without_nulls(&OirType::array(OirType::Integer)), OirType::array(OirType::Number));
+        assert_ne!(without_nulls(&OirType::Enum { name: "Status".into() }), OirType::String, "control: a named enum keeps its name");
+        assert_ne!(without_nulls(&OirType::String), OirType::Number, "control: a string is not a number");
+    }
+
+    #[test]
+    fn control_an_id_binding_into_a_relation_field_is_left_to_the_relation_rules() {
+        let fields = field("p", "Person");
+        assert!(matches!(fields["p"].shape, orbital_core_base::ir::OirType::Reference { .. }));
+        let arr = vec![
+            SExpression::String("set".into()),
+            SExpression::string("@entity.p"),
+            SExpression::string("@user.id"),
+        ];
+        assert_eq!(
+            validate_set_return_type(&arr, "p", &fields, &HashMap::new(), None, None, None).errors.len(),
+            0
+        );
     }
 
     fn field(name: &str, ty: &str) -> HashMap<String, EntityFieldMeta> {
@@ -2411,6 +2581,50 @@ mod absent_entity_read_tests {
         assert_eq!(knob_errors("slot"), 0, "control: a nullable field takes the null");
         assert_eq!(knob_errors("kept"), 1, "a defaulted, non-null field is refused by the kernel at dispatch");
         assert_eq!(knob_errors("loose"), 1, "a non-required, non-null field is refused by the kernel at dispatch");
+    }
+
+    fn nested_payload_absent(path: &[&str]) -> bool {
+        use orbital_core_base::ir::OirField;
+        let member = |name: &str, ty: OirType, required: bool| {
+            let mut field = OirField::new(name.to_string(), ty);
+            field.required = required;
+            field
+        };
+        let inner = OirType::Struct {
+            additional: None,
+            fields: vec![member("n", OirType::String, true)].into(),
+        };
+        let value = OirType::Struct {
+            additional: None,
+            fields: vec![member("found", OirType::Boolean, true), member("inner", inner, false)].into(),
+        };
+        let types = BindingTypes {
+            payload: HashMap::from([("value".to_string(), value)]),
+            user: OirType::Struct { additional: None, fields: Default::default() },
+            config: HashMap::new(),
+            prev_payload: None,
+            optional_payload: std::collections::HashSet::new(),
+            locals: HashMap::new(),
+            type_params: std::collections::HashSet::new(),
+        };
+        let (entity, payload) = (HashMap::new(), HashMap::new());
+        let ctx = ExprReturnCtx { entity: &entity, payload: &payload, types: Some(&types), schema: None };
+        ctx.may_be_absent(&OirBinding::new(
+            OirBindingRoot::Payload,
+            path.iter().map(|segment| segment.to_string()).collect(),
+        ))
+    }
+
+    #[test]
+    fn a_nested_payload_read_through_an_optional_member_may_be_absent_at_any_depth() {
+        assert!(nested_payload_absent(&["value", "inner"]), "the member is not required");
+        assert!(nested_payload_absent(&["value", "inner", "n"]), "a required member under an absent one");
+    }
+
+    #[test]
+    fn control_a_nested_payload_read_through_required_members_is_present() {
+        assert!(!nested_payload_absent(&["value"]));
+        assert!(!nested_payload_absent(&["value", "found"]));
     }
 
     #[test]

@@ -1393,6 +1393,10 @@ impl<'c> Inferer<'c> {
             return false;
         };
         let resolve = |name: &str| self.named_types.borrow().get(name).cloned().or_else(|| self.ctx.named_type(name));
+        if let Some(primitive) = orbital_core_base::signature::concrete_type(&name).filter(|ty| !matches!(ty, OirType::TypeRef { .. })) {
+            return orbital_core_base::type_compat::checked_sub_with_named(value, &primitive, &resolve)
+                .is_some_and(|coercion| coercion.is_static());
+        }
         resolve(&name).is_some()
             && orbital_core_base::type_compat::checked_sub_with_named(value, &OirType::TypeRef { name }, &resolve)
                 .is_some_and(|coercion| coercion.is_static())
@@ -2581,7 +2585,8 @@ fn presence(expr: &OirExpr, truth: bool) -> Vec<OirBinding> {
     };
     let default_fell_through = |args: &[&OirExpr]| -> Option<OirBinding> {
         let (call, literal) = match args {
-            [call, literal] | [literal, call] => (*call, *literal),
+            [first, second] if as_call(first).is_some() => (*first, *second),
+            [first, second] => (*second, *first),
             _ => return None,
         };
         let ("default", inner) = as_call(call)? else {
@@ -4883,6 +4888,72 @@ mod tests {
         let own = OirType::TypeRef { name: "R".into() };
         assert_eq!(optional(Declared(OirType::optional(own.clone()))), Some(true), "the first of an empty list is null at run time");
         assert_eq!(optional(Declared(own)), Some(false), "control: a present value of the record is the record");
+    }
+
+    #[test]
+    fn a_string_cast_under_a_string_type_test_is_a_string_and_outside_it_may_be_null() {
+        let row = Row(vec![
+            ("t", OirType::Union { variants: vec![OirField::new("text", OirType::String), OirField::new("count", OirType::Number)].into() }),
+            ("u", OirType::Var { name: "e".into() }),
+        ]);
+        let cast = || call("as", vec![entity(&["t"]), text("string")]);
+        let guarded = call("if", vec![call("validate/string", vec![entity(&["t"])]), cast(), text("none")]);
+        assert_eq!(infer_oir_expr_type(&guarded, &row).map(|t| t.is_optional()), Some(false), "the tested branch holds a string");
+        let outside = call("if", vec![call("validate/string", vec![entity(&["u"])]), cast(), text("none")]);
+        assert_eq!(
+            infer_oir_expr_type(&outside, &row).map(|t| t.is_optional()),
+            Some(true),
+            "control: a test of another value proves nothing of t, so the cast stays a narrowing"
+        );
+        assert_eq!(infer_oir_expr_type(&cast(), &row).map(|t| t.is_optional()), Some(true), "control: no test at all");
+    }
+
+    #[test]
+    fn a_union_list_of_tagged_records_is_proved_through_concat_flatten_and_map_and_a_stray_tag_is_refused() {
+        let field = |name: &str, ty: OirType| {
+            let mut f = OirField::new(name.to_string(), ty);
+            f.required = true;
+            f
+        };
+        let record = |tag: &str, rest: Vec<OirField>| {
+            let mut fields = vec![field("type", OirType::enum_type(&format!("\"{tag}\"")))];
+            fields.extend(rest);
+            OirType::Struct { additional: None, fields: fields.into() }
+        };
+        let violation = OirType::Union {
+            variants: vec![
+                OirField::new("shape", record("shape_mismatch", vec![field("expected", OirType::array(OirType::Number))])),
+                OirField::new("range", record("range_violation", vec![field("dim", OirType::Number)])),
+            ]
+            .into(),
+        };
+        let declared = serde_json::to_string(&orbital_core_base::ir::types::DeclaredShape {
+            version: Some(1),
+            name: Some("Violation".into()),
+            ty: OirType::array(OirType::TypeRef { name: "Violation".into() }),
+            named: [("Violation".to_string(), violation)].into_iter().collect(),
+        })
+        .unwrap();
+        let program = |tag: &str| {
+            let sexpr: orbital_core_base::schema::SExpression = from_json_value(&serde_json::json!([
+                "let",
+                [["r",
+                    ["array/concat",
+                        ["if", ["=", ["array/len", ["list", 1]], 1],
+                            ["list", { "type": "shape_mismatch", "expected": ["list", 1] }],
+                            ["list"]],
+                        ["array/flatten", ["array/map", ["list", 1, 2], ["fn", "i",
+                            ["list", { "type": tag, "dim": "@i" }]]]]],
+                    declared.clone()]],
+                ["array/len", "@r"]
+            ]))
+            .expect("s-expression");
+            orbital_core_eval::lower::lower_sexpr(&sexpr).expect("lowers")
+        };
+        let found = check_oir_expr(&program("range_violation"), &Row(vec![]));
+        assert!(found.is_empty(), "{found:?}");
+        let stray = check_oir_expr(&program("bogus"), &Row(vec![]));
+        assert!(!stray.is_empty(), "control: a record that fits no variant is refused");
     }
 
     #[test]

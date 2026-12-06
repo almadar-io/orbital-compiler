@@ -120,20 +120,7 @@ pub(crate) fn merge_imported_entity_fields(
     let old_name = imported_entity.name.as_str();
 
     for field in &imported_entity.fields {
-        if intrinsic_only && field.intrinsic != Some(true) {
-            continue;
-        }
-        if let Some(ref fname) = field.name {
-            // Never carry a required DATA field — unless it's intrinsic (an
-            // intrinsic field is never required, but guard defensively).
-            if required_data.contains(fname) && field.intrinsic != Some(true) {
-                continue;
-            }
-            // Explicit rebind: the composed trait's own field usage gates
-            // the merge (R-ENTITY-FIELD-UNION-ACROSS-SAME-NAMED-ENTITY).
-            if !intrinsic_only && !referenced_fields.contains(fname) {
-                continue;
-            }
+        if let Some(fname) = merge_carried_field_name(field, intrinsic_only, required_data, referenced_fields) {
             if !existing_names.contains(fname) {
                 let mut f = field.clone();
                 rewrite_self_relation_target(&mut f, old_name, &new_name, new_id.as_deref());
@@ -147,6 +134,54 @@ pub(crate) fn merge_imported_entity_fields(
             }
         }
     }
+}
+
+/// The name of an imported field the rebind merge carries onto its target, `None` for one it leaves behind.
+fn merge_carried_field_name<'a>(
+    field: &'a FieldDefinition,
+    intrinsic_only: bool,
+    required_data: &HashSet<String>,
+    referenced_fields: &HashSet<String>,
+) -> Option<&'a str> {
+    if intrinsic_only && field.intrinsic != Some(true) {
+        return None;
+    }
+    let fname = field.name.as_deref()?;
+    // Never carry a required DATA field — unless it's intrinsic (an
+    // intrinsic field is never required, but guard defensively).
+    if required_data.contains(fname) && field.intrinsic != Some(true) {
+        return None;
+    }
+    // Explicit rebind: the composed trait's own field usage gates
+    // the merge (R-ENTITY-FIELD-UNION-ACROSS-SAME-NAMED-ENTITY).
+    if !intrinsic_only && !referenced_fields.contains(fname) {
+        return None;
+    }
+    Some(fname)
+}
+
+/// A field the merge would carry that the target already declares under the same name with another type or enum
+/// domain: the target's declaration would win silently. Each item is `(field, target's declaration, imported's)`.
+pub(crate) fn merge_field_disagreements(
+    target: &EntityDefinition,
+    imported: &EntityDefinition,
+    intrinsic_only: bool,
+    required_data: &HashSet<String>,
+    referenced_fields: &HashSet<String>,
+) -> Vec<(String, String, String)> {
+    let mut found = Vec::new();
+    for field in &imported.fields {
+        let Some(fname) = merge_carried_field_name(field, intrinsic_only, required_data, referenced_fields) else {
+            continue;
+        };
+        let Some(existing) = target.fields.iter().find(|f| f.name.as_deref() == Some(fname)) else {
+            continue;
+        };
+        if let Some((declared, carried)) = orbital_core_base::type_compat::field_declarations_disagree(existing, field) {
+            found.push((fname.to_string(), declared, carried));
+        }
+    }
+    found
 }
 
 /// Locate the orbital (within `orbitals`, primary checked before

@@ -508,5 +508,5 @@ fn a_computed_payload_whose_type_has_every_required_field_passes() {
 #[test]
 fn control_a_computed_payload_whose_type_lacks_a_required_field_is_refused() {
     let codes = computed_emit_codes(merge_payload(search_record(), None));
-    assert!(codes.contains(&ErrorCode::EmitPayloadMissingRequired), "{codes:?}");
+    assert!(codes.contains(&ErrorCode::EmitPayloadFieldTypeMismatch), "{codes:?}");
 }

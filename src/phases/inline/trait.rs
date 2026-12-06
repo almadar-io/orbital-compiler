@@ -1623,6 +1623,7 @@ pub(crate) fn sibling_trait_refs_of(
             }
         }
     }
+    use orbital_core_base::payload_check::{resolve_event_ref, EventTarget};
     let mut receivers: HashSet<String> = HashSet::new();
     let mut config_events = HashSet::new();
     if let Some(mut config) = trait_def.config.clone() {
@@ -1662,20 +1663,10 @@ pub(crate) fn sibling_trait_refs_of(
                         if !config_events.contains(&listen.event) {
                             return false;
                         }
-                        match &listen.source {
-                            Some(orbital_core_base::schema::ListenSource::Trait {
-                                trait_name,
-                                ..
-                            }) => trait_name == source_trait_name,
-                            Some(orbital_core_base::schema::ListenSource::Orbital {
-                                orbital: source_orbital,
-                                trait_name,
-                                ..
-                            }) => {
-                                source_orbital == &orbital.name && trait_name == source_trait_name
-                            }
-                            Some(orbital_core_base::schema::ListenSource::Any) => true,
-                            None => false,
+                        match resolve_event_ref(listen.source.as_ref(), Some(&orbital.name), None) {
+                            EventTarget::Any => true,
+                            EventTarget::Trait { orbital: o, trait_name } => o == orbital.name && trait_name == source_trait_name,
+                            EventTarget::Unresolved => false,
                         }
                     });
                     if depends {

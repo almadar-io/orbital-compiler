@@ -18,7 +18,7 @@ pub fn is_effect_category_operator(operator: &str) -> bool {
 /// The embedded canonical operator table is the one source; only table names
 /// are operators (bare aliases are retired, P-017 K6).
 pub(crate) fn is_known_operator(operator: &str) -> bool {
-    crate::embedded::is_known_operator(operator)
+    orbital_core_base::effect_types::is_known_head(operator)
 }
 
 /// Whether `unknown` exactly matches some real operator's basename under a

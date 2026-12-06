@@ -149,8 +149,8 @@ pub enum ErrorCode {
     LanguageDataFault,
     /// Multiple render_ui effects targeting same slot
     EffectSlotConflict,
-    /// Unknown effect type
-    EffectUnknownType,
+    /// A call head no installed operator or effect answers, or an operator that is no effect in effect position (the kernel's load check reports the same defect under the same code)
+    HeadUnknown,
     /// `notify` is sugar for `render-ui toast { type: alert, … }`, desugared
     /// at `.lolo` lowering (owner ruling 2026-09-11) — the `.orb` IR never
     /// carries a `notify` effect kind. A `notify` tuple reaching L2 means a
@@ -272,8 +272,6 @@ pub enum ErrorCode {
     /// `(emit EVT {...})` literal provides a value whose primitive type
     /// does not match the declared `PayloadField.field_type`. Error severity.
     EmitPayloadFieldTypeMismatch,
-    /// An `emit` repeats an earlier one of the same transition identically: the dispatch loop collapses the second.
-    EmitRepeatsIdentically,
     /// A render-ui pattern prop typed `EntityWith<K>` declares required entity
     /// fields (`requiredFields` in the registry), but the bound entity does not
     /// provide them and no remap/field-map supplies them. The component would
@@ -424,7 +422,7 @@ impl ErrorCode {
             ErrorCode::DispatchMixedResidence => "ORB_X_DISPATCH_MIXED_RESIDENCE",
             ErrorCode::LanguageDataFault => "ORB_LANGUAGE_DATA_FAULT",
             ErrorCode::EffectSlotConflict => "ORB_EFF_SLOT_CONFLICT",
-            ErrorCode::EffectUnknownType => "ORB_EFF_UNKNOWN_TYPE",
+            ErrorCode::HeadUnknown => "ORB_LOAD_HEAD_UNKNOWN",
             ErrorCode::EffectNotifyRetired => "ORB_EFF_NOTIFY_RETIRED",
             ErrorCode::EmitDeclaredButUnfired => "ORB_EMIT_DECLARED_BUT_UNFIRED",
             ErrorCode::EmitControlUnhandled => "ORB_EMIT_CONTROL_UNHANDLED",
@@ -467,7 +465,6 @@ impl ErrorCode {
             ErrorCode::EmitPayloadMissingRequired => "ORB_EMIT_PAYLOAD_MISSING_REQUIRED",
             ErrorCode::EmitPayloadExtraField => "ORB_EMIT_PAYLOAD_EXTRA_FIELD",
             ErrorCode::EmitPayloadFieldTypeMismatch => "ORB_EMIT_PAYLOAD_FIELD_TYPE_MISMATCH",
-            ErrorCode::EmitRepeatsIdentically => "ORB_EMIT_REPEATS_IDENTICALLY",
             ErrorCode::EntityPropContract => "ORB_X_ENTITY_PROP_CONTRACT",
             ErrorCode::EmitPayloadNotProduced => "ORB_EMIT_PAYLOAD_NOT_PRODUCED",
             ErrorCode::ListenPayloadTypeMismatch => "ORB_LISTEN_PAYLOAD_TYPE_MISMATCH",
@@ -556,7 +553,7 @@ impl ErrorCode {
             | ErrorCode::DispatchMixedResidence
             | ErrorCode::LanguageDataFault
             | ErrorCode::EffectSlotConflict
-            | ErrorCode::EffectUnknownType
+            | ErrorCode::HeadUnknown
             | ErrorCode::EffectEmitKeyInvalid
             | ErrorCode::EffectEmitInvalidName
             | ErrorCode::EffectEmitUndeclaredEvent
@@ -592,7 +589,6 @@ impl ErrorCode {
             | ErrorCode::EmitPayloadMissingRequired
             | ErrorCode::EmitPayloadExtraField
             | ErrorCode::EmitPayloadFieldTypeMismatch
-            | ErrorCode::EmitRepeatsIdentically
             | ErrorCode::EmitPayloadNotProduced
             | ErrorCode::ListenPayloadTypeMismatch
             | ErrorCode::EffectInLambda => "binding",
@@ -816,6 +812,16 @@ impl ValidationResult {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn refusal_twins_every_kernel_refusal_kind_names_codes_this_validator_raises() {
+        let raised: Vec<&str> = ErrorCode::ALL.iter().map(|code| code.as_str()).collect();
+        for kind in orbital_core_base::refusals::RefusalKind::ALL {
+            for twin in kind.static_twins() {
+                assert!(raised.contains(twin), "{kind:?}'s twin {twin} is no code validate raises");
+            }
+        }
+    }
 
     #[test]
     fn every_error_code_carries_its_doc_comment_as_description() {

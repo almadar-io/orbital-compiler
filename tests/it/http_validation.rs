@@ -54,6 +54,29 @@ fn program(egress: Value, config: Value, effects: Value) -> OrbitalSchema {
     .expect("schema")
 }
 
+fn events_follow_emits(schema: &mut Value) {
+    let Some(orbitals) = schema["orbitals"].as_array_mut() else { return };
+    for orbital in orbitals {
+        let Some(traits) = orbital["traits"].as_array_mut() else { continue };
+        for tr in traits {
+            let emits = tr["emits"].as_array().cloned().unwrap_or_default();
+            let Some(events) = tr["stateMachine"]["events"].as_array_mut() else { continue };
+            for emit in emits {
+                let (Some(name), Some(payload)) = (emit["event"].as_str(), emit.get("payloadSchema")) else { continue };
+                match events.iter_mut().find(|e| e["key"] == name) {
+                    Some(existing) => existing["payloadSchema"] = payload.clone(),
+                    None => events.push(json!({ "key": name, "payloadSchema": payload })),
+                }
+            }
+        }
+    }
+}
+
+fn settled(mut schema: Value) -> OrbitalSchema {
+    events_follow_emits(&mut schema);
+    from_json_value(&schema).expect("schema")
+}
+
 fn check_with_installed_services(effects: Value) -> ValidationResult {
     validate_comprehensive_full(
         &program(ok_egress(), config(), effects),
@@ -94,26 +117,30 @@ fn call_service_result_has_key_controls() {
 /// The installed registry no longer carries `queue` (host services moved into the kernel), so the
 /// service is pinned on a test-local registry.
 #[test]
-fn a_keyed_call_service_success_payload_is_the_record_plus_key() {
+fn a_keyed_call_service_success_payload_is_the_record_under_value_plus_key() {
     let registry = || {
         parse_service_registry_data(
             r#"{"services": {"queue": {"actions": [{"name": "enqueue", "params": [], "responseShape": {"jobId": "string"}}]}}}"#,
         )
         .unwrap()
     };
-    let reads = |name: &str| {
+    let reads_as = |declared: Value| {
         let mut value = serde_json::to_value(program(ok_egress(), config(), call_service("queue", "enqueue", keyed_options()))).unwrap();
-        value["orbitals"][0]["traits"][0]["emits"][0]["payloadSchema"] = json!([{ "name": name, "type": "string" }]);
+        value["orbitals"][0]["traits"][0]["emits"][0]["payloadSchema"] = json!([declared]);
         validate_comprehensive_full(
-            &from_json_value::<OrbitalSchema>(&value).unwrap(),
+            &settled(value),
             None,
             SchemaLanguage::English,
             registry(),
             Vec::new(),
         )
     };
+    let reads = |name: &str| reads_as(json!({ "name": name, "type": "string" }));
+    let record = json!({ "name": "value", "type": "object", "properties": [{ "name": "jobId", "type": "string" }] });
     assert!(!fires(&reads("key"), ErrorCode::EmitPayloadNotProduced));
-    assert!(!fires(&reads("jobId"), ErrorCode::EmitPayloadNotProduced));
+    assert!(!fires(&reads_as(record), ErrorCode::EmitPayloadNotProduced));
+    assert!(fires(&reads("value"), ErrorCode::EmitPayloadNotProduced), "the record under `value` is not a string");
+    assert!(fires(&reads("jobId"), ErrorCode::EmitPayloadNotProduced), "the record is read as `value.jobId`, never at the payload root");
     assert!(fires(&reads("nonsense"), ErrorCode::EmitPayloadNotProduced));
 }
 
@@ -122,7 +149,7 @@ fn with_event_payload(effects: Value, event: &str, payload: Value) -> Validation
     let emits = value["orbitals"][0]["traits"][0]["emits"].as_array_mut().unwrap();
     let declared = emits.iter_mut().find(|e| e["event"] == event).unwrap();
     declared["payloadSchema"] = payload;
-    validate_comprehensive_without_services(&from_json_value::<OrbitalSchema>(&value).unwrap())
+    validate_comprehensive_without_services(&settled(value))
 }
 
 fn field(name: &str, ty: &str) -> Value {
@@ -137,7 +164,7 @@ fn http_call() -> Value {
 fn an_http_effect_is_an_unknown_operator() {
     let r = check_with_installed_services(http_call());
     assert!(
-        r.errors.iter().any(|e| e.code == ErrorCode::EffectUnknownType && e.message.contains("'http'")),
+        r.errors.iter().any(|e| e.code == ErrorCode::HeadUnknown && e.message.contains("'http'")),
         "{:?}",
         r.errors
     );
@@ -147,7 +174,7 @@ fn an_http_effect_is_an_unknown_operator() {
 fn control_a_call_service_of_the_same_shape_is_a_known_operator() {
     let known = json!([["call-service", "test-svc", "run", {}, { "emit": { "success": "SEARCHED", "failure": "SEARCH_FAILED" } }]]);
     let r = check_with_installed_services(known);
-    assert!(!fires(&r, ErrorCode::EffectUnknownType), "{:?}", r.errors);
+    assert!(!fires(&r, ErrorCode::HeadUnknown), "{:?}", r.errors);
 }
 
 #[test]
@@ -171,6 +198,7 @@ mod browser_effects_validation {
     // and a control that stays silent.
 
     use orbital_compiler::phases::validation::{validate_comprehensive_without_services, ErrorCode, ValidationResult};
+    use super::settled;
     use orbital_core_base::schema::OrbitalSchema;
     use serde_json::{json, Value};
 
@@ -209,12 +237,14 @@ mod browser_effects_validation {
     }
 
     fn check(effects: Value) -> ValidationResult {
-        validate_comprehensive_without_services(&program(effects, json!([{ "name": "available", "type": "boolean", "required": true }])))
+        let schema = serde_json::to_value(program(effects, json!([{ "name": "available", "type": "boolean", "required": true }]))).expect("program");
+        validate_comprehensive_without_services(&settled(schema))
     }
 
     fn check_reading(effects: Value, read: &[&str]) -> ValidationResult {
         let payload: Vec<Value> = read.iter().map(|name| json!({ "name": name, "type": "string", "required": true })).collect();
-        validate_comprehensive_without_services(&program(effects, Value::Array(payload)))
+        let schema = serde_json::to_value(program(effects, Value::Array(payload))).expect("program");
+        validate_comprehensive_without_services(&settled(schema))
     }
 
     fn fires(r: &ValidationResult, code: ErrorCode) -> bool {
@@ -290,7 +320,7 @@ mod browser_effects_validation {
         ]));
         for code in [
             ErrorCode::CancelCallNoKeyedCall,
-            ErrorCode::EffectUnknownType,
+            ErrorCode::HeadUnknown,
         ] {
             assert!(!fires(&r, code), "{code:?}: {:?}", r.errors);
         }
@@ -335,6 +365,7 @@ mod tab_effects_validation {
     // control that stays silent.
 
     use orbital_compiler::phases::validation::{validate_comprehensive_without_services, ErrorCode, ValidationResult};
+    use super::settled;
     use orbital_core_base::schema::OrbitalSchema;
     use serde_json::{json, Value};
 
@@ -369,12 +400,14 @@ mod tab_effects_validation {
     }
 
     fn check(effects: Value) -> ValidationResult {
-        validate_comprehensive_without_services(&program(effects, json!([]), json!([{ "name": "tab", "type": "number", "required": true }])))
+        let schema = serde_json::to_value(program(effects, json!([]), json!([{ "name": "tab", "type": "number", "required": true }]))).expect("program");
+        validate_comprehensive_without_services(&settled(schema))
     }
 
     fn check_reading(effects: Value, read: &[(&str, &str)]) -> ValidationResult {
         let payload: Vec<Value> = read.iter().map(|(name, ty)| json!({ "name": name, "type": ty, "required": true })).collect();
-        validate_comprehensive_without_services(&program(effects, json!([]), Value::Array(payload)))
+        let schema = serde_json::to_value(program(effects, json!([]), Value::Array(payload))).expect("program");
+        validate_comprehensive_without_services(&settled(schema))
     }
 
     fn fires(r: &ValidationResult, code: ErrorCode) -> bool {

@@ -1,6 +1,6 @@
 //! Reflection answered at build time: a `behavior/describe` whose argument is a literal trait value
 //! names a trait the build already has, so its answer is computed here and the effect becomes the
-//! emit its success route would have delivered: `(emit S { result: (quote <description>) })`.
+//! emit its success route would have delivered: `(emit S { value: (quote <description>) })`, the kernel's answer shape.
 //! Every runtime already runs that, so a program with no host (a static site) still gets the
 //! answer. Runs on the program a runtime receives, after validation has seen the program as written.
 
@@ -238,7 +238,7 @@ fn answer(
     let description: SExpression = from_json_value(&description)
         .map_err(|e| reflection_error(format!("the description is not program data: {e}")))?;
     let mut payload = orbital_core_base::schema::SObject::new();
-    payload.insert("result".into(), quote_expr(&description));
+    payload.insert(orbital_core_base::emit_contract::ANSWER_FIELD.into(), quote_expr(&description));
     Ok(Some(SExpression::Array(vec![
         SExpression::string("emit"),
         SExpression::string(success.to_string()),
@@ -357,7 +357,7 @@ mod tests {
         let out = effects(&schema);
         assert_eq!(out[0][0], "emit");
         assert_eq!(out[0][1], "DESCRIBED");
-        let quoted: SExpression = from_json_value(&out[0][2]["result"]).unwrap();
+        let quoted: SExpression = from_json_value(&out[0][2][orbital_core_base::emit_contract::ANSWER_FIELD]).unwrap();
         let body = quote_body_of(&quoted).expect("a quote");
         assert!(!body.contains('@'), "bindings inside the answer stay data");
         let answer = serde_json::to_value(decode_quote_body(body).unwrap()).unwrap();
@@ -478,13 +478,23 @@ mod tests {
     }
 
     #[test]
+    fn a_folded_describe_delivers_the_answer_under_the_field_the_kernel_answers_it_in() {
+        let lit = serde_json::json!({ "behavior": "almadar-behaviors/std-checkout", "trait": "CheckoutRules" });
+        let mut schema = program(serde_json::json!([describe(lit)]));
+        fold_literal_reflection(&mut schema, None).expect("fold");
+        let payload = effects(&schema)[0][2].clone();
+        let fields: Vec<&String> = payload.as_object().expect("a record").keys().collect();
+        assert_eq!(fields, vec!["value"], "{payload}");
+    }
+
+    #[test]
     fn a_describe_of_a_knob_whose_default_is_a_literal_trait_folds_like_the_literal() {
         let lit = serde_json::json!({ "behavior": "almadar-behaviors/std-checkout", "trait": "CheckoutRules" });
         let mut schema = program_with_subject(Some(lit.clone()));
         fold_literal_reflection(&mut schema, None).expect("fold");
         let out = effects(&schema);
         assert_eq!(out[0][0], "emit");
-        let quoted: SExpression = from_json_value(&out[0][2]["result"]).unwrap();
+        let quoted: SExpression = from_json_value(&out[0][2][orbital_core_base::emit_contract::ANSWER_FIELD]).unwrap();
         let answer = serde_json::to_value(decode_quote_body(quote_body_of(&quoted).unwrap()).unwrap()).unwrap();
         assert_eq!(answer["value"], lit);
     }

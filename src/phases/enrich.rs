@@ -3,7 +3,7 @@
 //! Adds derived information and defaults to the schema.
 
 use orbital_core_base::schema::{
-    EntityDefinition, EntityRef, Orbital, OrbitalSchema, PageRef, TraitDefinition, TraitReference,
+    Orbital, OrbitalSchema, PageRef, TraitDefinition, TraitReference,
 };
 use std::sync::Arc;
 use std::collections::HashMap;
@@ -58,18 +58,6 @@ pub fn enrich_schema(schema: &mut OrbitalSchema, config: &EnrichmentConfig) {
 }
 
 fn enrich_orbital(orbital: &mut Orbital, config: &EnrichmentConfig) {
-    // Enrich entity only if it's inline (not a reference)
-    if let EntityRef::Inline(ref mut entity) = orbital.entity {
-        enrich_entity(entity, config);
-    }
-
-    // §52: auxiliary entities persist too — same default-collection rule.
-    for aux in orbital.auxiliary_entities.iter_mut().flatten() {
-        if let EntityRef::Inline(ref mut entity) = aux {
-            enrich_entity(entity, config);
-        }
-    }
-
     // Enrich inline traits
     for trait_ref in &mut orbital.traits {
         if let TraitReference::Inline(trait_def) = trait_ref {
@@ -77,11 +65,6 @@ fn enrich_orbital(orbital: &mut Orbital, config: &EnrichmentConfig) {
             enrich_trait(trait_def, config);
         }
     }
-}
-
-fn enrich_entity(entity: &mut EntityDefinition, config: &EnrichmentConfig) {
-    // Adding fields would require knowing the FieldDefinition structure
-    // which uses FieldType enum.
 }
 
 fn enrich_trait(trait_def: &mut TraitDefinition, config: &EnrichmentConfig) {

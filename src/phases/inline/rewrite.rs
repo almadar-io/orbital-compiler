@@ -391,6 +391,7 @@ pub(crate) fn visit_entity_slots(expr: &mut SExpression, f: &mut dyn FnMut(&mut 
                             f(name);
                         }
                     }
+                    "let" => visit_let_bound_batch_entities(items, f),
                     "persist" if matches!(items.get(1), Some(SExpression::String(a)) if a == "batch") => {
                         if let Some(ops) = items.get_mut(2) {
                             visit_batch_op_entities(ops, f);
@@ -420,6 +421,15 @@ pub(crate) fn visit_entity_slots(expr: &mut SExpression, f: &mut dyn FnMut(&mut 
 /// `array/map` whose lambda returns a tuple, and lists combined with `array/concat`, `array/prepend`, `array/append`
 /// or `array/flatten`, through `let`, `if` and `do` around either a list or a tuple.
 fn visit_batch_op_entities(ops: &mut SExpression, f: &mut dyn FnMut(&mut String)) {
+    batch_op_entities(ops, true, f, &mut Vec::new());
+}
+
+/// A binding name a batch's ops are built from, and whether it holds a list of op tuples (`true`) or one tuple.
+type BindingUse = (String, bool);
+
+/// `visit_batch_op_entities`, also recording each `@name` binding the ops read as a list or a tuple; `is_list` is false
+/// when `ops` is one op tuple.
+fn batch_op_entities(ops: &mut SExpression, is_list: bool, f: &mut dyn FnMut(&mut String), uses: &mut Vec<BindingUse>) {
     use orbital_core_base::persist_batch::{is_op_tuple, BATCH_ACTIONS};
     fn head(items: &[SExpression]) -> Option<&str> {
         match items.first() {
@@ -434,7 +444,16 @@ fn visit_batch_op_entities(ops: &mut SExpression, f: &mut dyn FnMut(&mut String)
             _ => Vec::new(),
         }
     }
-    fn tuple(t: &mut SExpression, f: &mut dyn FnMut(&mut String)) {
+    fn binding(s: &str, is_list: bool, uses: &mut Vec<BindingUse>) {
+        if let Some(name) = s.strip_prefix('@').filter(|n| !n.is_empty() && !n.contains('.')) {
+            uses.push((name.to_string(), is_list));
+        }
+    }
+    fn tuple(t: &mut SExpression, f: &mut dyn FnMut(&mut String), uses: &mut Vec<BindingUse>) {
+        if let SExpression::String(s) = t {
+            binding(s.as_str(), false, uses);
+            return;
+        }
         if let SExpression::Array(items) = t {
             let action = matches!(items.get(1), Some(SExpression::String(a)) if BATCH_ACTIONS.contains(&a.as_str()));
             if head(items) == Some("list") && action {
@@ -454,11 +473,15 @@ fn visit_batch_op_entities(ops: &mut SExpression, f: &mut dyn FnMut(&mut String)
         }
         if let SExpression::Array(items) = t {
             for inner in wrapped(items) {
-                tuple(inner, f);
+                tuple(inner, f, uses);
             }
         }
     }
-    fn list(ops: &mut SExpression, f: &mut dyn FnMut(&mut String)) {
+    fn list(ops: &mut SExpression, f: &mut dyn FnMut(&mut String), uses: &mut Vec<BindingUse>) {
+        if let SExpression::String(s) = ops {
+            binding(s.as_str(), true, uses);
+            return;
+        }
         let SExpression::Array(items) = ops else {
             return;
         };
@@ -467,35 +490,89 @@ fn visit_batch_op_entities(ops: &mut SExpression, f: &mut dyn FnMut(&mut String)
                 if let SExpression::Array(lambda) = &mut items[2] {
                     if head(lambda) == Some("fn") && lambda.len() >= 3 {
                         if let Some(body) = lambda.last_mut() {
-                            tuple(body, f);
+                            if !matches!(body, SExpression::String(_)) {
+                                tuple(body, f, uses);
+                            }
                         }
                     }
                 }
             }
             Some("list") if matches!(items.get(1), Some(SExpression::String(a)) if BATCH_ACTIONS.contains(&a.as_str())) => {}
-            Some("list") => items[1..].iter_mut().for_each(|e| tuple(e, f)),
-            Some("array/concat") | Some("array/flatten") => items[1..].iter_mut().for_each(|e| list(e, f)),
+            Some("list") => items[1..].iter_mut().for_each(|e| tuple(e, f, uses)),
+            Some("array/concat") | Some("array/flatten") => items[1..].iter_mut().for_each(|e| list(e, f, uses)),
             Some("array/prepend") | Some("array/append") if items.len() == 3 => {
-                list(&mut items[1], f);
-                tuple(&mut items[2], f);
+                list(&mut items[1], f, uses);
+                tuple(&mut items[2], f, uses);
             }
             Some("let") | Some("do") | Some("if") => {
                 for inner in wrapped(items) {
-                    list(inner, f);
+                    list(inner, f, uses);
                 }
             }
             Some(_) => {}
             None => items.iter_mut().for_each(|e| {
                 let list_tuple = matches!(e, SExpression::Array(inner) if head(inner) == Some("list") && matches!(inner.get(1), Some(SExpression::String(a)) if BATCH_ACTIONS.contains(&a.as_str())));
-                if is_op_tuple(e) || list_tuple {
-                    tuple(e, f);
+                if matches!(e, SExpression::String(_)) || is_op_tuple(e) || list_tuple {
+                    tuple(e, f, uses);
                 } else {
-                    list(e, f);
+                    list(e, f, uses);
                 }
             }),
         }
     }
-    list(ops, f);
+    if is_list {
+        list(ops, f, uses);
+    } else {
+        tuple(ops, f, uses);
+    }
+}
+
+/// The binding names (and roles) every `persist batch` inside `expr` builds its ops from.
+fn batch_binding_uses(expr: &SExpression, uses: &mut Vec<BindingUse>) {
+    match expr {
+        SExpression::Array(items) => {
+            let is_batch = matches!(items.first(), Some(SExpression::String(p)) if p == "persist")
+                && matches!(items.get(1), Some(SExpression::String(a)) if a == "batch");
+            if let (true, Some(ops)) = (is_batch, items.get(2)) {
+                batch_op_entities(&mut ops.clone(), true, &mut |_| {}, uses);
+            }
+            items.iter().for_each(|item| batch_binding_uses(item, uses));
+        }
+        SExpression::Object(map) => map.values().for_each(|v| batch_binding_uses(v, uses)),
+        _ => {}
+    }
+}
+
+/// `["let", [[name, value], …], body…]`: a batch in the body that reads its ops from a binding names its entities in
+/// that binding's value, directly or through earlier bindings it is built from.
+fn visit_let_bound_batch_entities(items: &mut [SExpression], f: &mut dyn FnMut(&mut String)) {
+    if items.len() < 3 {
+        return;
+    }
+    let (front, body) = items.split_at_mut(2);
+    let mut wanted: Vec<BindingUse> = Vec::new();
+    body.iter().for_each(|b| batch_binding_uses(b, &mut wanted));
+    let SExpression::Array(bindings) = &mut front[1] else {
+        return;
+    };
+    let mut visited: Vec<BindingUse> = Vec::new();
+    while let Some(next) = wanted.iter().find(|u| !visited.contains(u)).cloned() {
+        visited.push(next.clone());
+        let (name, is_list) = next;
+        for pair in bindings.iter_mut() {
+            let SExpression::Array(pair) = pair else {
+                continue;
+            };
+            if !matches!(pair.first(), Some(SExpression::String(n)) if n.as_str() == name) {
+                continue;
+            }
+            if let Some(value) = pair.get_mut(1) {
+                let mut inner = Vec::new();
+                batch_op_entities(value, is_list, f, &mut inner);
+                wanted.extend(inner);
+            }
+        }
+    }
 }
 
 /// Read-only twin of `visit_entity_slots`: every entity name at one of its
@@ -3302,6 +3379,17 @@ fn resolve_type_arg_value(
 /// Recursive worker for `resolve_type_param_sentinels`. A field whose
 /// `field_type` is `"$<param>"` or `"[$<param>]"` is the sentinel; every
 /// other field's `properties` (if any) is walked for a nested sentinel.
+fn holds_param_sentinel(fields: &[PayloadField]) -> bool {
+    fields.iter().any(|f| {
+        f.field_type.starts_with('$')
+            || f.field_type.starts_with("[$")
+            || f.field_type == "@entity"
+            || f.field_type == "[@entity]"
+            || f.properties.as_deref().is_some_and(|nested| holds_param_sentinel(nested))
+            || f.items.as_deref().is_some_and(|item| holds_param_sentinel(std::slice::from_ref(item)))
+    })
+}
+
 fn resolve_sentinel_fields(
     fields: &mut [PayloadField],
     entity_def: Option<&EntityDefinition>,
@@ -3324,6 +3412,16 @@ fn resolve_sentinel_fields(
         {
             changed = true;
             continue;
+        }
+        if field.properties.as_deref().is_some_and(|nested| holds_param_sentinel(nested)) {
+            if let Some(nested) = field.properties.as_mut() {
+                changed |= resolve_sentinel_fields(nested, entity_def, subs, declared_names, entities_by_name);
+            }
+        }
+        if field.items.as_deref().is_some_and(|item| holds_param_sentinel(std::slice::from_ref(item))) {
+            if let Some(item) = field.items.as_mut() {
+                changed |= resolve_sentinel_fields(std::slice::from_mut(&mut **item), entity_def, subs, declared_names, entities_by_name);
+            }
         }
         // `@entity` — the bound-entity row SELF-reference. Semantically the
         // Entity-kind default without a parameter: substitute the trait's
@@ -5199,6 +5297,75 @@ mod entity_slot_tests {
         assert_eq!(text.matches("\"Other\"").count(), 2, "the note and the str/concat literal stay: {text}");
     }
 
+    /// A batch whose ops are built in a `let` binding (a mapped list, a literal list, a list built from an earlier binding,
+    /// a tuple appended from another binding) names its entities there: they rename with the rest of the program.
+    #[test]
+    fn persist_batch_op_tuples_built_in_let_bindings_are_entity_slots() {
+        let mut subs = orbital_core_base::collections::IndexMap::new();
+        subs.insert("Other".to_string(), "Renamed".to_string());
+        subs.insert("Edge".to_string(), "RenamedEdge".to_string());
+        let none = orbital_core_base::collections::IndexMap::new();
+        let mut mapped = sexpr(json!([
+            "let",
+            [["todo", ["array/map", "@entity.rows", ["fn", "r", ["create", "Other", "@r"]]]]],
+            ["persist", "batch", "@todo"]
+        ]));
+        rewrite_identifiers(&mut mapped, &subs, &none);
+        assert_eq!(
+            mapped,
+            sexpr(json!([
+                "let",
+                [["todo", ["array/map", "@entity.rows", ["fn", "r", ["create", "Renamed", "@r"]]]]],
+                ["persist", "batch", "@todo"]
+            ]))
+        );
+        let mut chained = sexpr(json!([
+            "let",
+            [
+                ["head", ["create", "Edge", {}]],
+                ["mapped", ["array/map", "@entity.rows", ["fn", "r", ["delete", "Other", "@r"]]]],
+                ["all", ["array/prepend", "@mapped", "@head"]]
+            ],
+            ["do", ["persist", "batch", "@all", { "emit": { "success": "DONE" } }]]
+        ]));
+        rewrite_identifiers(&mut chained, &subs, &none);
+        let text = format!("{chained:?}");
+        assert!(!text.contains("\"Other\"") && !text.contains("\"Edge\""), "both renamed through the bindings: {text}");
+        assert_eq!(text.matches("\"Renamed\"").count(), 1, "{text}");
+        assert_eq!(text.matches("\"RenamedEdge\"").count(), 1, "{text}");
+        let mut out = HashSet::new();
+        collect_entity_slots(
+            &sexpr(json!(["let", [["xs", [["create", "Other", {}]]]], ["persist", "batch", "@xs"]])),
+            &candidates(),
+            &mut out,
+        );
+        assert!(out.contains("Other"));
+    }
+
+    /// Control: a `let` binding the batch does not read keeps its tuples' spelling, as does a binding a batch reads
+    /// only through a field path.
+    #[test]
+    fn control_a_let_binding_no_batch_reads_is_not_renamed() {
+        let mut subs = orbital_core_base::collections::IndexMap::new();
+        subs.insert("Other".to_string(), "Renamed".to_string());
+        let none = orbital_core_base::collections::IndexMap::new();
+        let mut expr = sexpr(json!([
+            "let",
+            [
+                ["unused", [["create", "Other", {}]]],
+                ["used", [["create", "Other", {}]]]
+            ],
+            ["persist", "batch", "@used"]
+        ]));
+        rewrite_identifiers(&mut expr, &subs, &none);
+        let text = format!("{expr:?}");
+        assert_eq!(text.matches("\"Other\"").count(), 1, "the unread binding stays: {text}");
+        assert_eq!(text.matches("\"Renamed\"").count(), 1, "{text}");
+        let mut by_path = sexpr(json!(["let", [["xs", [["create", "Other", {}]]]], ["persist", "batch", "@xs.rows"]]));
+        rewrite_identifiers(&mut by_path, &subs, &none);
+        assert_eq!(format!("{by_path:?}").matches("\"Other\"").count(), 1);
+    }
+
     /// The rename walker and the collector agree: renaming then re-collecting
     /// with the ORIGINAL candidate finds nothing left (it was renamed away).
     #[test]
@@ -5592,6 +5759,39 @@ mod payload_entity_marker_tests {
             payload_fields(&td)[0].items.is_none(),
             "the sentinel element is gone with the sentinel"
         );
+    }
+
+    /// G-ORBITAL-COMPILER-022: a type parameter nested inside an answer record (`value : { found, value : a }`) is
+    /// substituted like a top-level one, and a nested field naming no parameter is left as it was.
+    #[test]
+    fn a_type_parameter_nested_in_a_record_field_resolves_to_the_binding() {
+        use orbital_core_base::ir::OirType;
+        let mut td: TraitDefinition = from_json_value(&json!({
+            "name": "AnswerCache",
+            "typeParams": [ { "name": "e", "kind": "Type", "default": "string" } ],
+            "typeArgs": { "e": "number" },
+            "stateMachine": {
+                "states": [ { "name": "idle", "isInitial": true } ],
+                "events": [ { "key": "CACHE_READ", "payloadSchema": [
+                    { "name": "value", "type": "object", "properties": [
+                        { "name": "found", "type": "boolean" },
+                        { "name": "value", "type": "$e" },
+                        { "name": "values", "type": "[$e]", "items": { "name": "", "type": "$e" } }
+                    ] }
+                ] } ],
+                "transitions": []
+            }
+        }))
+        .expect("nested fixture deserializes");
+        assert!(resolve_type_param_sentinels(&mut td, None, &HashMap::new(), &BTreeMap::new()));
+        let outer = &payload_fields(&td)[0];
+        let nested = outer.properties.as_deref().expect("nested record kept");
+        let shape = |name: &str| {
+            orbital_core_base::ir::types::payload_field_shape(nested.iter().find(|f| f.name == name).expect("nested field")).unwrap()
+        };
+        assert_eq!(shape("value"), OirType::Number);
+        assert_eq!(shape("values"), OirType::array(OirType::Number));
+        assert_eq!(shape("found"), OirType::Boolean);
     }
 
     /// EDGE: a call-site binding that differs from the parameter's default wins on both sides.

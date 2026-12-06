@@ -217,8 +217,8 @@ mod tests {
     fn the_selected_result_is_the_shape_the_event_is_judged_against() {
         let op = stepping();
         let members = |call: &[SExpression]| -> Vec<String> {
-            let payload = program_result_payload("program/step", call_has_key("program/step", call).expect("table"), op.result_for_call(call).unwrap(), &|_| None);
-            let result = payload.iter().find(|f| f.name == "result").expect("result");
+            let payload = program_result_payload(call_has_key("program/step", call).expect("table"), op.result_for_call(call).unwrap(), &|_| None);
+            let result = payload.iter().find(|f| f.name == "value").expect("value");
             result.properties.iter().flatten().map(|f| f.name.clone()).collect()
         };
         assert_eq!(members(&step_call(Some(r#"{"report":"raw"}"#))), ["steps", "success"]);
@@ -235,6 +235,62 @@ mod tests {
     #[test]
     fn a_union_of_another_operator_is_still_undecidable() {
         assert!(narrow("fetch", &call("create"), &union_of_three()).is_none());
+    }
+
+    fn parsed_call(json: &str) -> Vec<SExpression> {
+        let json: serde_json::Value = from_json_str(json).expect("a call");
+        match from_json_value::<SExpression>(&json).expect("an s-expression") {
+            SExpression::Array(items) => items.into_iter().collect(),
+            other => panic!("a call is an array, got {other:?}"),
+        }
+    }
+
+    fn produced(call: &[SExpression]) -> Vec<PayloadField> {
+        let SExpression::String(op) = &call[0] else { panic!("an operator") };
+        produced_payload(op.as_str(), call, &HashMap::new(), &ServiceRegistryData::default(), &|_| None)
+            .expect("table")
+            .expect("a decidable shape")
+    }
+
+    fn value_member(payload: &[PayloadField], member: &str) -> Option<bool> {
+        let value = payload.iter().find(|f| f.name == "value").expect("value");
+        value.properties.iter().flatten().find(|f| f.name == member).expect("member").required
+    }
+
+    fn spawn_call(stdout: &str) -> Vec<SExpression> {
+        parsed_call(&format!(
+            r#"["os/spawn","git",["status"],{{"stdout":{stdout}}},{{"key":"k","emit":{{"success":"SPAWNED","failure":"UNSPAWNED"}}}}]"#
+        ))
+    }
+
+    #[test]
+    fn a_spawn_whose_stdout_is_piped_produces_its_stdout_handle() {
+        let payload = produced(&spawn_call(r#""pipe""#));
+        assert_eq!(value_member(&payload, "stdout"), Some(true));
+        assert_eq!(value_member(&payload, "stdin"), Some(false), "control: a stream the call does not pipe may be left out");
+    }
+
+    #[test]
+    fn a_spawn_whose_stdout_is_inherited_may_omit_it() {
+        assert_eq!(value_member(&produced(&spawn_call(r#""inherit""#)), "stdout"), Some(false));
+        assert_eq!(value_member(&produced(&spawn_call(r#""@payload.mode""#)), "stdout"), Some(false), "edge: a computed mode");
+    }
+
+    #[test]
+    fn a_client_host_answer_reaches_its_route_as_the_tables_fields_not_under_value() {
+        let payload = produced(&parsed_call(
+            r#"["program/host-ask","clipboard/read",{"emit":{"success":"ASKED","failure":"UNASKED"}}]"#,
+        ));
+        let names: Vec<&str> = payload.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, ["answer"], "{payload:?}");
+    }
+
+    #[test]
+    fn control_a_substrate_op_the_table_gives_no_answer_record_still_answers_its_return_type_under_value() {
+        let payload = produced(&parsed_call(
+            r#"["program/dispatch","App..GO",{},{"key":"d","emit":{"success":"DONE","failure":"FAILED"}}]"#,
+        ));
+        assert_eq!(payload.first().map(|f| f.name.as_str()), Some("value"), "{payload:?}");
     }
 }
 
@@ -258,9 +314,9 @@ fn field_shape(
                 let (inner, props, open) = field_shape(of, entity);
                 (format!("[{inner}]"), props, open)
             }
-            OperatorTypeRefKind::Object { fields, open, .. } => (
+            OperatorTypeRefKind::Object { fields, open, optional } => (
                 "object".to_string(),
-                Some(object_payload_fields(fields, entity)),
+                Some(object_payload_fields(fields, optional, entity)),
                 open.unwrap_or(false),
             ),
             // A union / binding / sexpr / slot in a field position is not
@@ -270,8 +326,10 @@ fn field_shape(
     }
 }
 
+/// The table's object fields as payload fields: a field the table does not list as `optional` is always produced.
 fn object_payload_fields(
     fields: &HashMap<String, OperatorTypeRef>,
+    optional: &[String],
     entity: Option<&EntityDefinition>,
 ) -> Vec<PayloadField> {
     let mut out: Vec<PayloadField> = fields
@@ -284,7 +342,7 @@ fn object_payload_fields(
                 values: None,
                 name: name.clone(),
                 field_type,
-                required: None,
+                required: Some(!optional.contains(name)),
                 description: None,
                 properties: properties.map(Into::into),
                 type_when: None,
@@ -304,9 +362,9 @@ fn object_payload_fields(
 /// An entity's own fields, flat — the same conversion `orbital-lolo`'s
 /// `resolve_payload_type` performs for a bare `type X = Event EntityName`
 /// alias, so both sides of the comparison speak one alphabet. The produced
-/// side of `produced_type_accepts` speaks the COARSE `field_type_str` tag
+/// side of the payload comparison speaks the COARSE `field_type_str` tag
 /// dialect (`"array"`, `"relation"`) — `EntityFieldMeta::field_type` already
-/// is that flat tag.
+/// is that flat tag, which `produced_oir` reads as the checker's type.
 fn entity_payload_fields(entity: &EntityDefinition) -> Vec<PayloadField> {
     let mut out: Vec<PayloadField> = entity_field_type_map(entity)
         .into_iter()
@@ -330,6 +388,56 @@ fn entity_payload_fields(entity: &EntityDefinition) -> Vec<PayloadField> {
     out
 }
 
+/// The checker's type for a produced field, or `None` where the produced side says too little to judge it: an opaque
+/// part (`any`, a bare `object` or `array`, a union, a relation or enum tag), an open record, or a name no declaration
+/// is in hand for. An undecidable part is never a contradiction.
+pub(super) fn produced_oir(field: &PayloadField) -> Option<OirType> {
+    lowered_tag(field)
+}
+
+fn lowered_tag(field: &PayloadField) -> Option<OirType> {
+    if field.additional_properties.is_some() {
+        return None;
+    }
+    let tag = field.field_type.trim();
+    if let Some(item) = orbital_core_base::ir::types::payload_array_item_type(tag) {
+        let mut element = field.clone();
+        element.field_type = item.to_string();
+        return Some(OirType::array(lowered_tag(&element)?));
+    }
+    match tag {
+        "any" | "json" | "entity" | "relation" | "enum" | "array" | "list" | "tensor" | "var" | "union"
+        | "literal" | "binding" | "sexpr" | "function" | "keyOf" | "fieldOf" | "shape" | "entityRef"
+        | "eventKey" | "uiSlot" | "patternType" => None,
+        "object" => {
+            let members = field.properties.as_deref().filter(|members| !members.is_empty())?;
+            let mut fields = members
+                .iter()
+                .map(|member| {
+                    let mut lowered = orbital_core_base::ir::OirField::new(member.name.clone(), lowered_tag(member)?);
+                    lowered.required = member.required != Some(false);
+                    Some(lowered)
+                })
+                .collect::<Option<Vec<_>>>()?;
+            fields.sort_by(|a, b| a.name.cmp(&b.name));
+            Some(OirType::Struct { fields: fields.into(), additional: None })
+        }
+        _ => {
+            let ty = orbital_core_base::ir::types::payload_type_shape(tag).ok()?;
+            let mut names = Vec::new();
+            orbital_core_base::ir::types::names_in(&ty, &mut names);
+            let open = std::cell::Cell::new(false);
+            ty.clone().rewrite(&|node| {
+                if matches!(node, OirType::Var { .. }) {
+                    open.set(true);
+                }
+                None
+            });
+            (!open.get() && names.iter().all(|name| orbital_core_base::sealed::is_sealed_type(name))).then_some(ty)
+        }
+    }
+}
+
 pub(super) fn scalar_field(name: &str, field_type: &str) -> PayloadField {
     PayloadField {
         nullable: None,
@@ -348,8 +456,8 @@ pub(super) fn scalar_field(name: &str, field_type: &str) -> PayloadField {
     }
 }
 
-/// A KEYED `call-service` success payload: the registry result record with
-/// `key: string` merged beside its fields (D-A82). Unkeyed calls and results
+/// A KEYED `call-service` success payload: the registry result record under `value`
+/// with `key: string` beside it (EXEC-QUEUE-10). Unkeyed calls and results
 /// that are not a known record carry no shape to check.
 fn keyed_call_service_payload(
     args: &[SExpression],
@@ -363,12 +471,14 @@ fn keyed_call_service_payload(
     if !keyed {
         return None;
     }
-    let mut fields: Vec<PayloadField> = registry
+    let record: Vec<PayloadField> = registry
         .response_shape(service, action)?
         .iter()
         .map(|f| scalar_field(&f.name, &f.field_type))
         .collect();
-    fields.push(scalar_field("key", "string"));
+    let mut value = scalar_field("value", "object");
+    value.properties = Some(record.into());
+    let mut fields = vec![value, scalar_field("key", "string")];
     fields.sort_by(|a, b| a.name.cmp(&b.name));
     Some(fields)
 }
@@ -379,9 +489,13 @@ fn shape_fields(shape: &[ShapeField]) -> Vec<PayloadField> {
         .iter()
         .map(|f| {
             let mut field = scalar_field(f.name, f.field_type);
-            if f.required {
-                field.required = Some(true);
-            }
+            field.required = if f.required {
+                Some(true)
+            } else if f.omittable {
+                Some(false)
+            } else {
+                None
+            };
             if !f.fields.is_empty() {
                 field.properties = Some(shape_fields(f.fields).into());
             }
@@ -473,9 +587,12 @@ fn produced_payload_for(
     registry: &ServiceRegistryData,
     named_type: &dyn Fn(&str) -> Option<OirType>,
 ) -> Option<Vec<PayloadField>> {
-    if orbital_core_base::os::OsOp::from_name(op_name).is_some() {
+    if let Some(op) = orbital_core_base::os::OsOp::from_name(op_name) {
         let variant = if message_route {
             CallVariant::StdinStream
+        } else if op == orbital_core_base::os::OsOp::Spawn {
+            let (positional, _) = orbital_core_base::os::split_envelope(op, args.get(1..).unwrap_or_default()).ok()?;
+            CallVariant::Spawn(orbital_core_base::emit_contract::SpawnPiped::of_call(positional))
         } else {
             CallVariant::Plain
         };
@@ -515,10 +632,13 @@ fn produced_payload_for(
         return produced_to_fields(success_payload(op_name, CallVariant::PersistBefore(persist_action(args)?)));
     }
     let operator = get_operator(op_name)?;
+    // A substrate op the table gives no answer record answers its return type under `value` (EXEC-QUEUE-10); one that
+    // declares `produces` runs on the client and its host's answer reaches the route as those fields plus `key`
+    // (EXEC-DIST-13, base `host_ask::return_route`).
     if operator.effect.as_ref().and_then(|e| e.produces.as_ref()).is_none()
         && orbital_core_base::ir::is_substrate_operator(op_name)
     {
-        return Some(program_result_payload(op_name, keyed, operator.result_for_call(args)?, named_type));
+        return Some(program_result_payload(keyed, operator.result_for_call(args)?, named_type));
     }
     let produces = operator.effect.as_ref()?.produces.as_ref()?;
     let narrowed = narrow(op_name, args, produces)?;
@@ -532,8 +652,8 @@ fn produced_payload_for(
         OperatorTypeRef::Tagged(OperatorTypeRefKind::Entity { .. }) => {
             entity.map(entity_payload_fields)
         }
-        OperatorTypeRef::Tagged(OperatorTypeRefKind::Object { fields, .. }) => {
-            let mut payload = object_payload_fields(fields, entity);
+        OperatorTypeRef::Tagged(OperatorTypeRefKind::Object { fields, optional, .. }) => {
+            let mut payload = object_payload_fields(fields, optional, entity);
             if op_name == "fetch" && keyed {
                 payload.push(scalar_field("key", "string"));
                 payload.sort_by(|a, b| a.name.cmp(&b.name));
@@ -545,12 +665,10 @@ fn produced_payload_for(
     }
 }
 
-/// A program-host or substrate op's success payload is `{ result }` (plus `text`, the result as JSON text, for an
-/// agent-port op, and the call's `key` when it has one), as the kernel's `completion_result` builds it; `result` is the
-/// operator's declared return type. A return type naming a type the table does not spell out is judged by the shape the
+/// A program-host or substrate op's success payload is `{ value }`, plus the call's `key` when it has one, as the
+/// kernel's `CompletionPayload::shape` builds it (EXEC-QUEUE-10); `value` is the operator's declared return type. A return type naming a type the table does not spell out is judged by the shape the
 /// program or the language declares for that name (`named_type`); a name neither declares is undecidable: `any`.
 fn program_result_payload(
-    op_name: &str,
     keyed: bool,
     return_type: &OperatorTypeRef,
     named_type: &dyn Fn(&str) -> Option<OirType>,
@@ -563,7 +681,7 @@ fn program_result_payload(
         nullable: None,
         additional_properties: open.then(|| orbital_core_base::value::Shared::new(scalar_field("", "any"))),
         values: None,
-        name: "result".to_string(),
+        name: "value".to_string(),
         field_type,
         required: None,
         description: None,
@@ -574,9 +692,6 @@ fn program_result_payload(
         items: None,
         relation: None,
     }];
-    if orbital_core_base::agent_ports::is_agent_port_operator(op_name) {
-        fields.push(scalar_field("text", "string"));
-    }
     if keyed {
         fields.push(scalar_field("key", "string"));
     }
@@ -664,7 +779,7 @@ fn call_has_key_outside_os(op_name: &str, args: &[SExpression]) -> bool {
         // Agent-port and program ops take their emit options last at any arity (`program/dispatch`'s inbound ask
         // is two arguments, its address form four): the key is the one beside `emit`.
         op if orbital_core_base::agent_ports::is_agent_port_operator(op)
-            || orbital_core_base::language::registry::is_program_host_effect(op) =>
+            || orbital_core_base::ir::is_substrate_operator(op) =>
         {
             args.iter()
                 .skip(1)
