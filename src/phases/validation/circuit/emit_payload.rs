@@ -21,7 +21,7 @@ use orbital_core_base::schema::{
 };
 
 use super::effect::{
-    expr_return_incompatible_given, expr_return_incompatible_in_ctx, nested_effects,
+    expr_return_incompatible_given, nested_effects,
     scope_let_locals, BindingTypes, EntityFieldMeta, ExprReturnCtx, GuaranteedPayloads,
     TraitScopes,
 };
@@ -269,9 +269,6 @@ fn validate_listen_payload_types(schema: &OrbitalSchema, ctx: &mut ValidationCon
                                     .is_some()
                                 {
                                     continue;
-                                }
-                                if std::env::var_os("ORB310_PROBE").is_some() {
-                                    println!("PROBE310OIR\t{}.{}\tSENT {:?}\tTAKEN {:?}", route.event, field.name, sent, taken);
                                 }
                                 ctx.add_error(
                                     ValidationError::error(
@@ -707,7 +704,7 @@ fn validate_emit_literal(
                     if empty_list_in_list_slot {
                     } else if let Some((element, items)) = list_items {
                         if let Some(actual) =
-                            list_item_mismatch(element, items, type_ctx, schema_types)
+                            list_item_mismatch(element, items, type_ctx, schema_types, guard)
                         {
                             result.add_error(
                                 ValidationError::error(
@@ -1250,6 +1247,7 @@ fn list_item_mismatch(
     items: &[SExpression],
     type_ctx: &ExprReturnCtx<'_>,
     schema_types: &OrbitalSchema,
+    guard: Option<&SExpression>,
 ) -> Option<String> {
     for item in items {
         match orbital_core_eval::literal_type::literal_value_type(item) {
@@ -1258,7 +1256,7 @@ fn list_item_mismatch(
                     (item, list_element_type(element))
                 {
                     if let Some(bad) =
-                        list_item_mismatch(inner_element, inner, type_ctx, schema_types)
+                        list_item_mismatch(inner_element, inner, type_ctx, schema_types, guard)
                     {
                         return Some(bad);
                     }
@@ -1288,7 +1286,7 @@ fn list_item_mismatch(
                     relation: None,
                 };
                 if let Some(inferred) = declared_oir(&element_field, schema_types)
-                    .and_then(|declared| expr_return_incompatible_in_ctx(item, &declared, type_ctx))
+                    .and_then(|declared| expr_return_incompatible_given(item, &declared, type_ctx, guard))
                 {
                     return Some(orbital_core_base::type_compat::oir_type_kind(&inferred));
                 }
@@ -2337,6 +2335,24 @@ mod tests {
     fn a_list_literal_with_an_item_of_the_wrong_type_is_refused_in_a_typed_list_slot() {
         assert!(list_slot_mismatch(r#"["stop", 5]"#));
         assert!(list_slot_mismatch(r#"[true]"#));
+    }
+
+    #[test]
+    fn a_narrowed_let_local_in_a_list_literal_fills_a_typed_list_slot() {
+        let found = |body: &str| {
+            check(
+                r#"{ "event": "GPU_STEP", "payloadSchema": [{ "name": "params", "type": "[number]", "required": true }] }"#,
+                &format!(r#"["let", [["p0", ["str/to-number", "@entity.content"]]], {body}]"#),
+            )
+            .result
+            .errors
+            .iter()
+            .any(|e| e.code == ErrorCode::EmitPayloadFieldTypeMismatch)
+        };
+        let emit = r#"["emit", "GPU_STEP", { "params": ["@p0"] }]"#;
+        let fail = r#"["log", "info", "none"]"#;
+        assert!(found(emit), "control: untested, the local may be null");
+        assert!(!found(&format!(r#"["if", ["=", "@p0", null], {fail}, {emit}]"#)));
     }
 
     fn list_alias_mismatch(shape: &str, fallback: &str) -> bool {
@@ -3529,21 +3545,6 @@ mod tests {
         let found = computed_emit_findings(r#"["emit", "OUT", "@payload.value.found"]"#);
         assert_eq!(found.len(), 1, "a boolean is not the declared record: {found:?}");
         assert!(!found[0].1.contains("may be absent"), "{found:?}");
-    }
-
-    #[test]
-    #[ignore = "tool: prints the listen-payload findings for each program in ORB310_PROBE"]
-    fn probe_310_real_programs() {
-        let list = std::env::var("ORB310_PROBE").unwrap();
-        for path in list.split(':') {
-            let text = std::fs::read_to_string(path).unwrap();
-            let schema: OrbitalSchema = from_json_str(&text).unwrap();
-            let mut ctx = ctx_with_seeded_entities(&schema);
-            validate_listen_payload_types(&schema, &mut ctx);
-            for e in ctx.result.errors.iter().filter(|e| e.code.as_str() == LISTEN_PAYLOAD_CODE) {
-                println!("PROBE310\t{path}\t{}\t{}", e.path, e.message);
-            }
-        }
     }
 
 }

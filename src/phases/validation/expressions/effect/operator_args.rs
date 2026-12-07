@@ -1097,6 +1097,37 @@ mod tests {
     }
 
     #[test]
+    fn a_roster_role_union_still_holds_the_anonymous_viewers_role_exec_seed_5() {
+        let schema: orbital_core_base::schema::OrbitalSchema = from_json_value(&serde_json::json!({
+            "name": "App",
+            "orbitals": [{
+                "name": "PersonOrbital",
+                "entity": { "name": "Person", "persistence": "persistent", "collection": "people", "identity": true,
+                            "fields": [{ "name": "id", "type": "string", "required": true },
+                                       { "name": "role", "type": "string", "values": ["manager", "member"] }] },
+                "traits": [{ "name": "DocView", "linkedEntity": "Person",
+                            "stateMachine": { "events": [], "states": [], "transitions": [] } }],
+                "pages": []
+            }]
+        }))
+        .expect("schema fixture");
+        let types = BindingTypes {
+            user: crate::phases::validation::user_identity::identity_type(&schema, "DocView"),
+            ..no_types()
+        };
+        let disjoint = |json: &str| {
+            validate_operator_arg_types(&parse(json), "p", &HashMap::new(), &HashMap::new(), &types, None)
+                .errors
+                .iter()
+                .filter(|e| e.code == ErrorCode::ComparisonOperandsDisjoint)
+                .count()
+        };
+        assert_eq!(disjoint(r#"["!=", "@user.role", "anonymous"]"#), 0);
+        assert_eq!(disjoint(r#"["==", "@user.role", "manager"]"#), 0, "control: a declared role");
+        assert_eq!(disjoint(r#"["==", "@user.role", "nobody"]"#), 1, "control: a role neither the roster nor the anonymous viewer holds");
+    }
+
+    #[test]
     fn a_substituted_config_list_carrying_its_declared_type_is_typed() {
         let mixed = serde_json::json!(["list", { "anchor": "exe-dir", "path": "tool" }, "tool"]);
         let ty = crate::phases::resolve::config_field_carried_type(

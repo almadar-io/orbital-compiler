@@ -468,12 +468,14 @@ impl<'c> Inferer<'c> {
         if let Some((member, owner)) = binding.path.split_last() {
             let owner = OirBinding { root: binding.root.clone(), path: owner.to_vec() };
             for fact in self.refinements.borrow().iter().filter(|fact| fact.projection.is_none() && fact.operand == owner) {
-                if let (Narrowing::Tag { member: tested, literals }, OirType::Enum { name }) =
-                    (&fact.predicate, self.unfold(ty.clone()))
-                {
-                    if tested == member {
-                        ty = narrow_enum(&name, literals, fact.truth).unwrap_or(ty);
-                    }
+                let Narrowing::Tag { member: tested, literals } = &fact.predicate else { continue };
+                if tested != member {
+                    continue;
+                }
+                match self.unfold(ty.clone()) {
+                    OirType::Enum { name } => ty = narrow_enum(&name, literals, fact.truth).unwrap_or(ty),
+                    OirType::String if fact.truth => ty = held_literals(literals),
+                    _ => {}
                 }
             }
         }
@@ -538,7 +540,21 @@ impl<'c> Inferer<'c> {
     /// A reference to a row (or a list of them) as the row it stands for, one level deep.
     fn unfold_rows(&self, ty: OirType) -> OirType {
         match &ty {
-            OirType::TypeRef { .. } => self.unfold(ty),
+            OirType::TypeRef { .. } => match self.unfold(ty) {
+                OirType::TypeRef { name } => OirType::TypeRef { name },
+                unfolded => self.unfold_rows(unfolded),
+            },
+            // A member read on a union walks every variant, so a variant given by name is read as its record.
+            OirType::Union { variants } => OirType::Union {
+                variants: variants
+                    .iter()
+                    .map(|variant| {
+                        let mut variant = variant.clone();
+                        variant.field_type = self.unfold(variant.field_type);
+                        variant
+                    })
+                    .collect(),
+            },
             OirType::Reference { entity } | OirType::Row { entity } => self
                 .ctx
                 .entity_type(entity)
@@ -1087,6 +1103,13 @@ impl<'c> Inferer<'c> {
                     self.infer_contextual(source, &OirType::array(expected.clone()), named, &mut Vec::new())?;
                     return Some(expected.clone());
                 }
+                // A list that fits the slot makes the appended item the one to judge: a misfit item is reported.
+                ("array/append", [list, item]) => {
+                    if self.trial(|| self.infer_contextual(list, expected, named, &mut Vec::new())) {
+                        self.infer_contextual(item, inner, named, &mut Vec::new())?;
+                        return Some(expected.clone());
+                    }
+                }
                 ("list", items) => {
                     for item in items {
                         self.infer_contextual(item, inner, named, &mut Vec::new())?;
@@ -1118,11 +1141,39 @@ impl<'c> Inferer<'c> {
                     .in_let_scope(args, |body| self.infer_contextual(body, expected, named, expanding))
                     .flatten();
             }
-            // Each branch of an `if` is judged against the slot, so a literal branch keeps its literal type.
-            if let ("if", [_, then_branch, else_branch]) = (function.as_str(), args.as_slice()) {
-                self.infer_contextual(then_branch, expected, named, expanding)?;
-                self.infer_contextual(else_branch, expected, named, expanding)?;
-                return Some(expected.clone());
+            // A record merged into a slot keeps the slot's type when the base fits it and each patched field fits its own.
+            if let ("object/merge", [base, OirExpr::Object { fields: patch }]) = (function.as_str(), args.as_slice()) {
+                if let OirType::Struct { fields, .. } = self.unfold(expected.clone()) {
+                    let slots: Option<Vec<OirType>> = patch
+                        .keys()
+                        .map(|key| fields.iter().find(|field| field.name == *key).map(|field| field.field_type.clone()))
+                        .collect();
+                    if let Some(slots) = slots {
+                        let fits = self.trial(|| {
+                            self.infer_contextual(base, expected, named, &mut Vec::new())?;
+                            patch
+                                .values()
+                                .zip(&slots)
+                                .try_for_each(|(value, slot)| self.infer_contextual(value, slot, named, &mut Vec::new()).map(|_| ()))
+                                .map(|()| expected.clone())
+                        });
+                        if fits {
+                            return Some(expected.clone());
+                        }
+                    }
+                }
+            }
+            // A fold written into a slot carries the slot's type: its seed and every step are judged against it; a seed that misfits leaves the fold to the general path.
+            if let ("array/reduce", [source, seed, OirExpr::Lambda { params, body }]) = (function.as_str(), args.as_slice()) {
+                let element = self.infer(source).as_ref().and_then(element_of);
+                if let ([acc, element_param], Some(element)) = (params.as_slice(), element) {
+                    let names = [(acc.clone(), Some(expected.clone())), (element_param.clone(), Some(element))];
+                    if self.trial(|| self.infer_contextual(seed, expected, named, &mut Vec::new())) {
+                        return self
+                            .with_scope(&names, || self.infer_contextual(body, expected, named, &mut Vec::new()))
+                            .map(|_| expected.clone());
+                    }
+                }
             }
         }
         match (expr, expected) {
@@ -1165,6 +1216,12 @@ impl<'c> Inferer<'c> {
             }
             // A render node written where a `trait` slot is declared is the node it embeds.
             (OirExpr::Object { .. }, OirType::Trait) => Some(expected.clone()),
+            // A `@trait.<Name>` reference is the trait it names, which is what a `trait` slot holds.
+            (OirExpr::Binding { binding }, OirType::Trait)
+                if matches!(binding.root, OirBindingRoot::Trait(_)) && binding.path.is_empty() =>
+            {
+                Some(expected.clone())
+            }
             (OirExpr::Object { fields }, OirType::Map { key, value }) => {
                 for (name, item) in fields {
                     self.infer_contextual(
@@ -1356,6 +1413,16 @@ impl<'c> Inferer<'c> {
             .borrow()
             .iter()
             .any(|fact| matches!(fact, CallFact::Signed(shown, held) if shown == expr && held.implies(sign)))
+    }
+
+    /// Whether `check` fits without a diagnostic; a misfit leaves no diagnostic behind, so the caller can fall back.
+    fn trial(&self, check: impl FnOnce() -> Option<OirType>) -> bool {
+        let mark = self.diagnostics.borrow().len();
+        let fits = check().is_some() && self.diagnostics.borrow().len() == mark;
+        if !fits {
+            self.diagnostics.borrow_mut().truncate(mark);
+        }
+        fits
     }
 
     fn assume(&self, condition: Option<&OirExpr>) {
@@ -1595,6 +1662,10 @@ impl<'c> Inferer<'c> {
             other => can_be_null(other),
         };
         if holds_null {
+            return;
+        }
+        // The presence logic owns absence: a failable result or an unshown optional read compares with null.
+        if self.missing_result_source(args[other], Some(&ty)).is_some() || self.absent_operand(args[other]).is_some() {
             return;
         }
         self.diagnostics.borrow_mut().push(Diagnostic {
@@ -2289,7 +2360,9 @@ impl<'c> Inferer<'c> {
                     let OirBindingRoot::Local(local) = &fact.operand.root else {
                         return None;
                     };
-                    let (_, owner, member) = aliases.iter().rev().find(|(name, _, _)| name == local)?;
+                    let Some((_, owner, member)) = aliases.iter().rev().find(|(name, _, _)| name == local) else {
+                        return Some(fact);
+                    };
                     Some(TypeFact {
                         operand: owner.clone(),
                         projection: None,
@@ -2336,12 +2409,14 @@ impl<'c> Inferer<'c> {
                 }
             }
             OirType::Enum { name } if member.is_empty() => narrow_enum(name, literals, truth),
+            OirType::String if member.is_empty() && truth => Some(held_literals(literals)),
             OirType::Struct { fields, additional } if !member.is_empty() => {
                 let Some(field) = fields.iter().find(|field| field.name == member) else {
                     return Some(ty.clone());
                 };
                 let narrowed = match self.unfold(field.field_type.clone()) {
                     OirType::Enum { name } => narrow_enum(&name, literals, truth)?,
+                    OirType::String if truth => held_literals(literals),
                     _ => return Some(ty.clone()),
                 };
                 let fields = fields
@@ -3088,6 +3163,11 @@ fn guarded_operand(expr: &OirExpr) -> Option<(OirBinding, Option<ReadProjection>
     ))
 }
 
+/// A text value shown equal to one of `literals` is that literal union.
+fn held_literals(literals: &[String]) -> OirType {
+    orbital_core_base::type_compat::literal_union_text(literals).map_or(OirType::String, OirType::enum_type)
+}
+
 /// The members of a literal enum that are (`truth`) or are not among `literals`; none left is no type.
 fn narrow_enum(name: &str, literals: &[String], truth: bool) -> Option<OirType> {
     let members = orbital_core_base::type_compat::literal_union_members(name)?;
@@ -3172,6 +3252,30 @@ fn type_facts(expr: &OirExpr, truth: bool, aliases: &[FactAlias]) -> Vec<TypeFac
                 _ => Vec::new(),
             }
         }
+        "array/includes" => match args.as_slice() {
+            [OirExpr::Array { items }, side] => {
+                let literals: Option<Vec<String>> = items
+                    .iter()
+                    .map(|item| match item {
+                        OirExpr::String { value } => Some(value.clone()),
+                        _ => None,
+                    })
+                    .collect();
+                literals
+                    .zip(items.first())
+                    .and_then(|(literals, first)| {
+                        tag_fact(side, first).map(|(operand, member, _)| TypeFact {
+                            operand,
+                            projection: None,
+                            predicate: Narrowing::Tag { member, literals },
+                            truth,
+                        })
+                    })
+                    .into_iter()
+                    .collect()
+            }
+            _ => Vec::new(),
+        },
         "not" => args
             .first()
             .map(|arg| type_facts(arg, !truth, aliases))
@@ -3765,6 +3869,27 @@ mod tests {
                 },
             ],
         )
+    }
+
+    #[test]
+    fn a_list_of_trait_references_declared_as_a_list_of_traits_is_proved_and_a_misfit_item_is_not() {
+        let trait_ref = |name: &str| OirExpr::Binding { binding: OirBinding { root: OirBindingRoot::Trait(name.into()), path: Vec::new() } };
+        let declared = |items: Vec<OirExpr>, ty: OirType| {
+            call(
+                "let",
+                vec![
+                    list_of(vec![list_of(vec![text("kpis"), list_of(items), text(&serde_json::to_string(&OirType::array(ty)).unwrap())])]),
+                    OirExpr::Binding { binding: OirBinding { root: OirBindingRoot::Local("kpis".into()), path: Vec::new() } },
+                ],
+            )
+        };
+        let proved = declared(vec![trait_ref("HomeFigures"), trait_ref("HomeList1Card")], OirType::Trait);
+        assert!(check_oir_expr(&proved, &NoCtx).is_empty(), "{:?}", check_oir_expr(&proved, &NoCtx).len());
+        assert_eq!(infer_oir_expr_type(&proved, &NoCtx), Some(OirType::array(OirType::Trait)));
+        let misfit = declared(vec![trait_ref("HomeFigures"), num(1.0)], OirType::Trait);
+        assert!(!check_oir_expr(&misfit, &NoCtx).is_empty(), "control: a number is no trait");
+        let as_strings = declared(vec![trait_ref("HomeFigures")], OirType::String);
+        assert!(!check_oir_expr(&as_strings, &NoCtx).is_empty(), "control: a trait reference is not proved as a plain string");
     }
 
     #[test]
@@ -4670,6 +4795,18 @@ mod tests {
         assert_eq!(null_operands(bound), 1, "bound: the same read through a local");
         let defaulted = call("object/get", vec![call("default", vec![first(), record(vec![("k", text(""))])]), text("k"), text("")]);
         assert_eq!(null_operands(defaulted), 0, "control: `default` answers the missing row");
+    }
+
+    #[test]
+    fn a_failable_result_compares_with_null_and_a_plain_value_does_not() {
+        let row = Row(vec![("rows", OirType::array(OirType::Struct { fields: vec![OirField::new("k", OirType::String)].into(), additional: None }))]);
+        let found = || call("array/find", vec![entity(&["rows"]), call("fn", vec![text("v"), OirExpr::Bool { value: true }])]);
+        let mismatches = |expr: OirExpr| check_oir_expr(&expr, &row).iter().filter(|d| matches!(d.mismatch, Mismatch::Type { .. })).count();
+        assert_eq!(mismatches(call("!=", vec![found(), OirExpr::Null])), 0, "array/find can miss, so it compares with null");
+        let rows = Row(vec![("rows", OirType::array(OirType::Struct { fields: vec![OirField::new("k", OirType::String), OirField::new("x", OirType::Number)].into(), additional: None }))]);
+        let keyed = call("array/find", vec![entity(&["rows"]), call("fn", vec![text("v"), call("==", vec![call("object/get", vec![local("v"), text("x")]), num(1.0)])])]);
+        assert_eq!(check_oir_expr(&call("!=", vec![keyed, OirExpr::Null]), &rows).iter().filter(|d| matches!(d.mismatch, Mismatch::Type { .. })).count(), 0, "a keyed find can miss too");
+        assert_eq!(mismatches(call("!=", vec![call("array/len", vec![entity(&["rows"])]), OirExpr::Null])), 1, "control: a length is never null");
     }
 
     #[test]
@@ -7268,6 +7405,141 @@ mod tests {
         assert!(admits(&fits, &slot, None, &row));
         let misses = lowered(serde_json::json!(["if", "@entity.on", "a", "c"]));
         assert!(!admits(&misses, &slot, None, &row), "control: a branch outside the union is refused");
+    }
+
+    #[test]
+    fn a_membership_test_narrows_a_text_value_to_the_literals_it_was_tested_against() {
+        let row = ExactRow(Row(vec![("kind", OirType::String)]));
+        let slot = OirType::Enum { name: "\"io\" | \"tls\" | \"denied\"".to_string() };
+        let included = lowered(serde_json::json!(["if", ["array/includes", ["tls", "denied"], "@entity.kind"], "@entity.kind", "io"]));
+        assert!(admits(&included, &slot, None, &row));
+        let compared = lowered(serde_json::json!(["if", ["or", ["=", "@entity.kind", "tls"], ["=", "@entity.kind", "denied"]], "@entity.kind", "io"]));
+        assert!(admits(&compared, &slot, None, &row), "an or of equalities says the same");
+        let wider = lowered(serde_json::json!(["if", ["array/includes", ["tls", "other"], "@entity.kind"], "@entity.kind", "io"]));
+        assert!(!admits(&wider, &slot, None, &row), "control: a tested literal outside the slot is refused");
+        let local = lowered(serde_json::json!(["let", [["v", ["str/trim", "@entity.kind"]]], ["if", ["array/includes", ["tls", "denied"], "@v"], "@v", "io"]]));
+        assert!(admits(&local, &slot, None, &row), "a let local is narrowed the same way");
+        let negated = lowered(serde_json::json!(["if", ["not", ["array/includes", ["tls"], "@entity.kind"]], "@entity.kind", "io"]));
+        assert!(!admits(&negated, &slot, None, &row), "control: a value shown outside the set stays text");
+    }
+
+    #[test]
+    fn a_fold_and_an_append_written_into_a_slot_carry_the_slot_type_to_their_parts() {
+        let row = ExactRow(Row(vec![("xs", OirType::array(OirType::Number))]));
+        let tag = OirType::Enum { name: "\"a\" | \"b\"".to_string() };
+        let slot = OirType::Struct { additional: None, fields: vec![OirField::new("tags", OirType::array(tag.clone()))].into() };
+        let fold = lowered(serde_json::json!(["array/reduce", "@entity.xs", { "tags": [] }, ["fn", ["acc", "x"], { "tags": ["array/append", "@acc.tags", ["if", [">", "@x", 0], "a", "b"]] }]]));
+        assert!(admits(&fold, &slot, None, &row));
+        let unseeded = lowered(serde_json::json!(["array/reduce", "@entity.xs", { "tags": ["c"] }, ["fn", ["acc", "x"], "@acc"]]));
+        assert!(!admits(&unseeded, &slot, None, &row), "control: a seed outside the slot is refused");
+        let both_fit = lowered(serde_json::json!(["array/reduce", "@entity.xs", { "tags": ["a"] }, ["fn", ["acc", "x"], { "tags": ["array/append", "@acc.tags", "b"] }]]));
+        assert!(admits(&both_fit, &slot, None, &row), "control: a seed and a step that both fit the slot are admitted");
+    }
+
+    #[test]
+    fn a_fold_whose_seed_fits_the_slot_but_whose_step_appends_outside_it_is_refused() {
+        let row = ExactRow(Row(vec![("xs", OirType::array(OirType::Number))]));
+        let tag = OirType::Enum { name: "\"a\" | \"b\"".to_string() };
+        let slot = OirType::Struct { additional: None, fields: vec![OirField::new("tags", OirType::array(tag))].into() };
+        let misfit = lowered(serde_json::json!(["array/reduce", "@entity.xs", { "tags": [] }, ["fn", ["acc", "x"], { "tags": ["array/append", "@acc.tags", "c"] }]]));
+        assert!(!admits(&misfit, &slot, None, &row));
+    }
+
+    #[test]
+    fn a_merge_written_into_a_record_slot_judges_each_patched_field_against_its_own_type() {
+        let status = OirType::Enum { name: "\"sent\" | \"failed\"".to_string() };
+        let record = OirType::Struct { additional: None, fields: vec![OirField::new("id", OirType::String), OirField::new("status", status)].into() };
+        let row = ExactRow(Row(vec![("e", record.clone())]));
+        let merged = lowered(serde_json::json!(["object/merge", "@entity.e", { "status": "failed" }]));
+        assert!(admits(&merged, &record, None, &row));
+        let wrong = lowered(serde_json::json!(["object/merge", "@entity.e", { "status": "lost" }]));
+        assert!(!admits(&wrong, &record, None, &row), "control: a patched value outside its field is refused");
+    }
+
+    #[test]
+    fn a_let_initializer_reads_a_member_of_an_outer_annotated_union_local() {
+        let tag = |t: &str| OirType::Enum { name: format!("\"{t}\"") };
+        let union = OirType::Union {
+            variants: vec![
+                OirField::new("A", OirType::Struct { additional: None, fields: vec![OirField::new("kind", tag("a")), OirField::new("row", OirType::String)].into() }),
+                OirField::new("B", OirType::Struct { additional: None, fields: vec![OirField::new("kind", tag("b"))].into() }),
+            ]
+            .into(),
+        };
+        let row = ExactRow(Row(vec![("on", OirType::Boolean)]));
+        let literal_a = lowered(serde_json::json!({ "kind": "a", "row": "r" }));
+        let literal_b = lowered(serde_json::json!({ "kind": "b" }));
+        let inner = lowered(serde_json::json!(["let", [["ok", ["=", "@out.kind", "a"]]], ["if", "@ok", "y", "n"]]));
+        let expr = call(
+            "let",
+            vec![
+                list_of(vec![list_of(vec![
+                    text("out"),
+                    call("if", vec![entity(&["on"]), literal_a, literal_b]),
+                    text(&serde_json::to_string(&union).unwrap()),
+                ])]),
+                inner,
+            ],
+        );
+        let found = check_oir_expr(&expr, &row);
+        assert!(found.is_empty(), "{found:?}");
+        struct Named(Vec<(&'static str, OirType)>);
+        impl TypeCtx for Named {
+            fn binding_type(&self, binding: &OirBinding) -> Option<OirType> {
+                (matches!(&binding.root, OirBindingRoot::Entity) && binding.path == ["on"]).then_some(OirType::Boolean)
+            }
+            fn named_type(&self, name: &str) -> Option<OirType> {
+                self.0.iter().find(|(n, _)| *n == name).map(|(_, t)| t.clone())
+            }
+        }
+        let OirType::Union { variants } = &union else { unreachable!() };
+        let named = Named(vec![
+            ("A", variants[0].field_type.clone()),
+            ("B", variants[1].field_type.clone()),
+            ("U", OirType::Union { variants: vec![OirField::new("A", OirType::TypeRef { name: "A".into() }), OirField::new("B", OirType::TypeRef { name: "B".into() })].into() }),
+        ]);
+        let by_name = call(
+            "let",
+            vec![
+                list_of(vec![list_of(vec![
+                    text("out"),
+                    call("if", vec![entity(&["on"]), lowered(serde_json::json!({ "kind": "a", "row": "r" })), lowered(serde_json::json!({ "kind": "b" }))]),
+                    text(&serde_json::to_string(&OirType::TypeRef { name: "U".into() }).unwrap()),
+                ])]),
+                lowered(serde_json::json!(["let", [["ok", ["=", "@out.kind", "a"]]], ["if", "@ok", "y", "n"]])),
+            ],
+        );
+        let body_read = call(
+            "let",
+            vec![
+                list_of(vec![list_of(vec![
+                    text("out"),
+                    call("if", vec![entity(&["on"]), lowered(serde_json::json!({ "kind": "a", "row": "r" })), lowered(serde_json::json!({ "kind": "b" }))]),
+                    text(&serde_json::to_string(&OirType::TypeRef { name: "U".into() }).unwrap()),
+                ])]),
+                lowered(serde_json::json!(["if", ["=", "@out.kind", "a"], "y", "n"])),
+            ],
+        );
+        assert!(check_oir_expr(&body_read, &named).is_empty(), "control: the body reads it");
+        let found = check_oir_expr(&by_name, &named);
+        assert!(found.is_empty(), "a named union: {found:?}");
+    }
+
+    #[test]
+    fn a_default_compared_to_its_own_fallback_narrows_the_operand() {
+        let read = lowered(serde_json::json!("@entity.x"));
+        let OirExpr::Binding { binding } = read else { panic!("a binding") };
+        let forms = [
+            (serde_json::json!(["!=", ["default", "@entity.x", ""], ""]), true),
+            (serde_json::json!(["!=", "", ["default", "@entity.x", ""]]), true),
+            (serde_json::json!(["not", ["=", ["default", "@entity.x", ""], ""]]), true),
+            (serde_json::json!(["=", ["default", "@entity.x", ""], ""]), false),
+        ];
+        for (form, truth) in forms {
+            assert_eq!(presence(&lowered(form.clone()), truth), vec![binding.clone()], "{form}");
+        }
+        let other_fallback = lowered(serde_json::json!(["!=", ["default", "@entity.x", "a"], ""]));
+        assert!(presence(&other_fallback, true).is_empty(), "a different literal shows nothing");
     }
 
     #[test]

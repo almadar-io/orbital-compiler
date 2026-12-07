@@ -354,8 +354,11 @@ struct Core {
 
 /// Validates every `uses lazy` behavior split out of `schema`, records its pages on `schema`, and returns its
 /// findings with paths prefixed `lazy[<Orbital>]`.
+/// Each child is checked against `joined`, the traits of the program it joins (EXEC-LOAD-2): its pages may place them.
 fn validate_lazy_children(
     schema: &mut OrbitalSchema,
+    artifacts: Vec<crate::phases::lazy::LazyArtifact>,
+    joined: &std::collections::HashSet<String>,
     language: &SchemaLanguage,
     path: &Path,
     extra_patterns: &Option<ExtraPatterns>,
@@ -367,7 +370,7 @@ fn validate_lazy_children(
     // One loader for every lazy child, as resolution has: the behaviors they share are lowered once, not per child.
     let shared = InlineSession::default();
     let mut declared_by: std::collections::BTreeMap<String, Vec<String>> = std::collections::BTreeMap::new();
-    for artifact in crate::phases::lazy::split_lazy(schema) {
+    for artifact in artifacts {
         let child = ValidationInput {
             schema: artifact.schema.clone(),
             resources_beside: None,
@@ -378,7 +381,7 @@ fn validate_lazy_children(
             service_registry: service_registry.clone(),
             program_findings: &[],
         };
-        let mut core = validate_core(child, options, Some(&shared));
+        let mut core = validate_core(child, options, Some(&shared), Some(joined));
         let prefix = |f: Finding| Finding { path: format!("lazy[{}].{}", artifact.orbital, f.path), ..f };
         errors.extend(core.errors.into_iter().map(prefix));
         warnings.extend(core.warnings.into_iter().map(prefix));
@@ -461,10 +464,15 @@ fn inline_failure(e: &InlineError, options: &CompilerOptions, locator: Option<&d
     }
 }
 
-fn validate_core(input: ValidationInput<'_>, options: &CompilerOptions, shared: Option<&InlineSession>) -> Core {
+fn validate_core(
+    input: ValidationInput<'_>,
+    options: &CompilerOptions,
+    shared: Option<&InlineSession>,
+    joins: Option<&std::collections::HashSet<String>>,
+) -> Core {
     let (locator, program_findings) = (input.locator, input.program_findings);
     let compile = !program_findings.iter().any(|pf| matches!(pf.severity, FindingSeverity::Error));
-    finish_core(core_parts(input, options, shared, compile), program_findings, locator)
+    finish_core(core_parts(input, options, shared, compile, joins), program_findings, locator)
 }
 
 /// A program's findings before the lint's are placed: what [`validate_core`] found up to them, and the compile's own
@@ -513,7 +521,13 @@ fn finish_core(parts: CoreParts, program_findings: &[ProgramFinding], locator: O
 }
 
 /// [`validate_core`] up to the lint's findings; `compile` runs the compile when nothing before it was an error.
-fn core_parts(input: ValidationInput<'_>, options: &CompilerOptions, shared: Option<&InlineSession>, compile: bool) -> CoreParts {
+fn core_parts(
+    input: ValidationInput<'_>,
+    options: &CompilerOptions,
+    shared: Option<&InlineSession>,
+    compile: bool,
+    joins: Option<&std::collections::HashSet<String>>,
+) -> CoreParts {
     let ValidationInput {
         mut schema,
         resources_beside,
@@ -524,9 +538,8 @@ fn core_parts(input: ValidationInput<'_>, options: &CompilerOptions, shared: Opt
         service_registry,
         program_findings: _,
     } = input;
-    let (mut errors, mut warnings) = tracing::info_span!(target: ns::COMPILER, "lazy children").in_scope(|| {
-        validate_lazy_children(&mut schema, &language, path, &extra_patterns, &service_registry, options)
-    });
+    let artifacts = crate::phases::lazy::split_lazy(&mut schema);
+    let (mut errors, mut warnings) = (Vec::new(), Vec::new());
     errors.extend(own_secret_findings(&schema));
     if let Some(resources) = resources_beside {
         errors.extend(catalog_findings(&schema, resources));
@@ -562,6 +575,17 @@ fn core_parts(input: ValidationInput<'_>, options: &CompilerOptions, shared: Opt
     }
 
     errors.extend(used_secret_findings(&session));
+
+    let joined: std::collections::HashSet<String> = schema
+        .orbitals
+        .iter()
+        .flat_map(|o| o.traits.iter().filter_map(|t| t.trait_name().map(str::to_string)))
+        .collect();
+    let (child_errors, child_warnings) = tracing::info_span!(target: ns::COMPILER, "lazy children").in_scope(|| {
+        validate_lazy_children(&mut schema, artifacts, &joined, &language, path, &extra_patterns, &service_registry, options)
+    });
+    errors.splice(0..0, child_errors);
+    warnings.splice(0..0, child_warnings);
 
     if let Ok(program) = serde_json::to_value(&schema) {
         for path in orbital_core_base::messages::render_only_violations(&program) {
@@ -607,9 +631,18 @@ fn core_parts(input: ValidationInput<'_>, options: &CompilerOptions, shared: Opt
     let mut compiled = None;
     if compile && errors.is_empty() {
         let (mut errors, mut warnings) = (Vec::new(), Vec::new());
-        match tracing::info_span!(target: ns::COMPILER, "compile").in_scope(|| compile_schema(schema, &compile_options)) {
+        let built = match joins {
+            Some(joined) => {
+                compile_options.skip_validation = true;
+                crate::phases::validate_schema_joining(&schema, joined.clone())
+                    .map_err(crate::phases::CompilerError::from)
+                    .and_then(|()| compile_schema(schema, &compile_options))
+            }
+            None => compile_schema(schema, &compile_options),
+        };
+        match tracing::info_span!(target: ns::COMPILER, "compile").in_scope(|| built) {
             Ok(module) => {
-                for e in &OirValidator::new(&module).validate().errors {
+                for e in &OirValidator::new(&module).joining(joins.cloned().unwrap_or_default()).validate().errors {
                     let is_error = e.severity == ValidationSeverity::Error;
                     let finding = Finding {
                         code: if is_error { "OIR_ERROR" } else { "OIR_WARNING" }.to_string(),
@@ -647,7 +680,7 @@ pub fn validate_parsed(input: ValidationInput<'_>, options: &CompilerOptions) ->
     if let Some(refused) = discovery_refusal(options) {
         return Report::refused(refused);
     }
-    report_of(validate_core(input, options, None))
+    report_of(validate_core(input, options, None, None))
 }
 
 /// [`validate_parsed`] before the lint's findings are known (its `program_findings` are not read): what
@@ -656,7 +689,7 @@ pub fn prepare_parsed(input: ValidationInput<'_>, options: &CompilerOptions) -> 
     if let Some(refused) = discovery_refusal(options) {
         return Err(Report::refused(refused));
     }
-    Ok(core_parts(input, options, None, true))
+    Ok(core_parts(input, options, None, true, None))
 }
 
 /// The report [`validate_parsed`] answers for the prepared program with the lint's `program_findings` placed.

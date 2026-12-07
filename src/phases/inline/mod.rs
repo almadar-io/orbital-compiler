@@ -556,6 +556,18 @@ impl InlineSession {
         self.0.borrow_mut().references.enabled = true;
     }
 
+    /// Re-addresses the references recorded so far from the orbital list a program had once its lazy orbitals were split off
+    /// to the list it was written with: `kept[i]` is the written index of the orbital now at `i`. A reference path
+    /// `orbitals[i]…` becomes `orbitals[kept[i]]…`, so it indexes the same list as the unresolved program and its source map.
+    pub fn readdress_orbital_paths(&self, kept: &[usize]) {
+        for pair in &mut self.0.borrow_mut().references.pairs {
+            let Some(rest) = pair.path.strip_prefix("orbitals[") else { continue };
+            let Some((digits, tail)) = rest.split_once(']') else { continue };
+            let Some(written) = digits.parse::<usize>().ok().and_then(|i| kept.get(i)) else { continue };
+            pair.path = format!("orbitals[{written}]{tail}");
+        }
+    }
+
     /// The references recorded so far, in resolution order; the record is emptied.
     pub fn take_references(&self) -> Vec<ReferencePair> {
         std::mem::take(&mut self.0.borrow_mut().references.pairs)
@@ -2067,6 +2079,34 @@ struct DeferredMerge {
     referenced_fields: HashSet<String>,
 }
 
+/// The import as its author wrote it: a file import the loader anchored to an absolute path (`anchor_relative_uses`)
+/// is spelled relative to the file that declares it again, so a resolved program carries no machine path; a package
+/// import is already its qualified id and stays as it is.
+fn written_import_label(from: &str, declaring_file: Option<&Path>) -> String {
+    let from_path = Path::new(from);
+    let Some(dir) = declaring_file
+        .and_then(Path::parent)
+        .and_then(|dir| std::path::absolute(dir).ok())
+    else {
+        return from.to_string();
+    };
+    if !from_path.is_absolute() {
+        return from.to_string();
+    }
+    let target: Vec<_> = from_path.components().collect();
+    let base: Vec<_> = dir.components().collect();
+    let shared = target.iter().zip(&base).take_while(|(a, b)| a == b).count();
+    if shared == 0 {
+        return from.to_string();
+    }
+    let mut spelled = if shared == base.len() { String::from(".") } else { vec![".."; base.len() - shared].join("/") };
+    for component in &target[shared..] {
+        spelled.push('/');
+        spelled.push_str(&component.as_os_str().to_string_lossy());
+    }
+    spelled
+}
+
 /// Inline all references in an orbital.
 ///
 /// `is_top_level` distinguishes the consumer-facing entry call (true) from
@@ -2217,7 +2257,8 @@ fn inline_orbital(
     // (incorrectly) receiving before.
     let mut alias_schema_configs: orbital_core_base::collections::IndexMap<String, orbital_core_base::collections::IndexMap<String, ConfigField>> = orbital_core_base::collections::IndexMap::new();
 
-    for use_decl in uses.iter().filter(|u| u.lazy != Some(true)) {
+    // A lazy import splits off only in the program being compiled; inside an import it resolves like any other.
+    for use_decl in uses.iter().filter(|u| u.lazy != Some(true) || !is_top_level) {
         // Phase F.10: recursive composition. The loaded orbital may itself
         // declare `uses[]` and reference traits from yet another orbital
         // (e.g. organism → molecule → atom). Without recursive inlining
@@ -2449,7 +2490,7 @@ fn inline_orbital(
         // the `uses` declaration (e.g. `"std/behaviors/std-arcade-game"`).
         // That is what the author wrote, so it is the actionable label when
         // a trait/page lookup fails.
-        ctx.add_alias_multi(&use_decl.alias, inlined_orbitals, use_decl.from.clone());
+        ctx.add_alias_multi(&use_decl.alias, inlined_orbitals, written_import_label(&use_decl.from, source_path));
         ctx.set_behavior_name(&use_decl.alias, loader.load(&use_decl.from, source_path, chain)?.schema.name.clone());
         ctx.aliases
             .get_mut(&use_decl.alias)
@@ -4373,6 +4414,15 @@ mod tests {
         merge_expectation(&mut route, page(None, "/home", &["Recent"]));
         assert_eq!(route.len(), 1, "control: one route path is one page, so its traits union");
     }
+    #[test]
+    fn a_file_import_is_labelled_as_written_and_a_package_import_is_untouched() {
+        let file = Path::new("/work/app/program.lolo");
+        assert_eq!(written_import_label("/work/app/stat-card", Some(file)), "./stat-card");
+        assert_eq!(written_import_label("/work/shared/stat-card", Some(file)), "../shared/stat-card");
+        assert_eq!(written_import_label("std/behaviors/std-stat-card", Some(file)), "std/behaviors/std-stat-card");
+        assert_eq!(written_import_label("/work/app/stat-card", None), "/work/app/stat-card");
+    }
+
     use std::path::PathBuf;
 
     fn fixtures_dir() -> PathBuf {

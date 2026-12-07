@@ -74,14 +74,17 @@ struct ValidationContext {
     errors: Vec<ValidationError>,
     entity_names: HashSet<String>,
     trait_names: HashSet<String>,
+    /// The traits of the program a lazy child joins (EXEC-LOAD-2): its pages may place them.
+    joined_traits: HashSet<String>,
 }
 
 impl ValidationContext {
-    fn new() -> Self {
+    fn new(joined_traits: HashSet<String>) -> Self {
         Self {
             errors: Vec::new(),
             entity_names: HashSet::new(),
             trait_names: HashSet::new(),
+            joined_traits,
         }
     }
 
@@ -102,7 +105,12 @@ impl ValidationContext {
 
 /// Validate a schema
 pub fn validate_schema(schema: &OrbitalSchema) -> Result<(), ValidationError> {
-    let mut ctx = ValidationContext::new();
+    validate_schema_joining(schema, HashSet::new())
+}
+
+/// Validate a lazy child that joins a running program whose traits are `joined`: its pages may place them.
+pub fn validate_schema_joining(schema: &OrbitalSchema, joined: HashSet<String>) -> Result<(), ValidationError> {
+    let mut ctx = ValidationContext::new(joined);
 
     // Validate schema-level fields
     validate_schema_fields(schema, &mut ctx);
@@ -542,7 +550,7 @@ fn validate_page(page: &PageDefinition, path: &str, ctx: &mut ValidationContext)
         for (i, trait_ref) in traits.iter().enumerate() {
             let trait_name = trait_ref.trait_name();
             if let Some(name) = trait_name {
-                if !ctx.trait_names.contains(name) {
+                if !ctx.trait_names.contains(name) && !ctx.joined_traits.contains(name) {
                     ctx.add_error(ValidationError::invalid_reference(
                         format!("{}.traits[{} ({})]", path, i, name),
                         name,
@@ -716,7 +724,7 @@ mod tests {
     }
 
     fn duplicate_errors(schema: &OrbitalSchema) -> Vec<String> {
-        let mut ctx = ValidationContext::new();
+        let mut ctx = ValidationContext::new(HashSet::new());
         collect_names(schema, &mut ctx);
         ctx.errors
             .iter()
@@ -748,7 +756,7 @@ mod tests {
         // The name must remain in the resolution set — deferring the second
         // pass must not stop `expects` from licensing targets naming it.
         let schema = expects_vs_provider_schema(true);
-        let mut ctx = ValidationContext::new();
+        let mut ctx = ValidationContext::new(HashSet::new());
         collect_names(&schema, &mut ctx);
         assert!(ctx.entity_names.contains("Provided"));
         assert!(ctx.entity_names.contains("Consumer"));
@@ -911,7 +919,7 @@ mod tests {
         let check = |states: &[&str]| {
             let mut trait_def = create_test_trait("T", vec![create_state("idle", true), create_state("waiting", false)], vec![]);
             trait_def.ticks = Some(vec![tick_in(states)]);
-            let mut ctx = ValidationContext::new();
+            let mut ctx = ValidationContext::new(HashSet::new());
             validate_state_machine(&trait_def, "t", &mut ctx);
             ctx.errors.len()
         };
@@ -948,7 +956,7 @@ mod tests {
             ],
         );
 
-        let mut ctx = ValidationContext::new();
+        let mut ctx = ValidationContext::new(HashSet::new());
         validate_modal_transitions(&trait_def, "test.trait", &mut ctx);
         assert!(
             ctx.errors.is_empty(),
@@ -976,7 +984,7 @@ mod tests {
             ],
         );
 
-        let mut ctx = ValidationContext::new();
+        let mut ctx = ValidationContext::new(HashSet::new());
         validate_modal_transitions(&trait_def, "test.trait", &mut ctx);
         assert_eq!(
             ctx.errors.len(),
@@ -1019,7 +1027,7 @@ mod tests {
             ],
         );
 
-        let mut ctx = ValidationContext::new();
+        let mut ctx = ValidationContext::new(HashSet::new());
         validate_modal_transitions(&trait_def, "test.trait", &mut ctx);
         assert!(
             ctx.errors.is_empty(),
@@ -1031,7 +1039,7 @@ mod tests {
     fn only_a_route_page_needs_a_path() {
         let page = |value: serde_json::Value| -> Vec<String> {
             let page: PageDefinition = from_json_value(&value).unwrap();
-            let mut ctx = ValidationContext::new();
+            let mut ctx = ValidationContext::new(HashSet::new());
             validate_page(&page, "orbitals[0].pages[0]", &mut ctx);
             ctx.errors.iter().map(|e| e.to_string()).collect()
         };
@@ -1050,14 +1058,14 @@ mod tests {
             "traits": []
         }))
         .unwrap();
-        let mut ctx = ValidationContext::new();
+        let mut ctx = ValidationContext::new(HashSet::new());
         validate_orbital(&spec, 0, &mut ctx);
         assert!(ctx.errors.is_empty(), "{:?}", ctx.errors);
 
         let mut lenient = spec.clone();
         lenient.spec = false;
         lenient.expects = None;
-        let mut ctx = ValidationContext::new();
+        let mut ctx = ValidationContext::new(HashSet::new());
         validate_orbital(&lenient, 0, &mut ctx);
         assert!(!ctx.errors.is_empty());
     }

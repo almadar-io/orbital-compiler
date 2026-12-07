@@ -388,7 +388,7 @@ impl EventRefIndex {
             ),
         )
         .with_suggestion(format!(
-            "Declare it on '{}': `listens {{ {} -> external {{ … }} }}`",
+            "Declare it on '{}': `listens {{ {} -> input {{ … }} }}`",
             trait_name, event
         ))]
     }
@@ -1205,6 +1205,9 @@ fn check_field_ref_names(
     };
     let expected = element.and_then(|element| orbital_core_base::ir::types::field_shape(element).ok());
     let fits = |actual: &OrbitalOirType| match &expected {
+        Some(OrbitalOirType::Reference { entity }) => {
+            matches!(actual.effective(true).0, OrbitalOirType::Reference { entity: target } if target == entity)
+        }
         Some(expected) => orbital_core_base::type_compat::assignable(actual.effective(true).0, expected),
         None => true,
     };
@@ -1398,13 +1401,9 @@ fn check_config_default_shape(
             let ancestors = root_ancestor_map(field, Some(value_schema));
             let mut probe = ValidationResult::new();
             for (key, entry) in entries.iter() {
-                probe.merge(check_field_def_shape(
-                    value_schema,
-                    entry,
-                    &format!("{}.{}", path, key),
-                    orbital_events,
-                    &ancestors,
-                ));
+                let entry_path = format!("{}.{}", path, key);
+                probe.merge(check_field_def_shape(value_schema, entry, &entry_path, orbital_events, &ancestors));
+                undeclared_map_value_keys(value_schema, entry, &entry_path, &mut probe);
             }
             for e in probe.errors {
                 result.add_error(ValidationError::error(e.code, e.path, e.message));
@@ -1756,8 +1755,29 @@ fn check_payload_of_member(
         ..member.clone()
     };
     let shape = FieldDefinition { record: None, ..shape };
-    result.merge(check_field_def_shape(&shape, value, path, orbital_events, ancestors));
+    let mut declared_only = (**given).clone();
+    declared_only.retain(|key, _| known.contains(&key.as_str()));
+    result.merge(check_field_def_shape(&shape, &SExpression::object(declared_only), path, orbital_events, ancestors));
     result
+}
+
+/// A map's value is read by key and its record's fields by name: a key the value record does not declare is read by
+/// nothing (G-ORBITAL-CORE-239), so a closed value record refuses it.
+fn undeclared_map_value_keys(value_schema: &FieldDefinition, entry: &SExpression, path: &str, result: &mut ValidationResult) {
+    let (SExpression::Object(map), Some(props), None) = (entry, &value_schema.properties, &value_schema.additional_properties) else {
+        return;
+    };
+    let mut unknown: Vec<&str> = map.keys().filter(|k| !props.contains_key(k.as_str())).map(|k| k.as_str()).collect();
+    unknown.sort_unstable();
+    let mut declared: Vec<&str> = props.keys().map(String::as_str).collect();
+    declared.sort_unstable();
+    for key in unknown {
+        result.add_error(
+            ValidationError::error(ErrorCode::TraitConfigShapeMismatch, &format!("{path}.{key}"), format!("'{key}' is not a field of this record"))
+                .with_suggestion(format!("the record declares: {}", declared.join(", ")))
+                .with_valid_values(declared.iter().map(|d| d.to_string()).collect()),
+        );
+    }
 }
 
 /// `null`, or the bare word `none` (which lowers to the string `"none"` outside trait/orbital/behavior-typed
@@ -2488,6 +2508,21 @@ mod event_config_tests {
     }
 
     #[test]
+    fn a_number_default_on_an_instant_field_is_refused() {
+        let doc = |default: &str| {
+            format!(
+                r#"{{ "name": "t", "version": "1.0.0", "orbitals": [{{ "name": "O",
+                "entity": {{ "name": "Row", "fields": [{{ "name": "t", "type": "instant", "required": true, "default": {default} }}] }},
+                "traits": [] }}] }}"#
+            )
+        };
+        let zero = run_with_entities(&doc("0"));
+        assert!(zero.errors.iter().any(|e| e.code == ErrorCode::EntityFieldDefaultShapeMismatch), "{:?}", zero.errors);
+        let iso = run_with_entities(&doc(r#""1970-01-01T00:00:00Z""#));
+        assert!(iso.errors.is_empty(), "{:?}", iso.errors);
+    }
+
+    #[test]
     fn g_orbital_core_133_nullable_null_default_is_accepted() {
         let doc = r#"{ "name": "t", "version": "1.0.0", "orbitals": [{ "name": "O",
             "entity": { "name": "Row", "fields": [
@@ -2996,6 +3031,14 @@ mod reference_binding_type_tests {
 
         let optional = run(&relation_field_knob_schema("tag", true));
         assert!(no_field_ref_errors(&optional), "an optional relation to the same entity: {:?}", optional.errors);
+
+        let text = run(&relation_field_knob_schema("name", false));
+        assert_eq!(
+            field_ref_errors(&text, ErrorCode::ConfigFieldRefTypeMismatch).len(),
+            1,
+            "a string field is assignable to a reference but is no relation: {:?}",
+            text.errors
+        );
 
         let wrong_kind = run(&relation_field_knob_schema("age", false));
         assert_eq!(
@@ -3660,6 +3703,8 @@ mod effect_event_address_tests {
         let errs = address_errors(&result);
         assert_eq!(errs.len(), 1, "{:?}", result.errors);
         assert_eq!(errs[0].code, ErrorCode::TraitEventRefNotExternalInput);
+        let hint = errs[0].suggestion.as_deref().unwrap_or_default();
+        assert!(hint.contains("-> input") && !hint.contains("-> external"), "{hint}");
     }
 
     #[test]
@@ -3893,6 +3938,58 @@ mod named_alias_required_member_tests {
         assert!(missing(&partial)[0].contains("'y'"));
         let whole = run(point_alias(), knob(serde_json::json!({ "x": 1, "y": 2 })));
         assert!(missing(&whole).is_empty(), "control: a whole record passes: {:?}", whole.errors);
+    }
+
+    #[test]
+    fn g_orbital_core_239_a_map_value_record_refuses_an_undeclared_field() {
+        let shape = serde_json::json!({
+            "type": "object",
+            "properties": {
+                "columns": { "name": "columns", "type": "number" },
+                "gap": { "name": "gap", "type": "number" }
+            }
+        });
+        let map_knob = |default: serde_json::Value| {
+            serde_json::json!({ "type": "Map<string, Cards>", "items": shape, "default": default })
+        };
+        let bad = run(serde_json::json!({}), map_knob(serde_json::json!({ "phone": { "cols": 1, "gap": 6 } })));
+        let unknown: Vec<_> = bad.errors.iter().filter(|e| e.message.contains("'cols' is not a field")).collect();
+        assert_eq!(unknown.len(), 1, "{:?}", bad.errors);
+        let good = run(serde_json::json!({}), map_knob(serde_json::json!({ "phone": { "columns": 1, "gap": 6 } })));
+        assert!(good.errors.is_empty(), "control: declared fields pass: {:?}", good.errors);
+        let plain = run(
+            serde_json::json!({}),
+            serde_json::json!({ "type": "[Cards]", "items": shape, "default": [{ "cols": 1 }] }),
+        );
+        assert_eq!(
+            plain.errors.iter().filter(|e| e.message.contains("'cols' is not a field")).count(),
+            0,
+            "control: a list's record keeps its width; a richer row passed on is read downstream: {:?}",
+            plain.errors
+        );
+    }
+
+    #[test]
+    fn g_orbital_compiler_014_a_union_field_takes_its_record_variant() {
+        let anchored = serde_json::json!({
+            "anchor": {
+                "name": "anchor", "type": "union", "required": true, "values": ["string", "object"],
+                "properties": {
+                    "string": { "name": "string", "type": "string", "values": ["cwd", "exe-dir"] },
+                    "object": { "name": "object", "type": "object", "properties": { "env": { "name": "env", "type": "string", "required": true } } }
+                }
+            },
+            "path": { "name": "path", "type": "string", "required": true }
+        });
+        let knob = |default: serde_json::Value| {
+            serde_json::json!({ "type": "ChromePath", "properties": anchored, "default": default })
+        };
+        let env = run(serde_json::json!({}), knob(serde_json::json!({ "anchor": { "env": "HOME" }, "path": "x" })));
+        assert!(env.errors.is_empty(), "the record variant is accepted: {:?}", env.errors);
+        let literal = run(serde_json::json!({}), knob(serde_json::json!({ "anchor": "cwd", "path": "x" })));
+        assert!(literal.errors.is_empty(), "control: a literal variant: {:?}", literal.errors);
+        let wrong = run(serde_json::json!({}), knob(serde_json::json!({ "anchor": { "home": "HOME" }, "path": "x" })));
+        assert!(!wrong.errors.is_empty(), "a record fitting no variant is refused");
     }
 
     #[test]

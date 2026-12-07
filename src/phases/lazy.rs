@@ -141,7 +141,7 @@ pub fn split_lazy(schema: &mut OrbitalSchema) -> Vec<LazyArtifact> {
                     .collect()
             });
             let name = orbital.name.clone();
-            let ledger = take_ledger_rows(&mut schema.ledger, orbital.id.as_deref());
+            let ledger = take_ledger_rows(&mut schema.ledger, &orbital);
             LazyArtifact {
                 after,
                 orb_ref: lazy_orb_ref(&name),
@@ -179,20 +179,27 @@ pub fn split_lazy(schema: &mut OrbitalSchema) -> Vec<LazyArtifact> {
         .collect()
 }
 
-/// A reference-form orbital carries only itself before resolution, so its own
-/// ledger row (and any row parented to it) moves with it; the importer keeps
-/// the rest.
+/// Every ledger row a node of the lazy orbital carries (the orbital, its traits, entities and pages, at any depth)
+/// moves with it, and so does any row parented to the orbital; the importer keeps the rest.
 fn take_ledger_rows(
     ledger: &mut Option<orbital_core_base::identity::IdentityLedger>,
-    orbital_id: Option<&str>,
+    orbital: &Orbital,
 ) -> Option<orbital_core_base::identity::IdentityLedger> {
-    let (ledger, orbital_id) = (ledger.as_mut()?, orbital_id?);
+    let ledger = ledger.as_mut()?;
+    let mut carried = std::collections::HashSet::new();
+    if let Ok(tree) = serde_json::to_value(orbital) {
+        carried_ids(&tree, &mut carried);
+    }
+    let orbital_id = orbital.id.as_deref();
     let ids: Vec<String> = ledger
         .entries
         .values()
-        .filter(|e| e.id == orbital_id || e.parent.as_deref() == Some(orbital_id))
+        .filter(|e| carried.contains(e.id.as_str()) || (orbital_id.is_some() && e.parent.as_deref() == orbital_id))
         .map(|e| e.id.clone())
         .collect();
+    if ids.is_empty() && orbital_id.is_none() {
+        return None;
+    }
     Some(orbital_core_base::identity::IdentityLedger {
         schema_version: ledger.schema_version,
         entries: ids
@@ -200,6 +207,19 @@ fn take_ledger_rows(
             .filter_map(|id| ledger.entries.remove_entry(&id))
             .collect(),
     })
+}
+
+fn carried_ids(node: &serde_json::Value, out: &mut std::collections::HashSet<String>) {
+    match node {
+        serde_json::Value::Object(map) => {
+            if let Some(serde_json::Value::String(id)) = map.get("id") {
+                out.insert(id.clone());
+            }
+            map.values().for_each(|v| carried_ids(v, out));
+        }
+        serde_json::Value::Array(items) => items.iter().for_each(|v| carried_ids(v, out)),
+        _ => {}
+    }
 }
 
 /// A lazy import that keeps its upstream orbital's name is reproduced unprefixed (`import_prefix`), so its trait names
@@ -478,12 +498,16 @@ pub fn resolve_program_with_path(
         return Ok((schema, Vec::new()));
     }
     let inline = program_inline(options);
+    let kept: Vec<usize> = schema.orbitals.iter().enumerate().filter(|(_, o)| !is_lazy_reference(o)).map(|(i, _)| i).collect();
     let mut lazy = split_lazy_and_resolve_in(&mut schema, options, &inline, source_path)?;
     // A collecting session answers the program's own references: those its lazy behaviors resolved are not the program's.
     if let Some(session) = &inline.session {
         session.take_references();
     }
     let mut schema = resolve_schema_with_inline(schema, options, &inline, source_path)?;
+    if let Some(session) = &inline.session {
+        session.readdress_orbital_paths(&kept);
+    }
     super::reflect::fold_program(&mut schema, &mut lazy, source_path)?;
     Ok((schema, lazy))
 }

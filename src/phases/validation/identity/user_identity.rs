@@ -114,6 +114,7 @@ pub(crate) fn identity_type(
             .filter_map(|f| {
                 let name = f.name.clone()?;
                 let shape = orbital_core_base::ir::types::field_shape(f).unwrap_or_else(|_| orbital_core_base::ir::OirType::erased());
+                let shape = if name == "role" { admit_anonymous_role(shape) } else { shape };
                 let guaranteed = viewer_guarantees(&name) || f.required == Some(true);
                 let shape = if guaranteed || shape.is_optional() {
                     shape
@@ -123,6 +124,22 @@ pub(crate) fn identity_type(
                 Some(orbital_core_base::ir::OirField::new(name, shape))
             })
             .collect(),
+    }
+}
+
+/// A session that bound no identity reads the anonymous viewer (EXEC-SEED-5), so a roster's closed `role` set also holds its role.
+fn admit_anonymous_role(shape: orbital_core_base::ir::OirType) -> orbital_core_base::ir::OirType {
+    use orbital_core_base::ir::OirType;
+    match shape {
+        OirType::Optional { inner } => OirType::optional(admit_anonymous_role(*inner)),
+        OirType::Enum { name } => match orbital_core_base::type_compat::literal_union_members(&name) {
+            Some(mut members) if !members.iter().any(|m| m == orbital_core_base::viewer::ANONYMOUS) => {
+                members.push(orbital_core_base::viewer::ANONYMOUS.to_string());
+                orbital_core_base::type_compat::literal_union_text(&members).map_or(OirType::Enum { name }, OirType::enum_type)
+            }
+            _ => OirType::Enum { name },
+        },
+        other => other,
     }
 }
 

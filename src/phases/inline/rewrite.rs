@@ -55,8 +55,18 @@ pub(crate) fn map_event_typed_members(
         .or(properties);
     match value {
         SExpression::Array(entries) => {
+            let element_is_event = items.is_some_and(|schema| is_event_typed(&schema.field_type));
             let mut touched = false;
             for entry in entries.iter_mut() {
+                if let (true, SExpression::String(current)) = (element_is_event, &mut *entry) {
+                    if !current.is_empty() && !current.starts_with('@') {
+                        if let Some(to) = f(current.as_str()) {
+                            *current = to.into();
+                            touched = true;
+                        }
+                    }
+                    continue;
+                }
                 touched |= map_event_typed_members(entry, items, properties, f);
             }
             touched
@@ -1923,7 +1933,8 @@ pub(crate) fn coerce_trait_knob_conditions(
 }
 
 /// Whether a literal default of the declared type `ty` is inferred narrower than the type: a `Map` (the literal reads as
-/// a record of its keys), or a record, or a list of records, that declares an optional field the literal may omit.
+/// a record of its keys), or a record, or a list of records, that declares an optional field the literal may omit or a
+/// field a literal reads wider than (a closed string set, a fixed width, a point in time).
 fn literal_reads_narrower(ty: &orbital_core_base::ir::OirType) -> bool {
     use orbital_core_base::ir::OirType;
     fn peel(t: &OirType) -> &OirType {
@@ -1936,9 +1947,19 @@ fn literal_reads_narrower(ty: &orbital_core_base::ir::OirType) -> bool {
         match peel(t) {
             // A field name written as a string literal reads as a string, not as the field reference it is.
             OirType::Map { .. } | OirType::FieldRef { .. } => true,
-            OirType::Struct { fields, .. } => {
-                fields.iter().any(|f| !f.required || record(&f.field_type))
-            }
+            OirType::Array { inner } => record(inner),
+            OirType::Struct { fields, .. } => fields.iter().any(|f| {
+                !f.required
+                    || record(&f.field_type)
+                    || matches!(
+                        peel(&f.field_type),
+                        OirType::Enum { .. }
+                            | OirType::Sized { .. }
+                            | OirType::Date
+                            | OirType::DateTime
+                            | OirType::Instant
+                    )
+            }),
             _ => false,
         }
     }
@@ -4230,6 +4251,89 @@ mod literal_list_tests {
         assert_ne!(effect[2][1][0], "let", "{effect}");
     }
 
+    fn rules_trait(impact: serde_json::Value) -> TraitDefinition {
+        from_json_value(&serde_json::json!({
+            "name": "Probe",
+            "config": { "rules": {
+                "type": "[Rule]",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "id": { "name": "id", "type": "string", "required": true },
+                        "impact": impact
+                    }
+                },
+                "default": [{ "id": "a", "impact": "critical" }]
+            } },
+            "stateMachine": {
+                "states": [{ "name": "idle", "isInitial": true }],
+                "transitions": [{ "from": "idle", "to": "idle", "event": "RUN", "effects": [["set", "@entity.n", ["array/find", "@config.rules", ["fn", ["r"], ["=", "@r.id", "a"]]]]] }]
+            }
+        }))
+        .expect("trait")
+    }
+
+    #[test]
+    fn a_record_list_knob_with_an_enum_field_read_by_find_keeps_its_declared_type() {
+        let mut t = rules_trait(serde_json::json!({
+            "name": "impact", "type": "string", "required": true,
+            "values": ["critical", "serious", "minor"]
+        }));
+        apply_inline_config_defaults(&mut t, &mut Vec::new());
+        let effect = serde_json::to_value(first_effect(&t)).unwrap();
+        assert_eq!(effect[2][1][0], "let", "{effect}");
+    }
+
+    fn trait_list_knob(effect: serde_json::Value) -> TraitDefinition {
+        from_json_value(&serde_json::json!({
+            "name": "Home",
+            "config": { "kpis": {
+                "type": "[trait]",
+                "items": { "type": "trait" },
+                "default": ["@trait.HomeFigures", "@trait.HomeList1Card"]
+            } },
+            "stateMachine": {
+                "states": [{ "name": "idle", "isInitial": true }],
+                "transitions": [{ "from": "idle", "to": "idle", "event": "RUN", "effects": [effect] }]
+            }
+        }))
+        .expect("trait")
+    }
+
+    #[test]
+    fn a_trait_list_knob_read_by_an_operator_carries_a_list_of_traits_as_its_declared_type() {
+        let mut t = trait_list_knob(serde_json::json!(["set", "@entity.n", ["array/len", "@config.kpis"]]));
+        apply_inline_config_defaults(&mut t, &mut Vec::new());
+        let effect = serde_json::to_value(first_effect(&t)).unwrap();
+        assert_eq!(effect[2][1][0], "let", "{effect}");
+        let binding = &effect[2][1][1][0];
+        assert_eq!(binding[0], "knob_kpis", "{effect}");
+        let declared: orbital_core_base::ir::OirType =
+            from_json_str(binding[2].as_str().expect("type text")).expect("an IR type");
+        assert_eq!(declared, orbital_core_base::ir::OirType::array(orbital_core_base::ir::OirType::Trait), "{effect}");
+    }
+
+    #[test]
+    fn a_record_list_knob_whose_enum_field_sits_in_a_nested_list_keeps_its_declared_type() {
+        let mut t = rules_trait(serde_json::json!({
+            "name": "impact", "type": "array", "required": true,
+            "items": { "type": "object", "properties": {
+                "kind": { "name": "kind", "type": "string", "required": true, "values": ["cell", "organ"] }
+            } }
+        }));
+        apply_inline_config_defaults(&mut t, &mut Vec::new());
+        let effect = serde_json::to_value(first_effect(&t)).unwrap();
+        assert_eq!(effect[2][1][0], "let", "{effect}");
+    }
+
+    #[test]
+    fn control_a_record_list_knob_with_only_plain_string_fields_read_by_find_is_the_literal() {
+        let mut t = rules_trait(serde_json::json!({ "name": "impact", "type": "string", "required": true }));
+        apply_inline_config_defaults(&mut t, &mut Vec::new());
+        let effect = serde_json::to_value(first_effect(&t)).unwrap();
+        assert_ne!(effect[2][1][0], "let", "{effect}");
+    }
+
     #[test]
     fn a_let_binding_of_a_mixed_list_knob_carries_the_declared_type_as_its_third_item() {
         let mut t = mixed_commands_trait(serde_json::json!([
@@ -6490,6 +6594,38 @@ mod event_typed_union_fold_tests {
         assert_eq!(get(&value, 0, "event"), "ImportEN.Proposal.PROPOSE");
         assert_eq!(get(&value, 1, "scope"), "declared");
         assert_eq!(get(&value, 2, "read"), "Task");
+    }
+
+    fn strings(value: &SExpression) -> Vec<String> {
+        match value {
+            SExpression::Array(a) => a
+                .iter()
+                .map(|e| match e {
+                    SExpression::String(s) => s.clone().into_inner(),
+                    _ => String::new(),
+                })
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    #[test]
+    fn every_address_in_a_list_of_event_addresses_is_folded() {
+        let items = def(serde_json::json!({ "type": "EventAddress" }));
+        let text = |s: &str| SExpression::String(s.to_string().into());
+        let mut value = SExpression::Array(vec![text("Tools.ASK_KB"), text("Tools.SEARCH_KB"), text(""), text("@config.more")].into());
+        let touched = map_event_typed_members(&mut value, Some(&items), None, &mut |cur| Some(format!("Desk{cur}")));
+        assert!(touched);
+        assert_eq!(strings(&value), vec!["DeskTools.ASK_KB", "DeskTools.SEARCH_KB", "", "@config.more"]);
+    }
+
+    #[test]
+    fn control_a_list_of_plain_strings_is_left_alone() {
+        let items = def(serde_json::json!({ "type": "string" }));
+        let mut value = SExpression::Array(vec![SExpression::String("Tools.ASK_KB".to_string().into())].into());
+        let touched = map_event_typed_members(&mut value, Some(&items), None, &mut |cur| Some(format!("Desk{cur}")));
+        assert!(!touched);
+        assert_eq!(strings(&value), vec!["Tools.ASK_KB"]);
     }
 
     #[test]

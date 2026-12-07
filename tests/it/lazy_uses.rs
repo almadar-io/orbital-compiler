@@ -690,3 +690,190 @@ fn a_lazy_pages_program_carries_the_roots_format_locale() {
     assert!(!lazy.is_empty());
     assert!(lazy.iter().all(|l| l.schema.format_locale.as_deref() == Some("sl-SI")));
 }
+
+fn validate_site(s: &Site) -> Vec<String> {
+    use orbital_compiler::phases::validation::report::{validate_parsed, ValidationInput};
+    let schema = parse_file(&s.path).expect("site parses");
+    let report = validate_parsed(
+        ValidationInput {
+            schema,
+            resources_beside: None,
+            locator: None,
+            language: orbital_compiler::phases::validation::SchemaLanguage::English,
+            path: &s.path,
+            extra_patterns: None,
+            service_registry: orbital_compiler::embedded::baked_service_registry().clone(),
+            program_findings: &[],
+        },
+        &CompilerOptions::from_env(),
+    );
+    report.errors.iter().map(|f| format!("{} {} {}", f.code, f.path, f.message)).collect()
+}
+
+const MOUNT_HOME_VIEW: &str = r#", "pages": { "/post": "/blog/why" }, "mounts": { "/post": ["PostView", "HomeView"] }"#;
+const MOUNT_NOWHERE: &str = r#", "pages": { "/post": "/blog/why" }, "mounts": { "/post": ["PostView", "Nowhere"] }"#;
+
+#[test]
+fn a_lazy_page_may_place_a_trait_of_the_program_it_joins_exec_load_2() {
+    let s = site(&[home(LAZY_USE, ""), blog(LAZY_USE, MOUNT_HOME_VIEW)], true);
+    let errors = validate_site(&s);
+    assert!(
+        errors.iter().all(|e| !e.contains("HomeView")),
+        "the root's HomeView is placeable on the lazy page: {errors:?}"
+    );
+}
+
+#[test]
+fn control_a_lazy_page_placing_a_trait_no_program_declares_is_still_refused() {
+    let s = site(&[home(LAZY_USE, ""), blog(LAZY_USE, MOUNT_NOWHERE)], true);
+    let errors = validate_site(&s);
+    assert!(
+        errors.iter().any(|e| e.starts_with("COMPILATION_ERROR lazy[BlogWhy]") && e.contains("Nowhere")),
+        "{errors:?}"
+    );
+}
+
+#[test]
+fn the_split_moves_every_ledger_row_the_lazy_orbital_carries() {
+    use orbital_core_base::identity::{IdKind, IdentityLedger, LedgerEntry, LedgerOwner};
+    let s = site(&[home(LAZY_USE, ""), blog(LAZY_USE, REMAP)], true);
+    let mut schema = parse_file(&s.path).unwrap();
+    let row = |id: &str, kind: IdKind, name: &str| LedgerEntry {
+        id: id.into(),
+        kind,
+        baked_name: name.into(),
+        cur_name: name.into(),
+        renames: vec![],
+        owner: LedgerOwner::Workspace,
+        parent: None,
+    };
+    schema.orbitals[0].id = Some("orb_HOME".into());
+    schema.orbitals[1].id = Some("orb_BLOG".into());
+    schema.orbitals[1].traits.push(
+        from_json_value(&serde_json::json!({ "ref": "Why.traits.PostView", "name": "BlogPostView", "id": "trt_BLOGVIEW" }))
+            .expect("trait reference parses"),
+    );
+    schema.ledger = Some(IdentityLedger {
+        schema_version: 1,
+        entries: [
+            row("orb_HOME", IdKind::Orbital, "Home"),
+            row("orb_BLOG", IdKind::Orbital, "BlogWhy"),
+            row("trt_BLOGVIEW", IdKind::Trait, "BlogPostView"),
+        ]
+        .into_iter()
+        .map(|e| (e.id.clone(), e))
+        .collect(),
+    });
+    let artifacts = orbital_compiler::phases::lazy::split_lazy(&mut schema);
+    let ids = |l: &Option<IdentityLedger>| {
+        let mut v: Vec<String> = l.as_ref().unwrap().entries.keys().cloned().collect();
+        v.sort();
+        v
+    };
+    assert_eq!(ids(&schema.ledger), vec!["orb_HOME"]);
+    assert_eq!(ids(&artifacts[0].schema.ledger), vec!["orb_BLOG", "trt_BLOGVIEW"]);
+}
+
+fn eager_reference() -> String {
+    r#"{
+      "name": "BlogEager",
+      "uses": [ { "from": "./post.orb", "as": "Eager" } ],
+      "entity": "Eager.orbitals.Post.entity",
+      "traits": [],
+      "reference": { "ref": "Eager.orbitals.Post" }
+    }"#
+    .to_string()
+}
+
+fn program_reference_paths(site: &Site) -> Vec<(String, String)> {
+    let session = orbital_compiler::phases::inline::InlineSession::default();
+    session.collect_references();
+    let mut options = CompilerOptions::default();
+    options.inline = InlineConfig { session: Some(session.clone()), ..InlineConfig::default() };
+    let schema = parse_file(&site.path).expect("site parses");
+    orbital_compiler::phases::lazy::resolve_program_with_path(schema, &options, Some(&site.path)).expect("resolves");
+    let root = std::fs::canonicalize(site.path.parent().unwrap()).unwrap();
+    session
+        .take_reference_answer(&root)
+        .references
+        .iter()
+        .map(|r| {
+            let r = serde_json::to_value(r).unwrap();
+            (r["kind"].as_str().unwrap().to_string(), r["path"].as_str().unwrap().to_string())
+        })
+        .collect()
+}
+
+#[test]
+fn a_reference_of_a_program_with_lazy_orbitals_is_addressed_by_the_index_the_program_was_written_with() {
+    let s = site(&[blog(LAZY_USE, REMAP), eager_reference()], true);
+    let pair = |kind: &str, path: &str| (kind.to_string(), path.to_string());
+    assert_eq!(
+        program_reference_paths(&s),
+        [pair("uses", "orbitals[1]"), pair("orbital", "orbitals[1]")],
+        "the eager orbital is the second one written, the lazy one before it is split off: its uses and its orbital reference"
+    );
+}
+
+#[test]
+fn control_a_reference_of_a_program_without_lazy_orbitals_keeps_its_index() {
+    let s = site(&[eager_reference()], true);
+    let pair = |kind: &str, path: &str| (kind.to_string(), path.to_string());
+    assert_eq!(program_reference_paths(&s), [pair("uses", "orbitals[0]"), pair("orbital", "orbitals[0]")]);
+}
+
+#[test]
+fn an_imported_program_resolves_its_own_lazy_references_when_a_composer_takes_one_of_its_orbitals() {
+    let s = site(&[home(LAZY_USE, ""), blog(LAZY_USE, REMAP)], true);
+    let dev = s.path.with_file_name("dev.orb");
+    std::fs::write(
+        &dev,
+        r#"{ "name": "dev", "version": "1.0.0", "orbitals": [
+          { "name": "DevWhy", "uses": [ { "from": "./site.orb", "as": "Site" } ], "entity": "Site.orbitals.BlogWhy.entity", "traits": [], "reference": { "ref": "Site.orbitals.BlogWhy", "pages": { "/blog/why": "/blog/why" } } }
+        ] }"#,
+    )
+    .expect("write dev");
+    let mut schema = parse_file(&dev).expect("dev parses");
+    let lazy = split_lazy_and_resolve(&mut schema, &CompilerOptions::default(), Some(&dev)).expect("split");
+    assert!(lazy.is_empty(), "the composer's own uses are eager, so nothing splits off");
+    inline_schema(&mut schema, &InlineConfig::default(), Some(&dev)).expect("the composer inlines through the import's lazy alias");
+    assert!(serde_json::to_string(&schema).unwrap().contains("Why we started"));
+    let pages: Vec<&str> = schema
+        .orbitals
+        .iter()
+        .flat_map(|o| o.pages.iter().flatten())
+        .filter_map(|p| match p {
+            PageRef::Inline(def) => Some(def.path.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(pages, vec!["/blog/why"], "{:#?}", schema.orbitals.iter().map(|o| (&o.name, &o.pages)).collect::<Vec<_>>());
+}
+
+#[test]
+fn control_an_eager_two_level_import_carries_the_pages() {
+    let s = site(&[home(EAGER_USE, ""), blog(EAGER_USE, REMAP)], true);
+    let dev = s.path.with_file_name("dev.orb");
+    std::fs::write(
+        &dev,
+        r#"{ "name": "dev", "version": "1.0.0", "orbitals": [
+          { "name": "DevWhy", "uses": [ { "from": "./site.orb", "as": "Site" } ], "entity": "Site.orbitals.BlogWhy.entity", "traits": [], "reference": { "ref": "Site.orbitals.BlogWhy", "pages": { "/blog/why": "/blog/why" } } }
+        ] }"#,
+    )
+    .expect("write dev");
+    let mut schema = parse_file(&dev).expect("dev parses");
+    let lazy = split_lazy_and_resolve(&mut schema, &CompilerOptions::default(), Some(&dev)).expect("split");
+    assert!(lazy.is_empty());
+    inline_schema(&mut schema, &InlineConfig::default(), Some(&dev)).expect("the composer inlines");
+    assert!(serde_json::to_string(&schema).unwrap().contains("Why we started"));
+    let pages: Vec<&str> = schema
+        .orbitals
+        .iter()
+        .flat_map(|o| o.pages.iter().flatten())
+        .filter_map(|p| match p {
+            PageRef::Inline(def) => Some(def.path.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(pages, vec!["/blog/why"], "{:#?}", schema.orbitals.iter().map(|o| (&o.name, &o.pages)).collect::<Vec<_>>());
+}

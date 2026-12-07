@@ -48,7 +48,7 @@ pub use enrich::{enrich_schema, EnrichmentConfig};
 pub use inline::{inline_schema, InlineConfig, InlineError};
 pub use parse::{parse_file, parse_json, ParseError};
 pub use resolve::{resolve_to_oir, ResolveError};
-pub use validate::{validate_schema, ValidationError as SchemaValidationError};
+pub use validate::{validate_schema, validate_schema_joining, ValidationError as SchemaValidationError};
 pub use validation::sync::ExtraPatterns;
 pub use validation::{
     validate_comprehensive_full, validate_comprehensive_without_services, SchemaLanguage,

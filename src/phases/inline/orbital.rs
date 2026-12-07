@@ -525,11 +525,8 @@ pub(crate) fn materialized_trait_subs(
     let only_set: Option<HashSet<&str>> = only_closed
         .as_ref()
         .map(|v| v.iter().map(String::as_str).collect());
-    let omit_set: HashSet<&str> = obj
-        .omit
-        .as_ref()
-        .map(|v| v.iter().map(String::as_str).collect())
-        .unwrap_or_default();
+    let omit_closed: HashSet<String> = obj.omit.as_ref().map(|v| omit_closure(upstream, v)).unwrap_or_default();
+    let omit_set: HashSet<&str> = omit_closed.iter().map(String::as_str).collect();
     let mut out: HashMap<String, (String, String)> = HashMap::new();
     for tr in &upstream.traits {
         let (name, id) = match tr {
@@ -680,11 +677,8 @@ pub(crate) fn resolve_orbital_reference(
     let only_set: Option<HashSet<&str>> = only_closed
         .as_ref()
         .map(|v| v.iter().map(String::as_str).collect());
-    let omit_set: HashSet<&str> = obj
-        .omit
-        .as_ref()
-        .map(|v| v.iter().map(String::as_str).collect())
-        .unwrap_or_default();
+    let omit_closed: HashSet<String> = obj.omit.as_ref().map(|v| omit_closure(&upstream, v)).unwrap_or_default();
+    let omit_set: HashSet<&str> = omit_closed.iter().map(String::as_str).collect();
     let mut kept: Vec<TraitDefinition> = Vec::new();
     let mut removed_names: HashSet<String> = HashSet::new();
     for tr in &upstream.traits {
@@ -1765,8 +1759,8 @@ pub(crate) fn resolve_orbital_reference(
         }
     }
 
-    // `retype { … }`: replace the type/default of fields the upstream primary already
-    // declares (post-rename). Identity, provenance, docs and key/unique marks carry over.
+    // `retype { … }`: replace the type of fields the upstream primary already declares (post-rename); a retype
+    // that states no default keeps the upstream one. Identity, provenance, docs and key/unique marks carry over.
     if let Some(retype) = obj.retype.as_ref() {
         let extended: HashSet<&str> = obj
             .extend
@@ -1795,6 +1789,7 @@ pub(crate) fn resolve_orbital_reference(
                     rel.entity_id = Some(id.clone());
                 }
             }
+            field.default = field.default.or_else(|| slot.default.take());
             field.mock = field.mock.or_else(|| slot.mock.take());
             field.description = field.description.or_else(|| slot.description.take());
             field.synonyms = field.synonyms.or_else(|| slot.synonyms.take());
@@ -2214,6 +2209,30 @@ fn embedder_chain_via_first_hop<'a>(
 
 /// `only { … }` keeps the named traits and everything they embed (their render
 /// children), transitively — a kept view without its children renders nothing.
+/// What `omit` removes: the named traits, and every trait they embed (`@trait.X`, transitively) that no trait the
+/// import keeps embeds and no page it keeps places, so an omitted trait takes its own helpers with it.
+pub(crate) fn omit_closure(upstream: &Orbital, omit: &[String]) -> HashSet<String> {
+    let named: HashSet<String> = omit.iter().cloned().collect();
+    let reached = only_closure(upstream, omit);
+    let omitted_pages: HashSet<&str> = omit.iter().map(String::as_str).filter(|e| e.starts_with('/') || e.is_empty()).collect();
+    let mut roots: Vec<String> = upstream
+        .traits
+        .iter()
+        .filter_map(|tr| tr.trait_name())
+        .filter(|n| !reached.contains(*n))
+        .map(str::to_string)
+        .collect();
+    for page in upstream.pages.iter().flatten() {
+        let PageRef::Inline(pd) = page else { continue };
+        if (pd.is_route() || pd.path.is_empty()) && omitted_pages.contains(pd.path.as_str()) {
+            continue;
+        }
+        roots.extend(pd.traits.iter().flatten().filter_map(|t| t.trait_name()).filter(|n| !named.contains(*n)).map(str::to_string));
+    }
+    let kept = only_closure(upstream, &roots);
+    reached.into_iter().filter(|n| named.contains(n) || !kept.contains(n)).collect()
+}
+
 pub(crate) fn only_closure(upstream: &Orbital, only: &[String]) -> HashSet<String> {
     let mut keep: HashSet<String> = only.iter().cloned().collect();
     loop {
@@ -5155,6 +5174,57 @@ mod tests {
         let expects_approval = |o: &Orbital| o.expects.iter().flatten().any(|e| matches!(e, orbital_core_base::schema::ExpectDeclaration::Entity { name, .. } if name == "Approval"));
         assert!(expects_approval(&resolve(&[])), "control: the trait that persists the entity is kept, so its expectation travels");
         assert!(!expects_approval(&resolve(&["Hold"])), "an import that omits the only trait persisting the entity does not owe it");
+    }
+
+    #[test]
+    fn an_omit_import_drops_the_helpers_its_omitted_trait_embeds_and_the_expectation_they_owe() {
+        let upstream: Orbital = from_json_value(&json!({
+            "name": "QueueOrbital",
+            "entity": { "name": "Listing", "persistence": "runtime", "fields": [
+                { "name": "id", "type": "string", "required": true }
+            ] },
+            "expects": [
+                { "kind": "entity", "name": "QueueItem", "shape": [{ "name": "id", "type": "string", "required": true }] }
+            ],
+            "traits": [
+                { "name": "Keep", "linkedEntity": "Listing", "stateMachine": {
+                    "states": [ { "name": "idle", "isInitial": true } ], "events": [ { "key": "INIT", "name": "INIT" } ],
+                    "transitions": [ { "from": "idle", "to": "idle", "event": "INIT",
+                        "effects": [ ["render-ui", "main", { "type": "box", "children": ["@trait.Shared"] }] ] } ] } },
+                { "name": "Review", "linkedEntity": "QueueItem", "stateMachine": {
+                    "states": [ { "name": "idle", "isInitial": true } ], "events": [ { "key": "INIT", "name": "INIT" } ],
+                    "transitions": [ { "from": "idle", "to": "idle", "event": "INIT",
+                        "effects": [ ["render-ui", "main", { "type": "box", "children": ["@trait.Title", "@trait.Shared"] }] ] } ] } },
+                { "name": "Title", "linkedEntity": "QueueItem", "stateMachine": {
+                    "states": [ { "name": "idle", "isInitial": true } ], "events": [], "transitions": [] } },
+                { "name": "Shared", "linkedEntity": "Listing", "stateMachine": {
+                    "states": [ { "name": "idle", "isInitial": true } ], "events": [], "transitions": [] } }
+            ]
+        }))
+        .unwrap();
+        let mut ctx = InlineContext::new();
+        ctx.add_alias_multi("Up", vec![upstream], "queue".to_string());
+        let resolve = |omit: &[&str]| {
+            let mut orbital: Orbital = from_json_value(&json!({ "name": "Local", "entity": "Up.orbitals.QueueOrbital.entity", "traits": [] })).unwrap();
+            orbital.uses = Some(vec![UseDeclaration { lazy: None, from: "queue".to_string(), alias: "Up".to_string(), config: None }]);
+            let obj = OrbitalRefObject {
+                reference: "Up.orbitals.QueueOrbital".to_string(),
+                omit: Some(omit.iter().map(|n| n.to_string()).collect()),
+                ..Default::default()
+            };
+            resolve_orbital_reference(&mut orbital, &obj, &ctx, &orbital_core_base::collections::IndexMap::new(), &orbital_core_base::collections::IndexMap::new(), &HashMap::new(), None, &mut Vec::new(), None, &mut Vec::new())
+                .expect("resolves");
+            orbital
+        };
+        let names = |o: &Orbital| o.traits.iter().filter_map(|t| t.trait_name().map(str::to_string)).collect::<Vec<_>>();
+        let expects_item = |o: &Orbital| o.expects.iter().flatten().any(|e| matches!(e, orbital_core_base::schema::ExpectDeclaration::Entity { name, .. } if name == "QueueItem"));
+        let kept = resolve(&[]);
+        assert!(expects_item(&kept), "control: the queue traits are kept, so their expectation travels");
+        let omitted = resolve(&["Review"]);
+        let left = names(&omitted);
+        assert!(!left.iter().any(|n| n.ends_with("Title")), "the helper only the omitted trait embeds goes with it: {left:?}");
+        assert!(left.iter().any(|n| n.ends_with("Shared")), "control: a helper a kept trait also embeds stays: {left:?}");
+        assert!(!expects_item(&omitted), "nothing kept reads the queue entity, so the import does not owe it");
     }
 
     fn stage_b_ctx() -> InlineContext {

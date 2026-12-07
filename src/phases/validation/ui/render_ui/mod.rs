@@ -17,8 +17,7 @@ use self::binding::validate_all_render_ui_bindings;
 pub(crate) mod node_fields;
 
 use orbital_core_base::schema::row_route::parse_row_route;
-use orbital_core_base::schema::{OrbitalSchema, SExpression, TraitDefinition};
-use std::collections::{HashMap, HashSet};
+use orbital_core_base::schema::{OrbitalSchema, SExpression};
 
 // Pattern types and itemAction props are imported from sync::patterns
 
@@ -52,13 +51,6 @@ pub fn extract_slot(expr: &SExpression) -> Option<String> {
 
 /// Validate all render_ui effects in a schema
 pub fn validate_all_render_ui(schema: &OrbitalSchema, ctx: &mut ValidationContext) {
-    // Validate in orbital inline traits
-    // Note: Traits are now only defined inline within orbitals, not at schema level.
-    for (trait_def, path) in super::inline_traits(schema) {
-        let result = validate_trait_render_ui(trait_def, &path);
-        ctx.merge(result);
-    }
-
     // L2.1 keystone (gap #6): walk every render-ui prop binding
     // (`@payload.X` / `@entity.X` / `@config.X` / SExpression operator)
     // and verify the resolved type is in the prop's declared `types`
@@ -230,57 +222,6 @@ fn validate_collection_fields(schema: &OrbitalSchema, ctx: &mut ValidationContex
     ctx.merge(result);
 }
 
-/// Validate render_ui effects in a trait.
-/// Performs data flow analysis: tracks which entities are fetched across the state graph
-/// so that a state reachable from a fetch-state doesn't produce false positive warnings.
-pub fn validate_trait_render_ui(trait_def: &TraitDefinition, path: &str) -> ValidationResult {
-    let mut result = ValidationResult::new();
-    let mut slots_per_transition: HashMap<usize, HashSet<String>> = HashMap::new();
-
-    for (i, transition) in trait_def.state_machine.transitions.iter().enumerate() {
-        if let Some(effects) = &transition.effects {
-            for effect in effects.iter() {
-                if is_render_ui_effect(effect) {
-                    let render_result = validate_render_ui_effect(effect);
-                    result.merge(render_result);
-
-                    if let Some(slot) = extract_slot(effect) {
-                        slots_per_transition.entry(i).or_default().insert(slot);
-                    }
-                }
-            }
-        }
-    }
-
-    // Check for slot conflicts within same transition
-    for (i, slots) in slots_per_transition {
-        let mut slot_counts: HashMap<&str, usize> = HashMap::new();
-        for slot in &slots {
-            *slot_counts.entry(slot.as_str()).or_default() += 1;
-        }
-
-        for (slot, count) in slot_counts {
-            if count > 1 {
-                result.add_error(
-                    ValidationError::error(
-                        ErrorCode::EffectSlotConflict,
-                        format!("{}.stateMachine.transitions[{}]", path, i),
-                        format!(
-                            "Multiple render_ui effects targeting slot '{}' in same transition",
-                            slot
-                        ),
-                    )
-                    .with_suggestion(
-                        "Each slot should have at most one render_ui effect per transition",
-                    ),
-                );
-            }
-        }
-    }
-
-    result
-}
-
 /// Validate a single render_ui effect
 pub fn validate_render_ui_effect(effect: &SExpression) -> ValidationResult {
     let result = ValidationResult::new();
@@ -298,6 +239,7 @@ pub fn validate_render_ui_effect(effect: &SExpression) -> ValidationResult {
 #[cfg(test)]
 mod tests {
     use orbital_core_base::json_value::{from_json_str};
+    use std::collections::HashMap;
     use super::*;
 
     fn sx(json: &str) -> SExpression {
