@@ -246,14 +246,14 @@ fn record_parse_shapes(
     )
 }
 
-/// Whether a declared type is a list whose items may differ in kind: a list of a union or of `SExpr`.
+/// Whether a declared type is a list whose items may differ in kind: a list of a union, of `SExpr` or of `trait` nodes.
 pub(crate) fn needs_declaration(ty: &OirType) -> bool {
     let peel = |t: &OirType| match t {
         OirType::Optional { inner } => (**inner).clone(),
         other => other.clone(),
     };
     match peel(ty) {
-        OirType::Array { inner } => matches!(peel(&inner), OirType::Union { .. } | OirType::SExpr),
+        OirType::Array { inner } => matches!(peel(&inner), OirType::Union { .. } | OirType::SExpr | OirType::Trait),
         _ => false,
     }
 }

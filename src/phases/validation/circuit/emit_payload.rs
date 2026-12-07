@@ -616,6 +616,7 @@ fn validate_emit_literal(
     if let Some(obj) = payload_obj {
         let declared: HashMap<&str, &PayloadField> =
             schema.iter().map(|f| (f.name.as_str(), f)).collect();
+        let field_condition = guard.and_then(|g| orbital_core_eval::lower::lower_sexpr(g).ok());
         for (key, value) in obj.iter() {
             match declared.get(key.as_str()) {
                 None => {
@@ -650,6 +651,13 @@ fn validate_emit_literal(
                                 field.field_type
                             )),
                         );
+                    }
+                    // A value the declared member admits read top-down (a literal judged against its slot) fits.
+                    let admitted = declared_oir(field, schema_types)
+                        .zip(orbital_core_eval::lower::lower_sexpr(value).ok())
+                        .is_some_and(|(declared, expr)| crate::type_infer::admits(&expr, &declared, field_condition.as_ref(), type_ctx));
+                    if admitted {
+                        continue;
                     }
                     let expected = field.field_type.as_str();
                     if let Some(set) = declared_oir(field, schema_types)
@@ -1363,9 +1371,7 @@ fn with_message_keys(
         other => other,
     };
     match (value, literal, declared) {
-        (SExpression::String(text), _, OirType::MessageKey) if orbital_core_base::messages::is_qualified_key(text) => {
-            OirType::MessageKey
-        }
+        (value, _, OirType::MessageKey) if writes_a_key(value) => OirType::MessageKey,
         (SExpression::Object(members), OirType::Struct { fields, additional }, OirType::Struct { fields: slots, .. }) => {
             let fields: Vec<OirField> = fields
                 .iter()
@@ -1385,6 +1391,20 @@ fn with_message_keys(
             OirType::Struct { fields: fields.into(), additional }
         }
         (_, literal, _) => literal,
+    }
+}
+
+/// Whether `value` is a key the lowering qualified, or an `if` whose branches each are.
+fn writes_a_key(value: &SExpression) -> bool {
+    match value {
+        SExpression::String(text) => orbital_core_base::messages::is_qualified_key(text),
+        SExpression::Array(items) => match items.as_slice() {
+            [SExpression::String(head), _, then_branch, else_branch] if head == "if" => {
+                writes_a_key(then_branch) && writes_a_key(else_branch)
+            }
+            _ => false,
+        },
+        _ => false,
     }
 }
 
@@ -1470,6 +1490,21 @@ mod tests {
         let plain = with_message_keys(&lit(serde_json::json!({ "key": "begin", "x": 1 })), string_record(OirType::Number), &slot, &named);
         let OirType::Struct { fields, .. } = plain else { panic!("a record") };
         assert_eq!(fields[0].field_type, OirType::String, "edge: an unqualified literal stays a string");
+    }
+
+    #[test]
+    fn an_if_of_qualified_keys_in_a_record_member_is_a_message_key() {
+        use orbital_core_base::ir::{OirField, OirType};
+        let lit = |v: serde_json::Value| -> SExpression { from_json_value(&v).unwrap() };
+        let slot = OirType::Struct { fields: vec![OirField::new("key", OirType::MessageKey)].into(), additional: None };
+        let string_record = OirType::Struct { fields: vec![OirField::new("key", OirType::String)].into(), additional: None };
+        let named = |_: &str| None;
+        let typed = with_message_keys(&lit(serde_json::json!({ "key": ["if", "@e.f", "panel:a", "panel:b"] })), string_record.clone(), &slot, &named);
+        let OirType::Struct { fields, .. } = typed else { panic!("a record") };
+        assert_eq!(fields[0].field_type, OirType::MessageKey);
+        let plain = with_message_keys(&lit(serde_json::json!({ "key": ["if", "@e.f", "panel:a", "b"] })), string_record, &slot, &named);
+        let OirType::Struct { fields, .. } = plain else { panic!("a record") };
+        assert_eq!(fields[0].field_type, OirType::String, "control: a plain branch stays a string");
     }
 
     fn empty_program() -> OrbitalSchema {

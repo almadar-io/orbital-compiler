@@ -1378,7 +1378,7 @@ pub(crate) fn resolve_orbital_reference(
         .iter()
         .flatten()
         .map(String::as_str)
-        .filter(|e| e.starts_with('/'))
+        .filter(|e| e.starts_with('/') || e.is_empty())
         .collect();
     reopen_overridden_forwards(&mut kept, obj.config.as_ref());
     // Snapshot every kept trait's declared config, keyed by its FINAL
@@ -1571,7 +1571,7 @@ pub(crate) fn resolve_orbital_reference(
                 continue;
             };
             let route = page_def.is_route();
-            if route && omitted_pages.contains(page_def.path.as_str()) {
+            if (route || page_def.path.is_empty()) && omitted_pages.contains(page_def.path.as_str()) {
                 continue;
             }
             let mut pd = page_def.clone();

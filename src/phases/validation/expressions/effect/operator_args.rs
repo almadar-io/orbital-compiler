@@ -379,6 +379,17 @@ fn report(
                 format!("`({function} …)` argument {position} is a {actual}, but `{function}` combines booleans only: {call}"),
                 "Make the operand a boolean (a comparison, `(validate/required x)`); `and`/`or` are not a coalesce, so use `(default x fallback)` to supply a value for a missing one".to_string(),
             ),
+            Mismatch::Type { expected, actual } if expected.starts_with(crate::type_infer::DISJOINT_EXPECTED) => {
+                result.add_error(
+                    ValidationError::error(
+                        ErrorCode::ComparisonOperandsDisjoint,
+                        path,
+                        format!("`({function} …)` compares {expected} with {actual}, which share no value, so it is decided before it runs: {call}"),
+                    )
+                    .with_suggestion("Compare against a value the other side can hold, or drop the dead branch"),
+                );
+                continue;
+            }
             Mismatch::Type { expected, actual } if expected.starts_with("an optional value") => (
                 format!("`({function} …)` argument {position} is a {actual}, which is never null, but {expected}: {call}"),
                 "Compare a value that can be null (`T?`), or drop the null comparison: a value of a present type needs no presence check".to_string(),

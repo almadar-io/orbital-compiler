@@ -2024,7 +2024,8 @@ pub(crate) fn declared_list_types(
         if !binding
             && (matches!(value, SExpression::Array(_)) != list_type
                 || (!crate::phases::validation::effect::needs_declaration(&ty)
-                    && !literal_reads_narrower(&ty)))
+                    && !literal_reads_narrower(&ty)
+                    && !ty.is_optional()))
         {
             continue;
         }
@@ -4154,6 +4155,79 @@ mod literal_list_tests {
             matches!(&declared, orbital_core_base::ir::OirType::Array { inner } if matches!(**inner, orbital_core_base::ir::OirType::Union { .. })),
             "{declared:?}"
         );
+    }
+
+    fn slides_trait(item_type: &str) -> TraitDefinition {
+        from_json_value(&serde_json::json!({
+            "name": "Deck",
+            "config": { "slides": {
+                "type": format!("[{item_type}]"),
+                "items": { "type": item_type },
+                "default": [
+                    { "type": "stack", "children": [{ "type": "progress-bar", "value": 78 }] },
+                    { "type": "stack", "children": [{ "type": "typography", "content": "x" }, { "type": "progress-bar", "value": 7.8 }] }
+                ]
+            } },
+            "stateMachine": {
+                "states": [{ "name": "idle", "isInitial": true }],
+                "transitions": [{ "from": "idle", "to": "idle", "event": "RUN", "effects": [["set", "@entity.n", ["array/len", "@config.slides"]]] }]
+            }
+        }))
+        .expect("trait")
+    }
+
+    #[test]
+    fn a_trait_list_knob_read_by_an_operator_keeps_its_declared_type() {
+        let mut t = slides_trait("trait");
+        apply_inline_config_defaults(&mut t, &mut Vec::new());
+        let effect = serde_json::to_value(first_effect(&t)).unwrap();
+        let arg = &effect[2][1];
+        assert_eq!(arg[0], "let", "{effect}");
+        assert!(arg[1][0][2].is_string(), "the binding declares its type: {effect}");
+    }
+
+    fn spring_trait(nullable: bool) -> TraitDefinition {
+        from_json_value(&serde_json::json!({
+            "name": "Material",
+            "config": { "spring": {
+                "type": "object",
+                "nullable": nullable,
+                "default": { "stiffness": 90, "damping": 20 },
+                "properties": {
+                    "stiffness": { "name": "stiffness", "type": "number", "required": true },
+                    "damping": { "name": "damping", "type": "number", "required": true }
+                }
+            } },
+            "stateMachine": {
+                "states": [{ "name": "idle", "isInitial": true }],
+                "transitions": [{ "from": "idle", "to": "idle", "event": "RUN", "effects": [["set", "@entity.n", ["if", ["!=", "@config.spring", null], 1, 0]]] }]
+            }
+        }))
+        .expect("trait")
+    }
+
+    #[test]
+    fn an_optional_record_knob_tested_against_null_keeps_its_declared_type() {
+        let mut t = spring_trait(true);
+        apply_inline_config_defaults(&mut t, &mut Vec::new());
+        let effect = serde_json::to_string(&first_effect(&t)).unwrap();
+        assert!(effect.contains("knob_spring"), "{effect}");
+    }
+
+    #[test]
+    fn control_a_required_record_knob_tested_against_null_stays_the_literal() {
+        let mut t = spring_trait(false);
+        apply_inline_config_defaults(&mut t, &mut Vec::new());
+        let effect = serde_json::to_string(&first_effect(&t)).unwrap();
+        assert!(!effect.contains("knob_spring"), "{effect}");
+    }
+
+    #[test]
+    fn control_a_plain_list_knob_read_by_an_operator_is_the_literal() {
+        let mut t = slides_trait("string");
+        apply_inline_config_defaults(&mut t, &mut Vec::new());
+        let effect = serde_json::to_value(first_effect(&t)).unwrap();
+        assert_ne!(effect[2][1][0], "let", "{effect}");
     }
 
     #[test]

@@ -484,6 +484,45 @@ fn control_without_the_page_omit_the_page_stays() {
     assert!(paths.iter().any(|p| p == "/mine"), "{paths:?}");
 }
 
+fn inline_with_protocol_page(omit: &str) -> OrbitalSchema {
+    let dir = tempfile::TempDir::new().expect("temp dir");
+    let upstream = UPSTREAM.replace(
+        r#""pages": ["#,
+        r#""pages": [ { "name": "ItemApi", "path": "", "protocol": "http", "address": { "host": "0.0.0.0", "port": 8080, "path": "/" }, "traits": [ { "ref": "ItemRules" } ] },"#,
+    );
+    std::fs::write(dir.path().join("upstream.orb"), upstream).expect("write upstream");
+    let consumer_path = dir.path().join("consumer.orb");
+    std::fs::write(&consumer_path, consumer(omit)).expect("write consumer");
+    let mut schema = parse_file(&consumer_path).expect("consumer parses");
+    inline_schema(&mut schema, &InlineConfig::default(), Some(&consumer_path))
+        .expect("inline succeeds");
+    schema
+}
+
+fn protocol_page_count(schema: &OrbitalSchema) -> usize {
+    schema.orbitals[0]
+        .pages
+        .iter()
+        .flatten()
+        .filter(|p| matches!(p, orbital_core_base::schema::PageRef::Inline(pd) if !pd.is_route()))
+        .count()
+}
+
+#[test]
+fn omit_of_an_empty_path_drops_the_boot_page() {
+    assert_eq!(protocol_page_count(&inline_with_protocol_page(r#""""#)), 0);
+}
+
+#[test]
+fn control_without_the_empty_path_omit_the_boot_page_stays() {
+    assert_eq!(protocol_page_count(&inline_with_protocol_page("")), 1);
+    assert_eq!(
+        protocol_page_count(&inline_with_protocol_page(r#""/items""#)),
+        1,
+        "omitting a route leaves the boot page"
+    );
+}
+
 fn page_trait_refs(schema: &OrbitalSchema) -> Vec<String> {
     schema.orbitals[0]
         .pages

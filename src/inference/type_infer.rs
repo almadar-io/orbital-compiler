@@ -93,6 +93,9 @@ pub struct Diagnostic {
 /// What a call is expected to hold at a position its operator rejects unless non-negative.
 pub const NON_NEGATIVE_WHOLE: &str = "a whole number from 0";
 
+/// Opens the `expected` text of the finding for an equality between two literal sets with no member in common.
+pub const DISJOINT_EXPECTED: &str = "a value that can equal one of";
+
 #[cfg(test)]
 mod test_rejects {
     use std::cell::RefCell;
@@ -641,14 +644,15 @@ impl<'c> Inferer<'c> {
                         _ => None,
                     }
                 }
-                None => self.call("if", &[condition, then_branch, else_branch]),
+                None => keys_join(expr, self.call("if", &[condition, then_branch, else_branch])),
             },
             OirExpr::Call { function, args } if function == "let" => self.infer_let(args),
             OirExpr::Call { function, args } if quoted_scalar(function, args).is_some() => {
                 quoted_scalar(function, args)
             }
             OirExpr::Call { function, args } => {
-                self.call(function, &args.iter().collect::<Vec<_>>())
+                let result = self.call(function, &args.iter().collect::<Vec<_>>());
+                if function == "if" { keys_join(expr, result) } else { result }
             }
             OirExpr::Map {
                 source,
@@ -1114,6 +1118,12 @@ impl<'c> Inferer<'c> {
                     .in_let_scope(args, |body| self.infer_contextual(body, expected, named, expanding))
                     .flatten();
             }
+            // Each branch of an `if` is judged against the slot, so a literal branch keeps its literal type.
+            if let ("if", [_, then_branch, else_branch]) = (function.as_str(), args.as_slice()) {
+                self.infer_contextual(then_branch, expected, named, expanding)?;
+                self.infer_contextual(else_branch, expected, named, expanding)?;
+                return Some(expected.clone());
+            }
         }
         match (expr, expected) {
             (OirExpr::Number { value }, OirType::Integer) if value.fract() == 0.0 => Some(expected.clone()),
@@ -1153,6 +1163,8 @@ impl<'c> Inferer<'c> {
                 }
                 Some(expected.clone())
             }
+            // A render node written where a `trait` slot is declared is the node it embeds.
+            (OirExpr::Object { .. }, OirType::Trait) => Some(expected.clone()),
             (OirExpr::Object { fields }, OirType::Map { key, value }) => {
                 for (name, item) in fields {
                     self.infer_contextual(
@@ -1194,6 +1206,11 @@ impl<'c> Inferer<'c> {
             }
             _ => {
                 let actual = self.infer(expr)?;
+                // An `SExpr` slot holds anything, null included: a member that may be absent fits it.
+                let actual = match actual {
+                    OirType::Optional { inner } if matches!(expected, OirType::SExpr) && matches!(*inner, OirType::SExpr) => *inner,
+                    other => other,
+                };
                 orbital_core_base::type_compat::checked_sub_with_named(
                     &actual, expected, &resolve,
                 )?;
@@ -1531,6 +1548,38 @@ impl<'c> Inferer<'c> {
     }
 
     /// `=` and `!=` against the null literal: only an optional value (or one that holds anything, `SExpr`) can be null.
+    /// An equality between two literal sets with no member in common is decided before it runs. Two bare literals are
+    /// a knob the inliner already decided, never an authoring mistake.
+    fn disjoint_comparison(&self, name: &str, args: &[&OirExpr], arg_types: &[Option<OirType>]) {
+        let [left, right] = args else { return };
+        if matches!((left, right), (OirExpr::String { .. }, OirExpr::String { .. })) {
+            return;
+        }
+        // Read without the guard's narrowing: a template shared by several guarded arms compares every case it renders.
+        let unnarrowed = Inferer::new(self.ctx);
+        let side = |expr: &OirExpr, at: usize| match expr {
+            OirExpr::String { value } => Some(OirType::Enum { name: format!("\"{value}\"") }),
+            _ => arg_types.get(at).cloned().flatten().and(unnarrowed.infer(expr)).map(|ty| self.unfold(ty)),
+        };
+        let (Some(l), Some(r)) = (side(left, 0), side(right, 1)) else { return };
+        if l.is_optional() && r.is_optional() {
+            return;
+        }
+        if !orbital_core_base::type_compat::literal_sets_never_equal(&l, &r) {
+            return;
+        }
+        self.diagnostics.borrow_mut().push(Diagnostic {
+            function: name.to_string(),
+            index: 1,
+            mismatch: Mismatch::Type {
+                expected: format!("{DISJOINT_EXPECTED} {}", orbital_core_base::signature::describe_type(&l)),
+                actual: orbital_core_base::signature::describe_type(&r),
+            },
+            expression: printed(name, args),
+            argument: printed_arg(args.get(1)),
+        });
+    }
+
     fn null_comparison(&self, name: &str, args: &[&OirExpr], arg_types: &[Option<OirType>]) {
         let [left, right] = args else { return };
         let other = match (matches!(left, OirExpr::Null), matches!(right, OirExpr::Null)) {
@@ -1941,6 +1990,9 @@ impl<'c> Inferer<'c> {
         }
         if matches!(name_fn, "=" | "!=") {
             self.null_comparison(name_fn, args, &arg_types);
+        }
+        if matches!(name_fn, "=" | "==" | "!=") {
+            self.disjoint_comparison(name_fn, args, &arg_types);
         }
         self.void
             .set(sound && (signature.returns_void() || signature.result_is_void(&bindings)));
@@ -3282,6 +3334,21 @@ fn is_ordering(name: &str) -> bool {
     matches!(name, "<" | "<=" | ">" | ">=")
 }
 
+/// An `if` whose branches are each a key the lowering qualified (or such an `if`) is a `MessageKey`, the join of its branches.
+fn keys_join(expr: &OirExpr, result: Option<OirType>) -> Option<OirType> {
+    fn is_key(expr: &OirExpr) -> bool {
+        match expr {
+            OirExpr::String { value } => orbital_core_base::messages::is_qualified_key(value),
+            other => conditional_parts(other)
+                .is_some_and(|(_, then_branch, else_branch)| is_key(then_branch) && is_key(else_branch)),
+        }
+    }
+    match result {
+        Some(OirType::String) if is_key(expr) => Some(OirType::MessageKey),
+        other => other,
+    }
+}
+
 /// The condition and branches of an `if`, however it was lowered.
 fn conditional_parts(expr: &OirExpr) -> Option<(&OirExpr, &OirExpr, &OirExpr)> {
     match expr {
@@ -4027,6 +4094,15 @@ mod tests {
         assert_eq!(infer_oir_expr_type(&expr, &context), Some(optional));
         let narrowed = checked_local(entity(&["maybe"]), OirType::Number);
         assert!(!check_oir_expr(&narrowed, &context).is_empty());
+    }
+
+    #[test]
+    fn a_member_that_may_be_absent_fits_a_declared_sexpr() {
+        let context = Row(vec![("held", OirType::optional(OirType::SExpr)), ("count", OirType::optional(OirType::Number))]);
+        let held = checked_local(entity(&["held"]), OirType::SExpr);
+        assert!(check_oir_expr(&held, &context).is_empty(), "an SExpr holds null, so the optional member fits");
+        let count = checked_local(entity(&["count"]), OirType::Number);
+        assert!(!check_oir_expr(&count, &context).is_empty(), "control: an optional number still needs a default");
     }
 
     #[test]
@@ -5017,6 +5093,33 @@ mod tests {
         assert!(admits(&guarded("panel:sound"), &slot, None, &NoCtx), "a key the lowering qualified, under a conditional");
         assert!(!admits(&guarded("sound"), &slot, None, &NoCtx), "control: an unqualified string is no key");
         assert!(!admits(&text("panel:sound"), &OirType::Number, None, &NoCtx), "control: other slots are unchanged");
+    }
+
+    #[test]
+    fn an_equality_with_no_value_in_common_is_refused() {
+        let row = Row(vec![("kind", OirType::Enum { name: "\"refused\" | \"io\"".into() })]);
+        let equality = |op: &str, literal: &str| lowered(serde_json::json!([op, "@entity.kind", literal]));
+        for op in ["=", "!="] {
+            let found = check_oir_expr(&equality(op, "unconfigured"), &row);
+            assert_eq!(found.len(), 1, "{op}: {found:?}");
+            assert!(matches!(&found[0].mismatch, Mismatch::Type { expected, .. } if expected.starts_with(DISJOINT_EXPECTED)));
+        }
+        assert!(check_oir_expr(&equality("=", "io"), &row).is_empty(), "control: a member of the set");
+        let open = Row(vec![("kind", OirType::String)]);
+        assert!(check_oir_expr(&equality("=", "unconfigured"), &open).is_empty(), "control: an open string");
+    }
+
+    #[test]
+    fn an_if_of_two_qualified_keys_is_a_message_key() {
+        let flag = || checked_local(OirExpr::Bool { value: true }, OirType::Boolean);
+        let pick = |a: &str, b: &str| call("if", vec![flag(), text(a), text(b)]);
+        assert_eq!(infer_oir_expr_type(&pick("panel:a", "panel:b"), &NoCtx), Some(OirType::MessageKey));
+        assert_eq!(
+            infer_oir_expr_type(&call("if", vec![flag(), pick("panel:a", "panel:b"), text("panel:c")]), &NoCtx),
+            Some(OirType::MessageKey),
+            "nested"
+        );
+        assert_eq!(infer_oir_expr_type(&pick("panel:a", "plain"), &NoCtx), Some(OirType::String), "control: a plain branch keeps it a string");
     }
 
     #[test]
@@ -7145,6 +7248,26 @@ mod tests {
         let Some(OirType::Struct { fields, .. }) = infer_oir_expr_type(&lowered(capsule()), &row) else { panic!("a record") };
         let outline = fields.iter().find(|f| f.name == "outline").expect("the outline field");
         assert!(matches!(outline.field_type, OirType::Optional { .. }), "a decided null keeps the other branch's type: {outline:?}");
+    }
+
+    #[test]
+    fn a_comparison_a_guard_already_decided_is_not_reported_as_disjoint() {
+        let row = ExactRow(Row(vec![("kind", OirType::Enum { name: "\"a\" | \"b\"".to_string() })]));
+        let guard = lowered(serde_json::json!(["==", "@entity.kind", "a"]));
+        let shared = lowered(serde_json::json!(["==", "@entity.kind", "b"]));
+        assert!(check_oir_expr_under(&shared, Some(&guard), &row).is_empty(), "a template shared by guarded arms compares every case");
+        let outside = lowered(serde_json::json!(["==", "@entity.kind", "c"]));
+        assert!(!check_oir_expr_under(&outside, None, &row).is_empty(), "control: a value the field can never hold is reported");
+    }
+
+    #[test]
+    fn an_if_of_two_member_literals_fits_a_literal_union_slot() {
+        let row = ExactRow(Row(vec![("on", OirType::Boolean)]));
+        let slot = OirType::Enum { name: "\"a\" | \"b\"".to_string() };
+        let fits = lowered(serde_json::json!(["if", "@entity.on", "a", "b"]));
+        assert!(admits(&fits, &slot, None, &row));
+        let misses = lowered(serde_json::json!(["if", "@entity.on", "a", "c"]));
+        assert!(!admits(&misses, &slot, None, &row), "control: a branch outside the union is refused");
     }
 
     #[test]

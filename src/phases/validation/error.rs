@@ -227,6 +227,9 @@ pub enum ErrorCode {
     /// the compiled TypeScript does not typecheck, and Rust compares kinds —
     /// the paths disagree. Convert one side so both are the same kind.
     ComparisonOperandTypeMismatch,
+    /// An equality (`=`, `!=`) whose two sides are literal types with no member in common (`@payload.kind` of
+    /// `"a" | "b"` against `"c"`): the comparison is decided before it runs, so a branch on it is dead code.
+    ComparisonOperandsDisjoint,
     /// An operator argument whose static type contradicts the type the operator
     /// table declares for its position — `(str/upper @entity.count)` with
     /// `count: number`, `(+ "a" 1)`. Both evaluators raise the same typed
@@ -453,6 +456,7 @@ impl ErrorCode {
             ErrorCode::RowLiteralMissingRequired => "ORB_X_ROW_LITERAL_MISSING_REQUIRED",
             ErrorCode::SetReturnTypeMismatch => "ORB_X_SET_RETURN_TYPE_MISMATCH",
             ErrorCode::ComparisonOperandTypeMismatch => "ORB_X_COMPARISON_OPERAND_TYPE_MISMATCH",
+            ErrorCode::ComparisonOperandsDisjoint => "ORB_X_COMPARISON_OPERANDS_DISJOINT",
             ErrorCode::OperatorArgTypeMismatch => "ORB_X_OPERATOR_ARG_TYPE_MISMATCH",
             ErrorCode::ObjectPathUndeclared => "ORB_OBJECT_PATH_UNDECLARED",
             ErrorCode::OperatorArgUndetermined => "ORB_X_OPERATOR_ARG_UNDETERMINED",
@@ -564,6 +568,7 @@ impl ErrorCode {
             | ErrorCode::RowLiteralMissingRequired
             | ErrorCode::SetReturnTypeMismatch
             | ErrorCode::ComparisonOperandTypeMismatch
+            | ErrorCode::ComparisonOperandsDisjoint
             | ErrorCode::OperatorArgTypeMismatch
             | ErrorCode::ObjectPathUndeclared
             | ErrorCode::OperatorArgUndetermined
