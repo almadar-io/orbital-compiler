@@ -618,6 +618,8 @@ pub enum ReferenceKind {
     Trait,
     Orbital,
     Uses,
+    /// A `uses` of a spec file: its declaration is the spec orbital whose obligations bind the composer.
+    Spec,
 }
 
 /// The reference node as the author wrote it, before any override is applied.
@@ -3052,8 +3054,25 @@ fn inline_orbital(
         let mut obligations: Vec<ExpectDeclaration> = Vec::new();
         for use_decl in orbital.uses.iter().flatten() {
             if let Some(entry) = ctx.aliases.get(&use_decl.alias) {
-                for spec in entry.orbitals.iter().filter(|o| o.is_spec()) {
+                for (index, spec) in entry.orbitals.iter().enumerate().filter(|(_, o)| o.is_spec()) {
                     obligations.extend(spec.expects.iter().flatten().cloned());
+                    if let (true, Some(file)) = (ctx.collect_references, entry.source_path.clone()) {
+                        ctx.reference_pairs.borrow_mut().push(ReferencePair {
+                            kind: ReferenceKind::Spec,
+                            alias: use_decl.alias.clone(),
+                            name: spec.name.clone(),
+                            path: match orbital_index {
+                                Some(i) => format!("orbitals[{i}]"),
+                                None => format!("orbitals[name={}]", orbital.name),
+                            },
+                            call_site: ReferenceCallSite::Uses(use_decl.clone()),
+                            declaration: ReferenceDeclaration::Orbital(OrbitalDeclaration::new(
+                                std::rc::Rc::clone(&entry.orbitals),
+                                index,
+                                file,
+                            )),
+                        });
+                    }
                 }
             }
         }

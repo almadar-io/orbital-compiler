@@ -565,3 +565,26 @@ fn a_mount_naming_an_imported_trait_follows_the_prefix_once() {
     // control: a sibling mount keeps its name
     assert!(refs.iter().any(|r| r == "MemberView"), "{refs:?}");
 }
+
+fn inline_consumer(consumer_text: String) -> OrbitalSchema {
+    let dir = tempfile::TempDir::new().expect("temp dir");
+    std::fs::write(dir.path().join("upstream.orb"), UPSTREAM).expect("write upstream");
+    let consumer_path = dir.path().join("consumer.orb");
+    std::fs::write(&consumer_path, consumer_text).expect("write consumer");
+    let mut schema = parse_file(&consumer_path).expect("consumer parses");
+    inline_schema(&mut schema, &InlineConfig::default(), Some(&consumer_path))
+        .expect("inline succeeds");
+    schema
+}
+
+#[test]
+fn a_child_of_an_omitted_view_the_consumer_still_embeds_stays() {
+    let text = consumer(r#""ItemView""#).replace(
+        r#""children": ["@trait.ItemRules", "@trait.MemberView"]"#,
+        r#""children": ["@trait.ItemRules", "@trait.MemberView", "@trait.ItemViewChild"]"#,
+    );
+    assert!(text.contains("@trait.ItemViewChild"), "fixture rewrite applied");
+    let names = trait_names(&inline_consumer(text));
+    assert!(names.contains(&"SwapItemViewChild".to_string()), "{names:?}");
+    assert!(!names.contains(&"SwapItemView".to_string()), "the omitted view itself still leaves: {names:?}");
+}
