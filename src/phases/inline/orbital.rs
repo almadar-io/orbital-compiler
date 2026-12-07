@@ -677,6 +677,20 @@ pub(crate) fn resolve_orbital_reference(
     // render children, which the emitter also mounts on the page): a kept
     // trait whose every embedder is removed is removed too — to a fixed point.
     if !removed_names.is_empty() {
+        // The consumer's own traits embed by upstream or final name; a trait they embed is never orphaned.
+        let prefix = import_prefix(&local_name, obj);
+        let consumer_embeds: HashSet<String> = orbital
+            .traits
+            .iter()
+            .filter_map(|tr| match tr {
+                TraitReference::Inline(td) => Some(embedded_trait_refs_of(td)),
+                _ => None,
+            })
+            .flatten()
+            .collect();
+        let embedded_by_consumer = |name: &str| {
+            consumer_embeds.contains(name) || consumer_embeds.contains(&format!("{prefix}{name}"))
+        };
         loop {
             let mut embedders: orbital_core_base::collections::IndexMap<String, Vec<String>> = orbital_core_base::collections::IndexMap::new();
             for tr in &upstream.traits {
@@ -690,9 +704,10 @@ pub(crate) fn resolve_orbital_reference(
             let orphaned: Vec<String> = kept
                 .iter()
                 .filter(|td| {
-                    embedders
-                        .get(&td.name)
-                        .is_some_and(|es| es.iter().all(|e| removed_names.contains(e)))
+                    !embedded_by_consumer(&td.name)
+                        && embedders
+                            .get(&td.name)
+                            .is_some_and(|es| es.iter().all(|e| removed_names.contains(e)))
                 })
                 .map(|td| td.name.clone())
                 .collect();
