@@ -774,7 +774,12 @@ fn primitive_event_compat(declared: &str, actual: &str) -> bool {
     // `entity`/`relation` arm below.
     if d == "@entity" || a == "@entity" {
         let other = if d == "@entity" { a } else { d };
-        return other == "@entity" || other == "object" || other == "json" || other == "string";
+        // An entity named by the file but not inlined in it (a bare `entity X` import) keeps its name here.
+        let names_an_entity = orbital_core_base::type_compat::short_type_name(other)
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_uppercase());
+        return other == "@entity" || other == "object" || other == "json" || other == "string" || names_an_entity;
     }
     // A quoted program / expression: the registry kind `sexpr` is the `.lolo` `SExpr` type.
     if d == "SExpr" || a == "SExpr" {

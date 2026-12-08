@@ -36,6 +36,7 @@ mod multi_instance_explicit_companion;
 mod nav_entries;
 mod nested_config_forward;
 mod node_field_validation;
+mod row_payload_entity_name;
 mod nominalize_phase;
 mod notify_retired_validation;
 mod orbital_import;
