@@ -531,6 +531,7 @@ mod tests {
     fn reference_trait(reference: &str) -> TraitReference {
         TraitReference::Reference {
             dispatch: None,
+            owner: None,
             type_args: None,
             id: None,
             reference: Some(reference.to_string()),

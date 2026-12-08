@@ -3410,6 +3410,7 @@ fn mount_pulled_receivers(orbital: &mut Orbital, receiver_mounts: &[(String, Str
             if mounts_owner && !mounts_receiver {
                 mounted.push(TraitReference::Reference {
                     dispatch: None,
+                    owner: None,
                     id: None,
                     reference: Some(receiver.clone()),
                     name: None,
@@ -4782,6 +4783,7 @@ mod tests {
         use orbital_core_base::schema::StateMachine;
         TraitDefinition { dropped_listens: None,
             dispatch: None,
+            owner: None,
             effect_row: None,
             type_params: None,
             type_args: None,
@@ -5157,6 +5159,7 @@ mod tests {
     fn modal_ref(name_override: Option<&str>, linked_entity: Option<&str>) -> TraitReference {
         TraitReference::Reference {
             dispatch: None,
+            owner: None,
             type_args: None,
             id: None,
             reference: Some("Modal.traits.ModalRecordModal".to_string()),
@@ -6332,6 +6335,7 @@ mod tests {
         };
         let mut trait_def = TraitDefinition { dropped_listens: None,
             dispatch: None,
+            owner: None,
             effect_row: None,
             type_params: None,
             type_args: None,
@@ -6605,6 +6609,7 @@ mod tests {
         };
         let mut trait_def = TraitDefinition { dropped_listens: None,
             dispatch: None,
+            owner: None,
             effect_row: None,
             type_params: None,
             type_args: None,
@@ -6904,6 +6909,7 @@ mod tests {
 
         let mut trait_def = TraitDefinition { dropped_listens: None,
             dispatch: None,
+            owner: None,
             effect_row: None,
             type_params: None,
             type_args: None,
@@ -8295,6 +8301,7 @@ mod tests {
         };
         let trait_ref = TraitReference::Reference {
             dispatch: None,
+            owner: None,
             type_args: None,
             id: None,
             reference: Some("Pickup.traits.Pickup".to_string()),
@@ -8962,6 +8969,7 @@ mod tests {
     fn toolkit_trait_ref(name: &str, linked_entity: Option<&str>) -> TraitReference {
         TraitReference::Reference {
             dispatch: None,
+            owner: None,
             type_args: None,
             id: None,
             reference: Some(format!("Toolkit.traits.{name}")),
@@ -9583,6 +9591,7 @@ mod tests {
     fn refs_trait_ref(name: &str, linked_entity: Option<&str>) -> TraitReference {
         TraitReference::Reference {
             dispatch: None,
+            owner: None,
             type_args: None,
             id: None,
             reference: Some(format!("Refs.traits.{name}")),
@@ -9961,6 +9970,7 @@ mod tests {
     fn board_trait_ref(name: &str, local_name: &str) -> TraitReference {
         TraitReference::Reference {
             dispatch: None,
+            owner: None,
             type_args: None,
             id: None,
             reference: Some(format!("Board.traits.{name}")),

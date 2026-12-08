@@ -805,6 +805,7 @@ pub(crate) fn resolve_orbital_reference(
             )?;
             apply_post_subst_overrides_to_trait(td, ov.listens.as_ref(), ov.emits_scope.as_ref())?;
             td.dispatch = ov.dispatch.or(td.dispatch);
+            td.owner = ov.owner.or(td.owner);
             if let Some(config) = ov.config.as_ref() {
                 overridden_knobs.push((name.clone(), config.keys().cloned().collect()));
             }
@@ -1705,6 +1706,7 @@ pub(crate) fn resolve_orbital_reference(
                     }
                     traits.push(TraitReference::Reference {
                         dispatch: None,
+                        owner: None,
                         reference: Some(name.clone()),
                         ref_id: None,
                         id: None,
@@ -3548,16 +3550,51 @@ mod tests {
     fn an_import_traits_override_sets_the_named_traits_dispatch_only() {
         use orbital_core_base::schema::DispatchMode;
         let (orbital, _) = resolve_with_trait_modes(&[
-            ("A", DispatchMode::Optimistic),
+            ("A", DispatchMode::Client),
             ("C", DispatchMode::Server),
         ]);
-        assert_eq!(kept_trait(&orbital, "LocalA").dispatch, Some(DispatchMode::Optimistic));
+        assert_eq!(kept_trait(&orbital, "LocalA").dispatch, Some(DispatchMode::Client));
         assert_eq!(kept_trait(&orbital, "LocalB").dispatch, None, "an unnamed trait is untouched");
         assert_eq!(
             kept_trait(&orbital, "LocalC").dispatch,
             Some(DispatchMode::Server),
             "the override beats the atom's declared [client]"
         );
+    }
+
+    #[test]
+    fn an_import_traits_override_sets_the_named_traits_owner_only() {
+        use orbital_core_base::schema::StepOwner;
+        let upstream = upstream_orbital(None);
+        let mut ctx = InlineContext::new();
+        ctx.add_alias("Up", &upstream);
+        let mut orbital = consumer_orbital("Local");
+        let obj = OrbitalRefObject {
+            reference: "Up.orbitals.UpOrbital".to_string(),
+            traits: Some(orbital_core_base::collections::IndexMap::from([(
+                "A".to_string(),
+                orbital_core_base::schema::OrbitalRefTraitOverride {
+                    owner: Some(StepOwner::Row),
+                    ..Default::default()
+                },
+            )])),
+            ..Default::default()
+        };
+        resolve_orbital_reference(
+            &mut orbital,
+            &obj,
+            &ctx,
+            &orbital_core_base::collections::IndexMap::new(),
+            &orbital_core_base::collections::IndexMap::new(),
+            &HashMap::new(),
+            None,
+            &mut Vec::new(),
+            None,
+            &mut Vec::new(),
+        )
+        .expect("resolves");
+        assert_eq!(kept_trait(&orbital, "LocalA").owner, Some(StepOwner::Row));
+        assert_eq!(kept_trait(&orbital, "LocalB").owner, None, "control: an unnamed trait is untouched");
     }
 
     #[test]

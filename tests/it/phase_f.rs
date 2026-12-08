@@ -135,6 +135,7 @@ fn schema_for_f1(strict_target_event: &str) -> OrbitalSchema {
 
     let trait_def = TraitDefinition { dropped_listens: None,
         dispatch: None,
+        owner: None,
         effect_row: None,
         type_params: None,
         type_args: None,

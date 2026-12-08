@@ -97,7 +97,7 @@ mod tests {
             declared(
                 "Saves",
                 serde_json::json!([["persist", "update", "Frame", "@entity"]]),
-                Some("optimistic")
+                Some("server")
             ),
             declared("Server", serde_json::json!([["set", "@entity.n", 1]]), None)
         ]));
@@ -116,7 +116,7 @@ mod tests {
             )
         };
         assert_eq!(mode("Pure"), DispatchMode::HybridClientOnly);
-        assert_eq!(mode("Saves"), DispatchMode::RuntimeOptimistic);
+        assert_eq!(mode("Saves"), DispatchMode::PersistedAwaited, "control: a declared server trait awaits the server");
         assert_eq!(mode("Server"), DispatchMode::PersistedAwaited, "control: no declared mode runs on the server");
     }
 }

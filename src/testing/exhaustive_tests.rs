@@ -1054,6 +1054,7 @@ mod tests {
             declared_config_schema: None,
             declared_config_defaults: None,
             dispatch: None,
+            owner: None,
         }
     }
 

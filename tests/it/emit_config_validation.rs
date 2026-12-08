@@ -94,6 +94,7 @@ fn schema_with_effects(
 
     let trait_def = TraitDefinition { dropped_listens: None,
         dispatch: None,
+        owner: None,
         effect_row: None,
         type_params: None,
         type_args: None,

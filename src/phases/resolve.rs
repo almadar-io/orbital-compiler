@@ -1065,6 +1065,7 @@ impl<'a> Resolver<'a> {
         oir_trait.trait_embed_ids = trait_def.trait_embed_ids.as_ref().map(sorted_id_map);
         oir_trait.source = OirTraitSource::Schema;
         oir_trait.dispatch = trait_def.dispatch;
+        oir_trait.owner = trait_def.owner;
 
         // Find initial state from states with is_initial = true
         let sm = &trait_def.state_machine;
