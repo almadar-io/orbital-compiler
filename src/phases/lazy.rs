@@ -170,6 +170,7 @@ pub fn split_lazy(schema: &mut OrbitalSchema) -> Vec<LazyArtifact> {
                     dispatch_kernel: None,
                     egress: schema.egress.clone(),
                     inbound: schema.inbound.clone(),
+                    hosts: None,
                     os_grants: schema.os_grants.clone(),
                     deployment: None,
                 },

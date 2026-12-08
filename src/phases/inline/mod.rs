@@ -8361,6 +8361,7 @@ mod tests {
             config: None,
     egress: None,
     inbound: None,
+    hosts: None,
     os_grants: None,
     deployment: None,
         }
@@ -9077,6 +9078,7 @@ mod tests {
             config: None,
     egress: None,
     inbound: None,
+    hosts: None,
     os_grants: None,
     deployment: None,
         };
@@ -9196,6 +9198,7 @@ mod tests {
             config: None,
     egress: None,
     inbound: None,
+    hosts: None,
     os_grants: None,
     deployment: None,
         };
@@ -9290,6 +9293,7 @@ mod tests {
             config: None,
     egress: None,
     inbound: None,
+    hosts: None,
     os_grants: None,
     deployment: None,
         };
@@ -9668,6 +9672,7 @@ mod tests {
             config: None,
     egress: None,
     inbound: None,
+    hosts: None,
     os_grants: None,
     deployment: None,
         };
@@ -9756,6 +9761,7 @@ mod tests {
             config: None,
     egress: None,
     inbound: None,
+    hosts: None,
     os_grants: None,
     deployment: None,
         };
@@ -9827,6 +9833,7 @@ mod tests {
             config: None,
             egress: None,
             inbound: None,
+            hosts: None,
             os_grants: None,
             deployment: None,
         };
@@ -10026,6 +10033,7 @@ mod tests {
             config: None,
             egress: None,
             inbound: None,
+            hosts: None,
             os_grants: None,
             deployment: None,
         };
@@ -10165,6 +10173,7 @@ mod tests {
             config: None,
     egress: None,
     inbound: None,
+    hosts: None,
     os_grants: None,
     deployment: None,
         }

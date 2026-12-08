@@ -324,6 +324,7 @@ fn schema_with_config(config: orbital_core_base::collections::IndexMap<String, C
         config: None,
     egress: None,
     inbound: None,
+    hosts: None,
     os_grants: None,
     deployment: None,
     }

@@ -207,6 +207,7 @@ fn schema_with_emit(emit: SExpression, declared: EmitDefinition) -> OrbitalSchem
         config: None,
     egress: None,
     inbound: None,
+    hosts: None,
     os_grants: None,
     deployment: None,
     }

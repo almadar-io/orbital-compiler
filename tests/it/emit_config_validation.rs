@@ -188,6 +188,7 @@ fn schema_with_effects(
         config: None,
     egress: None,
     inbound: None,
+    hosts: None,
     os_grants: None,
     deployment: None,
     }

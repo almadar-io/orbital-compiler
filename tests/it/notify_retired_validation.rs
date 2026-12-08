@@ -153,6 +153,7 @@ fn schema_with_effects(effects: Vec<SExpression>) -> OrbitalSchema {
         config: None,
     egress: None,
     inbound: None,
+    hosts: None,
     os_grants: None,
     deployment: None,
     }

@@ -230,6 +230,7 @@ fn schema_for_f1(strict_target_event: &str) -> OrbitalSchema {
         config: None,
     egress: None,
     inbound: None,
+    hosts: None,
     os_grants: None,
     deployment: None,
     }
