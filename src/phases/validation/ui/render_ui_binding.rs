@@ -36,7 +36,7 @@ use orbital_core_base::schema::{
     ConfigField, EntityDefinition, FieldDefinition, FieldType, PayloadField, SExpression,
     TraitDefinition,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// A resolved binding type expressed in the same vocabulary
 /// `classify_prop_type` produces for literal values, so registry comparisons
@@ -105,6 +105,8 @@ pub struct BindingContext<'a> {
     /// Schema-level entity registry; resolves `linked_entity` to its
     /// `FieldDefinition` list for `@entity.X` field-type queries.
     pub entity_definitions: &'a HashMap<String, EntityDefinition>,
+    /// Every entity name the program declares (inline, auxiliary, expected).
+    pub entity_names: &'a HashSet<String>,
     /// The triggering event's declared payload schema, if known. Set by
     /// the caller from the transition's `event` key — usually by looking
     /// up `state_machine.events[]` or the trait's `listens[]` block. None
@@ -708,7 +710,7 @@ mod tests {
         let entities: HashMap<String, EntityDefinition> = HashMap::new();
         let ctx = BindingContext {
             trait_def: &t,
-            entity_definitions: &entities,
+            entity_definitions: &entities, entity_names: &std::collections::HashSet::new(),
             event_payload: None,
             sibling_trait_names: &[],
         };
@@ -747,7 +749,7 @@ mod tests {
         }];
         let ctx = BindingContext {
             trait_def: &t,
-            entity_definitions: &entities,
+            entity_definitions: &entities, entity_names: &std::collections::HashSet::new(),
             event_payload: Some(&payload),
             sibling_trait_names: &[],
         };
@@ -824,7 +826,7 @@ mod tests {
         );
         let ctx = BindingContext {
             trait_def: &t,
-            entity_definitions: &entities,
+            entity_definitions: &entities, entity_names: &std::collections::HashSet::new(),
             event_payload: None,
             sibling_trait_names: &[],
         };
@@ -845,7 +847,7 @@ mod tests {
         let entities: HashMap<String, EntityDefinition> = HashMap::new();
         let ctx = BindingContext {
             trait_def: &t,
-            entity_definitions: &entities,
+            entity_definitions: &entities, entity_names: &std::collections::HashSet::new(),
             event_payload: None,
             sibling_trait_names: &[],
         };
@@ -923,7 +925,7 @@ mod tests {
         );
         let ctx = BindingContext {
             trait_def: &t,
-            entity_definitions: &entities,
+            entity_definitions: &entities, entity_names: &std::collections::HashSet::new(),
             event_payload: None,
             sibling_trait_names: &[],
         };
@@ -968,7 +970,7 @@ mod tests {
         let entities: HashMap<String, EntityDefinition> = HashMap::new();
         let ctx = BindingContext {
             trait_def: &t,
-            entity_definitions: &entities,
+            entity_definitions: &entities, entity_names: &std::collections::HashSet::new(),
             event_payload: None,
             sibling_trait_names: &[],
         };
@@ -988,7 +990,7 @@ mod tests {
         let siblings = vec!["CmsHubTabs".to_string()];
         let ctx = BindingContext {
             trait_def: &t,
-            entity_definitions: &entities,
+            entity_definitions: &entities, entity_names: &std::collections::HashSet::new(),
             event_payload: None,
             sibling_trait_names: &siblings,
         };
@@ -1031,7 +1033,7 @@ mod tests {
         }];
         let ctx = BindingContext {
             trait_def: &t,
-            entity_definitions: &entities,
+            entity_definitions: &entities, entity_names: &std::collections::HashSet::new(),
             event_payload: Some(&payload),
             sibling_trait_names: &[],
         };

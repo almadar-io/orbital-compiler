@@ -36,6 +36,7 @@ pub(super) fn validate_all_render_ui_bindings(schema: &OrbitalSchema, ctx: &mut 
     // borrow doesn't conflict with the &mut ctx used to add errors.
     // Both reads end at the function boundary; cheap reference, no clone.
     let entity_definitions_snapshot = ctx.entity_definitions.clone();
+    let entity_names_snapshot = ctx.entity_names.clone();
 
     // Collect diagnostics into a local Vec, then drain into ctx after
     // the inner loops — keeps the borrow checker happy without
@@ -83,6 +84,7 @@ pub(super) fn validate_all_render_ui_bindings(schema: &OrbitalSchema, ctx: &mut 
                 let bctx = BindingContext {
                     trait_def,
                     entity_definitions: &entity_definitions_snapshot,
+                    entity_names: &entity_names_snapshot,
                     event_payload,
                     sibling_trait_names: &sibling_trait_names,
                 };
@@ -594,10 +596,14 @@ fn check_event_binding_payload(
                     );
                     let compatible = match &derived {
                         Some((_, ok)) => *ok,
-                        None => primitive_event_compat(
-                            &declared_field.field_type,
-                            &required_field.r#type,
-                        ),
+                        None => {
+                            primitive_event_compat(&declared_field.field_type, &required_field.r#type)
+                                || row_names_a_declared_entity(
+                                    &declared_field.field_type,
+                                    &required_field.r#type,
+                                    bctx.entity_names,
+                                )
+                        }
                     };
                     if !compatible && !type_when_covers_this_field {
                         diagnostics.push(
@@ -745,6 +751,14 @@ fn declared_payload_type_check(
     })
 }
 
+/// A row the pattern sends as `@entity` may be typed by the name of an entity the program declares but does not
+/// inline in this file (a bare `entity X` import or an `expects entity`), which keeps its name instead of its shape.
+fn row_names_a_declared_entity(declared: &str, actual: &str, entity_names: &std::collections::HashSet<String>) -> bool {
+    let (d, a) = (declared.trim_end_matches('!'), actual.trim_end_matches('!'));
+    let named = if a == "@entity" { d } else if d == "@entity" { a } else { return false };
+    entity_names.contains(orbital_core_base::type_compat::short_type_name(named))
+}
+
 fn primitive_event_compat(declared: &str, actual: &str) -> bool {
     let d = declared.trim_end_matches('!');
     let a = actual.trim_end_matches('!');
@@ -774,12 +788,7 @@ fn primitive_event_compat(declared: &str, actual: &str) -> bool {
     // `entity`/`relation` arm below.
     if d == "@entity" || a == "@entity" {
         let other = if d == "@entity" { a } else { d };
-        // An entity named by the file but not inlined in it (a bare `entity X` import) keeps its name here.
-        let names_an_entity = orbital_core_base::type_compat::short_type_name(other)
-            .chars()
-            .next()
-            .is_some_and(|c| c.is_uppercase());
-        return other == "@entity" || other == "object" || other == "json" || other == "string" || names_an_entity;
+        return other == "@entity" || other == "object" || other == "json" || other == "string";
     }
     // A quoted program / expression: the registry kind `sexpr` is the `.lolo` `SExpr` type.
     if d == "SExpr" || a == "SExpr" {
@@ -1244,7 +1253,7 @@ mod control_payload_tests {
 
     fn never_carried(t: &TraitDefinition, node: serde_json::Value) -> Vec<String> {
         let entities = HashMap::new();
-        let ctx = BindingContext { trait_def: t, entity_definitions: &entities, event_payload: None, sibling_trait_names: &[] };
+        let ctx = BindingContext { trait_def: t, entity_definitions: &entities, entity_names: &std::collections::HashSet::new(), event_payload: None, sibling_trait_names: &[] };
         let node: SExpression = from_json_value(&node).expect("pattern");
         let mut out = Vec::new();
         walk_pattern_props(&node, &ctx, "test", &mut out);
@@ -1365,7 +1374,7 @@ mod array_into_record_tests {
         let fields = payload(data_type);
         let ctx = BindingContext {
             trait_def: &t,
-            entity_definitions: &entities,
+            entity_definitions: &entities, entity_names: &std::collections::HashSet::new(),
             event_payload: Some(&fields),
             sibling_trait_names: &[],
         };
@@ -1439,7 +1448,7 @@ mod array_into_record_tests {
         fields[0].entity = None;
         let ctx = BindingContext {
             trait_def: &t,
-            entity_definitions: &entities,
+            entity_definitions: &entities, entity_names: &std::collections::HashSet::new(),
             event_payload: Some(&fields),
             sibling_trait_names: &[],
         };
@@ -1516,7 +1525,7 @@ mod array_into_record_tests {
         let fields = payload(data_type);
         let ctx = BindingContext {
             trait_def: &t,
-            entity_definitions: &entities,
+            entity_definitions: &entities, entity_names: &std::collections::HashSet::new(),
             event_payload: Some(&fields),
             sibling_trait_names: &[],
         };
@@ -1625,7 +1634,7 @@ mod array_into_record_tests {
         let fields = payload(data_type);
         let ctx = BindingContext {
             trait_def: &t,
-            entity_definitions: &entities,
+            entity_definitions: &entities, entity_names: &std::collections::HashSet::new(),
             event_payload: Some(&fields),
             sibling_trait_names: &[],
         };
@@ -1680,7 +1689,7 @@ mod array_element_kind_tests {
         let entities: HashMap<String, EntityDefinition> = HashMap::new();
         let ctx = BindingContext {
             trait_def: t,
-            entity_definitions: &entities,
+            entity_definitions: &entities, entity_names: &std::collections::HashSet::new(),
             event_payload: None,
             sibling_trait_names: &[],
         };

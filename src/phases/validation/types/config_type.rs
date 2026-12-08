@@ -413,6 +413,7 @@ struct ReferenceBindingCtx<'a> {
     trait_def: &'a TraitDefinition,
     schema: &'a OrbitalSchema,
     entity_definitions: &'a HashMap<String, EntityDefinition>,
+    entity_names: &'a std::collections::HashSet<String>,
     /// The record aliases in scope: the orbital's own, then the program's.
     aliases: Vec<&'a std::collections::BTreeMap<String, Vec<PayloadField>>>,
     /// Union of every payload field this trait's own declared events carry.
@@ -617,6 +618,7 @@ fn check_reference_binding_type(
     let render_ctx = BindingContext {
         trait_def: bctx.trait_def,
         entity_definitions: bctx.entity_definitions,
+        entity_names: bctx.entity_names,
         event_payload: Some(&bctx.payload_fields),
         sibling_trait_names: &[],
     };
@@ -719,6 +721,7 @@ pub fn validate_all_config_types(schema: &OrbitalSchema, ctx: &mut ValidationCon
                             trait_def,
                             schema,
                             entity_definitions: &ctx.entity_definitions,
+                            entity_names: &ctx.entity_names,
                             aliases: orbital.types.iter().chain(schema.types.iter()).collect(),
                             payload_fields: trait_own_payload_fields(trait_def),
                         };
