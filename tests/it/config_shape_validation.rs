@@ -236,7 +236,6 @@ fn schema_with_config(config: orbital_core_base::collections::IndexMap<String, C
     };
     let trait_def = TraitDefinition { dropped_listens: None,
         dispatch: None,
-        owner: None,
         effect_row: None,
         type_params: None,
         type_args: None,

@@ -119,7 +119,6 @@ fn schema_with_emit(emit: SExpression, declared: EmitDefinition) -> OrbitalSchem
     };
     let trait_def = TraitDefinition { dropped_listens: None,
         dispatch: None,
-        owner: None,
         effect_row: None,
         type_params: None,
         type_args: None,

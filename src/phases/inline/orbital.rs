@@ -670,6 +670,7 @@ pub(crate) fn resolve_orbital_reference(
     let (primary_final, primary_id) = materialized_primary_entity(&upstream, obj, &local_name)
         .expect("upstream_entity is already Inline (checked above)");
 
+    check_composition_names(&upstream, obj, &name)?;
     // 1. Trim the trait set (omit/only) BEFORE the unconditional prefix —
     // `subs` below only ever maps survivors. Names here are still upstream's.
     let only_closed: Option<HashSet<String>> =
@@ -805,7 +806,6 @@ pub(crate) fn resolve_orbital_reference(
             )?;
             apply_post_subst_overrides_to_trait(td, ov.listens.as_ref(), ov.emits_scope.as_ref())?;
             td.dispatch = ov.dispatch.or(td.dispatch);
-            td.owner = ov.owner.or(td.owner);
             if let Some(config) = ov.config.as_ref() {
                 overridden_knobs.push((name.clone(), config.keys().cloned().collect()));
             }
@@ -1706,7 +1706,6 @@ pub(crate) fn resolve_orbital_reference(
                     }
                     traits.push(TraitReference::Reference {
                         dispatch: None,
-                        owner: None,
                         reference: Some(name.clone()),
                         ref_id: None,
                         id: None,
@@ -2248,6 +2247,27 @@ pub(crate) fn omit_closure(upstream: &Orbital, omit: &[String]) -> HashSet<Strin
     }
     let kept = only_closure(upstream, &roots);
     reached.into_iter().filter(|n| named.contains(n) || !kept.contains(n)).collect()
+}
+
+/// `only`/`omit` entries name traits of the composed orbital (an `omit` entry may also quote a page path); a name
+/// no trait carries is refused with the names the orbital does have.
+fn check_composition_names(upstream: &Orbital, obj: &OrbitalRefObject, orbital: &str) -> Result<(), InlineError> {
+    let names: Vec<&str> = upstream.traits.iter().filter_map(|tr| tr.trait_name()).collect();
+    let lists: [(&'static str, Option<&Vec<String>>); 2] = [("only", obj.only.as_ref()), ("omit", obj.omit.as_ref())];
+    for (list, entries) in lists {
+        for entry in entries.into_iter().flatten() {
+            let is_page = list == "omit" && (entry.starts_with('/') || entry.is_empty());
+            if !is_page && !names.contains(&entry.as_str()) {
+                return Err(InlineError::UnknownCompositionName {
+                    list,
+                    name: entry.clone(),
+                    orbital: orbital.to_string(),
+                    available: names.join(", "),
+                });
+            }
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn only_closure(upstream: &Orbital, only: &[String]) -> HashSet<String> {
@@ -3560,41 +3580,6 @@ mod tests {
             Some(DispatchMode::Server),
             "the override beats the atom's declared [client]"
         );
-    }
-
-    #[test]
-    fn an_import_traits_override_sets_the_named_traits_owner_only() {
-        use orbital_core_base::schema::StepOwner;
-        let upstream = upstream_orbital(None);
-        let mut ctx = InlineContext::new();
-        ctx.add_alias("Up", &upstream);
-        let mut orbital = consumer_orbital("Local");
-        let obj = OrbitalRefObject {
-            reference: "Up.orbitals.UpOrbital".to_string(),
-            traits: Some(orbital_core_base::collections::IndexMap::from([(
-                "A".to_string(),
-                orbital_core_base::schema::OrbitalRefTraitOverride {
-                    owner: Some(StepOwner::Row),
-                    ..Default::default()
-                },
-            )])),
-            ..Default::default()
-        };
-        resolve_orbital_reference(
-            &mut orbital,
-            &obj,
-            &ctx,
-            &orbital_core_base::collections::IndexMap::new(),
-            &orbital_core_base::collections::IndexMap::new(),
-            &HashMap::new(),
-            None,
-            &mut Vec::new(),
-            None,
-            &mut Vec::new(),
-        )
-        .expect("resolves");
-        assert_eq!(kept_trait(&orbital, "LocalA").owner, Some(StepOwner::Row));
-        assert_eq!(kept_trait(&orbital, "LocalB").owner, None, "control: an unnamed trait is untouched");
     }
 
     #[test]

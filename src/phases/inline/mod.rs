@@ -123,6 +123,14 @@ pub enum InlineError {
     #[error("Page '{0}' not found in orbital '{1}'")]
     PageNotFound(String, String),
 
+    #[error("`{list}` names '{name}', and orbital '{orbital}' has no trait of that name; its traits are: {available}")]
+    UnknownCompositionName {
+        list: &'static str,
+        name: String,
+        orbital: String,
+        available: String,
+    },
+
     #[error("Service '{0}' not found in orbital '{1}'")]
     ServiceNotFound(String, String),
 
@@ -1316,7 +1324,6 @@ fn drop_unreferenced_colliding_auxiliaries(schema: &mut OrbitalSchema) {
         // appears anywhere in them we keep the entity, so this can only ever
         // narrow where the analysis is provably complete.
         let traits = &orbital.traits;
-        let traits_blob = std::cell::OnceCell::new();
         aux.retain(|e| {
             let EntityRef::Inline(def) = e else {
                 return true;
@@ -1332,8 +1339,7 @@ fn drop_unreferenced_colliding_auxiliaries(schema: &mut OrbitalSchema) {
             }
             // `retain` KEEPS on true: hold the entity only while something
             // still names it. Unreferenced + colliding is the drop case.
-            let blob = traits_blob.get_or_init(|| serde_json::to_string(traits).unwrap_or_default());
-            let kept = trait_blob_mentions(blob, &def.name);
+            let kept = traits.iter().any(|tr| trait_references_entity(tr, &def.name));
             if !kept {
                 if let (Some(dropped), Some(Some(owner))) = (&def.id, primary_ids.get(&def.name)) {
                     dropped_ids.insert(dropped.clone(), owner.clone());
@@ -1408,12 +1414,42 @@ fn retarget_dropped_entity_ids(schema: &mut OrbitalSchema, dropped_ids: &HashMap
     }
 }
 
-/// Whether a resolved-trait blob names this entity. Matched on the quoted JSON
-/// token so `Task` does not match `TaskDraft`.
-fn trait_blob_mentions(blob: &str, entity: &str) -> bool {
-    blob.contains(&format!("\"{}\"", entity))
-        || blob.contains(&format!("\"{}.", entity))
-        || blob.contains(&format!("@{}.", entity))
+/// Whether a resolved trait carries a typed reference to this entity: its bound entity, an entity operand or binding
+/// in a guard, effect, ensure or tick, a config field's record or default, or an event payload typed by it. A
+/// description or any other prose is not read. A trait still held by reference cannot be told, so it counts as a use.
+fn trait_references_entity(tr: &TraitReference, entity: &str) -> bool {
+    let names = |text: &str| {
+        text == entity
+            || text.strip_prefix('@').unwrap_or(text).strip_prefix(entity).is_some_and(|rest| rest.starts_with('.'))
+    };
+    let in_expr = |e: &orbital_core_base::schema::SExpression| e.any_string(names);
+    let TraitReference::Inline(td) = tr else {
+        return true;
+    };
+    td.linked_entity.as_deref() == Some(entity)
+        || td.entity_ref_ids.as_ref().is_some_and(|ids| ids.contains_key(entity))
+        || td.state_machine.transitions.iter().any(|t| {
+            t.guard.iter().any(in_expr)
+                || t.effects.iter().flatten().any(in_expr)
+                || t.ensures.iter().flatten().any(in_expr)
+        })
+        || td
+            .ticks
+            .iter()
+            .flatten()
+            .any(|k| k.guard.iter().any(in_expr) || k.at.iter().any(in_expr) || k.effects.iter().any(in_expr))
+        || td.config.iter().flat_map(|c| c.values()).any(|f| {
+            f.record.as_deref() == Some(entity) || f.default.as_ref().is_some_and(in_expr)
+        })
+        || td.emits.iter().flat_map(|e| e.iter()).any(|e| {
+            e.payload_schema.iter().flat_map(|p| p.iter()).any(|f| payload_field_typed_by(f, entity))
+        })
+}
+
+fn payload_field_typed_by(field: &orbital_core_base::schema::PayloadField, entity: &str) -> bool {
+    field.field_type.trim_matches(|c| c == '[' || c == ']') == entity
+        || field.properties.iter().flat_map(|p| p.iter()).any(|f| payload_field_typed_by(f, entity))
+        || field.additional_properties.as_deref().is_some_and(|f| payload_field_typed_by(f, entity))
 }
 
 /// Make auto-pulled sibling traits app-unique across orbitals.
@@ -3410,7 +3446,6 @@ fn mount_pulled_receivers(orbital: &mut Orbital, receiver_mounts: &[(String, Str
             if mounts_owner && !mounts_receiver {
                 mounted.push(TraitReference::Reference {
                     dispatch: None,
-                    owner: None,
                     id: None,
                     reference: Some(receiver.clone()),
                     name: None,
@@ -4382,7 +4417,7 @@ mod tests {
             .unwrap()
         };
         let a = serde_json::json!(["=", "@entity.balance", ["-", "@fromEntity.balance", "@payload.amount"]]);
-        let b = serde_json::json!([">=", "@entity.balance", 0.0]);
+        let b = serde_json::json!([">=", "@entity.balance", 0]);
         let mut into = Vec::new();
         merge_expectation(&mut into, edge(serde_json::json!([a.clone()]), false));
         merge_expectation(&mut into, edge(serde_json::json!([a.clone(), b.clone()]), true));
@@ -4783,7 +4818,6 @@ mod tests {
         use orbital_core_base::schema::StateMachine;
         TraitDefinition { dropped_listens: None,
             dispatch: None,
-            owner: None,
             effect_row: None,
             type_params: None,
             type_args: None,
@@ -5159,7 +5193,6 @@ mod tests {
     fn modal_ref(name_override: Option<&str>, linked_entity: Option<&str>) -> TraitReference {
         TraitReference::Reference {
             dispatch: None,
-            owner: None,
             type_args: None,
             id: None,
             reference: Some("Modal.traits.ModalRecordModal".to_string()),
@@ -6335,7 +6368,6 @@ mod tests {
         };
         let mut trait_def = TraitDefinition { dropped_listens: None,
             dispatch: None,
-            owner: None,
             effect_row: None,
             type_params: None,
             type_args: None,
@@ -6609,7 +6641,6 @@ mod tests {
         };
         let mut trait_def = TraitDefinition { dropped_listens: None,
             dispatch: None,
-            owner: None,
             effect_row: None,
             type_params: None,
             type_args: None,
@@ -6909,7 +6940,6 @@ mod tests {
 
         let mut trait_def = TraitDefinition { dropped_listens: None,
             dispatch: None,
-            owner: None,
             effect_row: None,
             type_params: None,
             type_args: None,
@@ -8301,7 +8331,6 @@ mod tests {
         };
         let trait_ref = TraitReference::Reference {
             dispatch: None,
-            owner: None,
             type_args: None,
             id: None,
             reference: Some("Pickup.traits.Pickup".to_string()),
@@ -8969,7 +8998,6 @@ mod tests {
     fn toolkit_trait_ref(name: &str, linked_entity: Option<&str>) -> TraitReference {
         TraitReference::Reference {
             dispatch: None,
-            owner: None,
             type_args: None,
             id: None,
             reference: Some(format!("Toolkit.traits.{name}")),
@@ -9591,7 +9619,6 @@ mod tests {
     fn refs_trait_ref(name: &str, linked_entity: Option<&str>) -> TraitReference {
         TraitReference::Reference {
             dispatch: None,
-            owner: None,
             type_args: None,
             id: None,
             reference: Some(format!("Refs.traits.{name}")),
@@ -9970,7 +9997,6 @@ mod tests {
     fn board_trait_ref(name: &str, local_name: &str) -> TraitReference {
         TraitReference::Reference {
             dispatch: None,
-            owner: None,
             type_args: None,
             id: None,
             reference: Some(format!("Board.traits.{name}")),
@@ -11159,7 +11185,7 @@ mod qualified_local_type_tests {
             json!([["let", [["w", ["array/nth", "@payload.xs", 0], "Badge"]], ["set", "@entity.v", "x"]]]);
         let schema = consume(dir.path(), &[("AtomA", body)], json!(null)).expect("inlines");
         let text = serde_json::to_string(&schema.orbitals[0].traits).expect("json");
-        assert!(text.contains(r#"["w",["array/nth","@payload.xs",0.0],"AtomA::Badge"]"#), "{text}");
+        assert!(text.contains(r#"["w",["array/nth","@payload.xs",0],"AtomA::Badge"]"#), "{text}");
     }
 
     #[test]

@@ -13,7 +13,7 @@ use super::rewrite::{
 use super::InlineError;
 use crate::phases::validation::config_type::config_declared_kind;
 use orbital_core_base::schema::{
-    ConfigField, ConfigProvenanceRecord, DispatchMode, EntityDefinition, EntityRef, FieldType, OrbitalSchema,
+    ConfigField, ConfigProvenanceRecord, EntityDefinition, EntityRef, FieldType, OrbitalSchema,
     PayloadField, SExpression, SourceBehaviorMetadata, TraitDefinition, TraitReference,
 };
 use std::collections::{HashMap, HashSet};
@@ -1753,18 +1753,13 @@ fn inherit_embedder_dispatch(
     traits: &[TraitReference],
     embedder: &str,
 ) {
-    let Some(parent) = traits.iter().find_map(|tr| match tr {
-        TraitReference::Inline(td) if td.name == embedder => Some(td),
-        _ => None,
-    }) else {
+    if child.dispatch.is_some() {
         return;
-    };
-    if child.dispatch.is_none() {
-        child.dispatch = parent.dispatch;
     }
-    if child.owner.is_none() && child.dispatch != Some(DispatchMode::Client) {
-        child.owner = parent.owner;
-    }
+    child.dispatch = traits.iter().find_map(|tr| match tr {
+        TraitReference::Inline(td) if td.name == embedder => td.dispatch,
+        _ => None,
+    });
 }
 
 pub(crate) fn inline_traits(
@@ -2024,7 +2019,6 @@ pub(crate) fn inline_traits(
                 emits_scope: emits_scope_override,
                 type_args: type_args_override,
                 dispatch: call_site_dispatch,
-                owner: call_site_owner,
                 ..
             } => {
                 if let Some(ref_str) = reference {
@@ -2360,10 +2354,9 @@ pub(crate) fn inline_traits(
                                     // already relies on. That pass clears this
                                     // field after consuming it.
                                     trait_def.type_args = type_args_override.clone();
-                                    // Call-site `[client]`/`[server]` overrides the atom's declared dispatch, `[program]`/`[row]` its owner.
+                                    // Call-site `[client]`/`[server]` overrides the atom's declared dispatch.
                                     trait_def.dispatch =
                                         (*call_site_dispatch).or(trait_def.dispatch);
-                                    trait_def.owner = (*call_site_owner).or(trait_def.owner);
                                     owner_subs
                                         .entry(trait_def.name.clone())
                                         .or_default()
@@ -3050,7 +3043,7 @@ mod entity_id_reader_tests {
         SExpression::String(v.to_string().into())
     }
 
-    use orbital_core_base::schema::StepOwner;
+    use orbital_core_base::schema::DispatchMode;
 
     fn named_with(name: &str, dispatch: Option<DispatchMode>) -> TraitDefinition {
         let mut td = trait_rendering_knob("k", "E", None);
@@ -3081,32 +3074,6 @@ mod entity_id_reader_tests {
         assert_eq!(
             embed(Some(DispatchMode::Client), Some(DispatchMode::Server)),
             Some(DispatchMode::Server)
-        );
-    }
-
-    fn embed_owner(
-        parent_owner: Option<StepOwner>,
-        child_dispatch: Option<DispatchMode>,
-        child_owner: Option<StepOwner>,
-    ) -> Option<StepOwner> {
-        let mut parent = named_with("Parent", None);
-        parent.owner = parent_owner;
-        let traits = [TraitReference::Inline(Arc::new(parent))];
-        let mut c = named_with("Child", child_dispatch);
-        c.owner = child_owner;
-        inherit_embedder_dispatch(&mut c, &traits, "Parent");
-        c.owner
-    }
-
-    #[test]
-    fn embed_child_without_owner_takes_the_embedders_owner() {
-        assert_eq!(embed_owner(Some(StepOwner::Program), None, None), Some(StepOwner::Program));
-        assert_eq!(embed_owner(Some(StepOwner::Program), None, Some(StepOwner::Row)), Some(StepOwner::Row));
-        assert_eq!(embed_owner(None, None, None), None, "control: a viewer embedder gives no owner");
-        assert_eq!(
-            embed_owner(Some(StepOwner::Row), Some(DispatchMode::Client), None),
-            None,
-            "control: a client child is the viewer's"
         );
     }
 
@@ -3173,7 +3140,6 @@ mod entity_id_reader_tests {
         });
         TraitDefinition { dropped_listens: None,
             dispatch: None,
-            owner: None,
             effect_row: None,
             type_params: None,
             type_args: None,
@@ -3344,7 +3310,6 @@ mod entity_id_reader_tests {
     fn trait_with_entity_token(token: &str) -> TraitDefinition {
         TraitDefinition { dropped_listens: None,
             dispatch: None,
-            owner: None,
             effect_row: None,
             type_params: None,
             type_args: None,

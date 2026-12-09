@@ -445,6 +445,20 @@ fn control_only_still_drops_what_nothing_kept_embeds() {
     assert!(!names.iter().any(|n| n == "SwapItemView"), "{names:?}");
 }
 
+// G-ORBITAL-COMPILER-017: an `only` entry no trait carries is refused with the names the orbital does have.
+#[test]
+fn only_naming_an_unknown_trait_is_refused_with_the_names_it_has() {
+    let dir = tempfile::TempDir::new().expect("temp dir");
+    std::fs::write(dir.path().join("upstream.orb"), UPSTREAM).expect("write upstream");
+    let consumer_path = dir.path().join("consumer.orb");
+    let consumer = consumer("").replace(r#""omit": [],"#, r#""only": ["NoSuchTrait"],"#);
+    std::fs::write(&consumer_path, consumer).expect("write consumer");
+    let mut schema = parse_file(&consumer_path).expect("consumer parses");
+    let err = inline_schema(&mut schema, &InlineConfig::default(), Some(&consumer_path)).expect_err("an unknown name is refused");
+    let message = err.to_string();
+    assert!(message.contains("NoSuchTrait") && message.contains("ItemRules"), "{message}");
+}
+
 fn inline_with_only(only: &str) -> OrbitalSchema {
     let dir = tempfile::TempDir::new().expect("temp dir");
     std::fs::write(dir.path().join("upstream.orb"), UPSTREAM).expect("write upstream");

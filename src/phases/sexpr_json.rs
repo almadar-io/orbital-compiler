@@ -20,9 +20,10 @@ pub fn sexpr_obj_to_json_map(
 pub fn sexpr_to_json(expr: &SExpression) -> serde_json::Value {
     match expr {
         SExpression::String(s) => serde_json::Value::String(s.clone().into_inner()),
-        SExpression::Number(n) => {
-            serde_json::Value::Number(serde_json::Number::from_f64(*n).unwrap_or(0.into()))
-        }
+        SExpression::Number(n) => match orbital_core_base::value::literal_number(*n) {
+            orbital_core_base::value::Value::Int(i) => serde_json::Value::from(i),
+            _ => serde_json::Value::Number(serde_json::Number::from_f64(*n).unwrap_or(0.into())),
+        },
         SExpression::Bool(b) => serde_json::Value::Bool(*b),
         SExpression::Null => serde_json::Value::Null,
         SExpression::Array(arr) => {

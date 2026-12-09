@@ -1019,17 +1019,17 @@ fn a_composed_atoms_propositions_get_its_config_fold_and_field_renames() {
     let bump = t.state_machine.transitions.iter().find(|tr| tr.event == "BUMP").unwrap();
     assert_eq!(
         json(&bump.effects.as_ref().unwrap()[0]),
-        serde_json::json!(["set", "@entity.total", ["+", "@entity.total", 5.0]]),
+        serde_json::json!(["set", "@entity.total", ["+", "@entity.total", 5]]),
         "the effect beside it is folded and renamed"
     );
     assert_eq!(
         json(&bump.ensures.as_ref().unwrap()[0]),
-        serde_json::json!(["=", "@entity.total", ["+", "@fromEntity.total", 5.0]]),
+        serde_json::json!(["=", "@entity.total", ["+", "@fromEntity.total", 5]]),
         "the @ensures is folded and renamed the same way, @fromEntity included"
     );
     assert_eq!(
         json(t.state_machine.states[0].holds.as_ref().unwrap()),
-        serde_json::json!([">=", "@entity.total", 0.0]),
+        serde_json::json!([">=", "@entity.total", 0]),
         "the @holds follows the field rename"
     );
 }
@@ -1039,7 +1039,7 @@ fn control_an_atom_composed_without_overrides_keeps_its_propositions() {
     let t = composed_count("");
     let bump = t.state_machine.transitions.iter().find(|tr| tr.event == "BUMP").unwrap();
     let ensures = serde_json::to_value(&bump.ensures.as_ref().unwrap()[0]).unwrap();
-    assert_eq!(ensures, serde_json::json!(["=", "@entity.count", ["+", "@fromEntity.count", 1.0]]), "the declared default is folded");
+    assert_eq!(ensures, serde_json::json!(["=", "@entity.count", ["+", "@fromEntity.count", 1]]), "the declared default is folded");
 }
 
 // ---------------------------------------------------------------------------
@@ -1122,19 +1122,19 @@ fn an_atoms_obligations_follow_the_composers_renames() {
     let state = of_kind(&all, "state");
     assert_eq!(state.len(), 1, "only the imported trait's states: {all:#?}");
     assert_eq!(state[0]["traitName"], "Tally");
-    assert_eq!(state[0]["holds"], serde_json::json!([">=", "@entity.total", 0.0]));
+    assert_eq!(state[0]["holds"], serde_json::json!([">=", "@entity.total", 0]));
     let transition = of_kind(&all, "transition");
     assert_eq!(transition.len(), 1, "{all:#?}");
     assert_eq!(transition[0]["traitName"], "Tally");
     assert_eq!(transition[0]["event"], "ADD");
-    assert_eq!(transition[0]["ensures"], serde_json::json!([["=", "@entity.total", ["+", "@fromEntity.total", 1.0]]]));
+    assert_eq!(transition[0]["ensures"], serde_json::json!([["=", "@entity.total", ["+", "@fromEntity.total", 1]]]));
     let event = of_kind(&all, "event");
     assert_eq!((event[0]["traitName"].as_str(), event[0]["event"].as_str()), (Some("Tally"), Some("ADDED")));
     let entity = of_kind(&all, "entity");
     assert_eq!(entity.len(), 1, "{all:#?}");
     assert_eq!(entity[0]["name"], "Tally");
     assert_eq!(entity[0]["shape"][0]["name"], "total");
-    assert_eq!(entity[0]["invariants"], serde_json::json!([[">=", "@entity.total", 0.0]]));
+    assert_eq!(entity[0]["invariants"], serde_json::json!([[">=", "@entity.total", 0]]));
     assert!(of_kind(&all, "page").is_empty(), "a trait reference imports no page, so the atom's page obligation stays with the atom");
     assert_eq!(of_kind(&all, "identity").len(), 1, "control: the identity expectation travels as before");
 }

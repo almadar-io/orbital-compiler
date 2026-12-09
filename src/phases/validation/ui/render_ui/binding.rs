@@ -708,7 +708,7 @@ fn control_carried_fields<'a>(
         .filter(|(_, meta)| meta.payload_for.as_deref() == Some(prop_name))
         .map(|(name, _)| name.as_str())
         .collect();
-    if prop_meta.emit_payload_schema.is_none() && paired.is_empty() {
+    if prop_meta.emit_payload_open || (prop_meta.emit_payload_schema.is_none() && paired.is_empty()) {
         return None;
     }
     let mut carried: std::collections::HashSet<&str> =

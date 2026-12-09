@@ -783,7 +783,6 @@ mod render_ui_pattern_contract_reference_tests {
         ].into());
         TraitDefinition { dropped_listens: None,
             dispatch: None,
-            owner: None,
             effect_row: None,
             type_params: None,
             type_args: None,

@@ -55,7 +55,7 @@
           "type": "relation"
         },
         {
-          "default": 0.0,
+          "default": 0,
           "name": "overtimeHours",
           "type": "number"
         },
@@ -302,7 +302,7 @@
           },
           "extend": [
             {
-              "default": 0.0,
+              "default": 0,
               "name": "overtimeHours",
               "type": "number"
             },

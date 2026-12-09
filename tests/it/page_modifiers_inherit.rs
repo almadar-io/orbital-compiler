@@ -363,7 +363,7 @@ fn a_page_reference_to_a_protocol_page_carries_its_protocol_and_address() {
     let api = page_named(&schema, "Api");
     assert_eq!(api.protocol.as_deref(), Some("http"));
     assert!(!api.is_route());
-    assert_eq!(address_of(api), serde_json::json!({ "host": "0.0.0.0", "port": 8080.0, "path": "/" }));
+    assert_eq!(address_of(api), serde_json::json!({ "host": "0.0.0.0", "port": 8080, "path": "/" }));
 }
 
 #[test]
@@ -374,7 +374,7 @@ fn the_reference_form_overrides_the_address_and_keeps_the_protocol() {
     .expect("inline");
     let api = page_named(&schema, "Api");
     assert_eq!(api.protocol.as_deref(), Some("http"));
-    assert_eq!(address_of(api), serde_json::json!({ "host": "127.0.0.1", "port": 9.0, "path": "/v1" }));
+    assert_eq!(address_of(api), serde_json::json!({ "host": "127.0.0.1", "port": 9, "path": "/v1" }));
 }
 
 #[test]
@@ -430,7 +430,7 @@ fn a_page_address_reading_an_app_config_knob_resolves_to_its_value() {
         "",
         "@config.port",
     ));
-    assert_eq!(address_of(page_named(&schema, "Api"))["port"], serde_json::json!(8081.0));
+    assert_eq!(address_of(page_named(&schema, "Api"))["port"], serde_json::json!(8081));
 }
 
 #[test]
@@ -440,7 +440,7 @@ fn the_orbital_config_wins_over_the_app_config_for_a_page_address() {
         r#""config": { "port": { "type": "number", "default": 9090 } },"#,
         "@config.port",
     ));
-    assert_eq!(address_of(page_named(&schema, "Api"))["port"], serde_json::json!(9090.0));
+    assert_eq!(address_of(page_named(&schema, "Api"))["port"], serde_json::json!(9090));
 }
 
 #[test]

@@ -372,7 +372,7 @@ pub(crate) fn rewrite_identifiers(
 /// this spot" — the `@EntityName[.path]` binding root (boundary-checked so
 /// `@EntityNameOther` never matches candidate `EntityName`: the identifier is
 /// the substring up to the first `.`, so a differently-spelled name can never
-/// partially match), `["fetch", "EntityName", …]`,
+/// partially match), `["fetch", "EntityName", …]`, `["entity/relations", "EntityName"]`,
 /// and `["persist", "create"|"upsert"|"update"|"delete", "EntityName", …]`
 /// (GAP-COMP-11), and the entity of each op tuple a `["persist", "batch", <ops>]`
 /// writes out (a literal list element, or the tuple an `array/map` lambda returns). Shared by the RENAME walk (`rewrite_identifiers_inner`,
@@ -396,7 +396,7 @@ pub(crate) fn visit_entity_slots(expr: &mut SExpression, f: &mut dyn FnMut(&mut 
         SExpression::Array(items) => {
             if let Some(SExpression::String(op)) = items.first() {
                 match op.as_str() {
-                    "fetch" => {
+                    "fetch" | "entity/relations" => {
                         if let Some(SExpression::String(name)) = items.get_mut(1) {
                             f(name);
                         }
@@ -2302,6 +2302,9 @@ fn rewrite_config_bindings_inner(
             // `@config.<knob>`, typed by the knob's declaration: `[]` has no element type of its own. A list with
             // elements types itself and is substituted, as is any literal anywhere else (a render prop, an effect
             // option, a written row).
+            if head_is_config_read(items.first(), config_subs) {
+                items.insert(0, SExpression::String("list".into()));
+            }
             let head = items.first().and_then(|h| h.as_str()).map(str::to_string);
             let is_let = head.as_deref() == Some("let");
             let reads_as_operand = head
@@ -2364,6 +2367,19 @@ fn rewrite_config_bindings_inner(
             }
         }
     }
+}
+
+/// Whether an array's first item is a substituted `@config.<knob>` read: a config read is never an operator
+/// position, so the written array is a list, and the value must not turn it into a call.
+fn head_is_config_read(
+    head: Option<&SExpression>,
+    config_subs: &orbital_core_base::schema::SObject,
+) -> bool {
+    let Some(SExpression::String(s)) = head else {
+        return false;
+    };
+    s.strip_prefix("@config.")
+        .is_some_and(|rest| config_subs.contains_key(rest.split('.').next().unwrap_or(rest)))
 }
 
 /// Whether `expr` is a bare `@config.<knob>` whose value is the empty list.
@@ -3891,6 +3907,22 @@ mod config_self_read_tests {
         let cfg = subs(json!({ "a": ["+", "@config.b", 1], "b": ["+", "@config.a", 1] }));
         rewrite_config_bindings(&mut body, &cfg, &orbital_core_base::schema::SObject::new());
         assert_eq!(body, expr(json!(["+", ["+", ["+", "@config.a", 1], 1], 1])));
+    }
+
+    #[test]
+    fn a_list_headed_by_a_knob_naming_an_operator_stays_a_list() {
+        let mut body = expr(json!(["emit", "GO", { "xs": ["@config.k"] }]));
+        let cfg = subs(json!({ "k": "set" }));
+        rewrite_config_bindings(&mut body, &cfg, &orbital_core_base::schema::SObject::new());
+        assert_eq!(body, expr(json!(["emit", "GO", { "xs": ["list", "set"] }])));
+    }
+
+    #[test]
+    fn a_list_headed_by_a_knob_is_a_list_whatever_the_knob_holds() {
+        let mut body = expr(json!(["emit", "GO", { "xs": ["@config.k", "b"] }]));
+        let cfg = subs(json!({ "k": "wireEvent" }));
+        rewrite_config_bindings(&mut body, &cfg, &orbital_core_base::schema::SObject::new());
+        assert_eq!(body, expr(json!(["emit", "GO", { "xs": ["list", "wireEvent", "b"] }])));
     }
 
     #[test]
@@ -6780,10 +6812,10 @@ mod unchanged_rewrite_tests {
         );
         assert_eq!(
             effects[0][2],
-            json!(["let", [["knob_port", 80.0, "{\"kind\":\"number\"}"]], "@knob_port"]),
+            json!(["let", [["knob_port", 80, "{\"kind\":\"number\"}"]], "@knob_port"]),
             "{effects}"
         );
-        assert_eq!(effects[1], json!(["os/tcp-connect", "literal.test", 80.0, { "key": "d" }]), "control: a literal host stays plain");
+        assert_eq!(effects[1], json!(["os/tcp-connect", "literal.test", 80, { "key": "d" }]), "control: a literal host stays plain");
         assert_eq!(effects[2], json!(["set", "@entity.h", "api.example.test"]), "control: another position reads the plain literal");
     }
 
@@ -6832,7 +6864,7 @@ mod unchanged_rewrite_tests {
         assert_eq!(slot(0)["variants"].as_array().map(Vec::len), Some(2), "{effects}");
         assert_eq!(slot(1), json!({ "kind": "typeref", "name": "HostPart" }), "{effects}");
         assert_eq!(effects[2][1], json!(["str/concat", "c.test", ".x"]), "control: a call that builds the target is not the knob read: {effects}");
-        assert_eq!(effects[3], json!(["os/tcp-connect", "literal.test", 80.0, { "key": "d" }]), "control: a literal host stays plain");
+        assert_eq!(effects[3], json!(["os/tcp-connect", "literal.test", 80, { "key": "d" }]), "control: a literal host stays plain");
     }
 
     #[test]

@@ -675,7 +675,6 @@ mod tests {
     fn empty_trait(name: &str, linked: Option<&str>) -> TraitDefinition {
         TraitDefinition { dropped_listens: None,
             dispatch: None,
-            owner: None,
             effect_row: None,
             type_params: None,
             type_args: None,

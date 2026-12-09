@@ -604,7 +604,6 @@ mod tests {
     fn render_only_trait(name: &str, pattern: SExpression) -> TraitDefinition {
         TraitDefinition { dropped_listens: None,
             dispatch: None,
-            owner: None,
             effect_row: None,
             type_params: None,
             type_args: None,

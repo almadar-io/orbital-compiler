@@ -114,6 +114,27 @@ fn a_referenced_colliding_auxiliary_is_kept() {
 }
 
 #[test]
+fn a_description_that_names_the_auxiliary_does_not_keep_it() {
+    let mut fixture = schema_with_colliding_aux(false);
+    fixture["orbitals"][1]["traits"][0]["description"] = json!("Lists \"Shared\" rows and Shared.id values");
+    let s = inline(fixture);
+    assert!(
+        !aux_names(&s, "ConsumerOrbital").contains(&"Shared".to_string()),
+        "prose is not a reference: only a typed one keeps the colliding auxiliary"
+    );
+}
+
+#[test]
+fn a_persist_operand_and_a_binding_path_each_keep_the_auxiliary() {
+    for effects in [json!([["persist", "update", "Shared", {}]]), json!([["set", "@entity.x", "@Shared.id"]])] {
+        let mut fixture = schema_with_colliding_aux(false);
+        fixture["orbitals"][1]["traits"][0]["stateMachine"]["transitions"][0]["effects"] = effects;
+        let s = inline(fixture);
+        assert!(aux_names(&s, "ConsumerOrbital").contains(&"Shared".to_string()));
+    }
+}
+
+#[test]
 fn a_non_colliding_auxiliary_is_always_kept() {
     let mut fixture = schema_with_colliding_aux(false);
     fixture["orbitals"][1]["auxiliaryEntities"][0]["name"] = json!("Unrelated");
