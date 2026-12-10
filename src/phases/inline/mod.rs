@@ -1155,6 +1155,7 @@ pub fn inline_schema_with_orbital_diagnostics(
                     dispatch_facts: None,
                     protocols: None,
                     server_listens: None,
+                    server_inputs: None,
                 });
             }
         }

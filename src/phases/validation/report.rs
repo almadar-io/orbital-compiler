@@ -11,7 +11,7 @@ use crate::phases::{compile_schema, enrich_schema, ExtraPatterns, SchemaLanguage
 use crate::CompilerOptions;
 use orbital_core_base::ir::{OirValidator, ValidationSeverity};
 use orbital_core_base::logging::ns;
-use orbital_core_base::schema::OrbitalSchema;
+use orbital_core_base::schema::{EntityRef, ExpectDeclaration, OrbitalSchema, TraitReference};
 use std::path::Path;
 
 /// A place in the source text: 1-based `line` and `col`, `len` characters long.
@@ -485,16 +485,18 @@ pub struct CoreParts {
     inlined: Option<OrbitalSchema>,
     /// The run stopped before the validators (an inline failure): the lint's findings are not placed.
     stopped: bool,
+    /// The lint's path prefix of each trait whose entity knob names no entity of the program: its unknown refs follow from that one finding.
+    unbound_traits: Vec<String>,
 }
 
 /// [`validate_core`]'s findings with the lint's placed: in the same order, and the compile's only when no error came
 /// before them.
 fn finish_core(parts: CoreParts, program_findings: &[ProgramFinding], locator: Option<&dyn SourceLocator>) -> Core {
-    let CoreParts { mut errors, mut warnings, compiled, inlined, stopped } = parts;
+    let CoreParts { mut errors, mut warnings, compiled, inlined, stopped, unbound_traits } = parts;
     if stopped {
         return Core { errors, warnings, inlined: None };
     }
-    for pf in program_findings {
+    for pf in program_findings.iter().filter(|pf| !(pf.code == "ORB_ID_UNKNOWN_REF" && unbound_traits.iter().any(|t| pf.path.starts_with(t.as_str())))) {
         let mut f = located_finding(
             locator,
             pf.code.clone(),
@@ -559,7 +561,7 @@ fn core_parts(
         Ok(resolved) => resolved,
         Err(e) => {
             errors.push(Finding::new("ORB_RESOLVED_CONTRACT".to_string(), String::new(), e.to_string(), None));
-            return CoreParts { errors, warnings, compiled: None, inlined: None, stopped: true };
+            return CoreParts { errors, warnings, compiled: None, inlined: None, stopped: true, unbound_traits: Vec::new() };
         }
     };
     if !resolved_input {
@@ -569,7 +571,7 @@ fn core_parts(
         });
         if let Err(e) = inlined {
             errors.push(inline_failure(&e, options, locator));
-            return CoreParts { errors, warnings, compiled: None, inlined: None, stopped: true };
+            return CoreParts { errors, warnings, compiled: None, inlined: None, stopped: true, unbound_traits: Vec::new() };
         }
         tracing::info_span!(target: ns::COMPILER, "enrich").in_scope(|| enrich_schema(&mut schema, &options.enrichment));
     }
@@ -601,7 +603,11 @@ fn core_parts(
     let comprehensive = tracing::info_span!(target: ns::COMPILER, "validate").in_scope(|| {
         validate_comprehensive_full(&schema, extra_patterns, language, service_registry, options.inline.loader_config.packages.clone())
     });
-    errors.extend(comprehensive.errors.iter().map(|e| {
+    let unbound = undeclared_entity_knobs(&schema);
+    for knob in &unbound {
+        errors.push(located_finding(locator, "ORB_T_CONFIG_SHAPE_MISMATCH".to_string(), knob.path.clone(), knob.message.clone(), Some(knob.suggestion.clone()), None));
+    }
+    errors.extend(comprehensive.errors.iter().filter(|e| !(e.code.to_string().starts_with("ORB_X_") && unbound.iter().any(|k| e.path.starts_with(&k.trait_path)))).map(|e| {
         let mut f = located_finding(
             locator,
             e.code.to_string(),
@@ -671,7 +677,66 @@ fn core_parts(
         }
         compiled = Some((errors, warnings));
     }
-    CoreParts { errors, warnings, compiled, inlined: Some(inlined), stopped: false }
+    let unbound_traits = unbound.into_iter().map(|k| k.lint_trait_path).collect();
+    CoreParts { errors, warnings, compiled, inlined: Some(inlined), stopped: false, unbound_traits }
+}
+
+/// A trait's `entity`-typed knob naming an entity the program neither declares nor `expects`.
+struct UnboundEntityKnob {
+    trait_path: String,
+    lint_trait_path: String,
+    path: String,
+    message: String,
+    suggestion: String,
+}
+
+/// Every trait `entity` knob whose value names no entity of the program: a composed atom's own default (std-stats'
+/// `rowEntity = StatsRow`) names an entity composing does not bring, so every type the trait reads through it is
+/// unknown. That is one root finding; the expression-type findings inside the trait follow from it and are not shown.
+fn undeclared_entity_knobs(schema: &OrbitalSchema) -> Vec<UnboundEntityKnob> {
+    let mut known: Vec<&str> = Vec::new();
+    for orbital in &schema.orbitals {
+        for entity in std::iter::once(&orbital.entity).chain(orbital.auxiliary_entities.iter().flatten()) {
+            match entity {
+                EntityRef::Inline(def) => known.push(def.name.as_str()),
+                EntityRef::Extends(_) | EntityRef::Reference(_) => return Vec::new(),
+            }
+        }
+        for expect in orbital.expects.iter().flatten() {
+            match expect {
+                ExpectDeclaration::Entity { name, .. } => known.push(name.as_str()),
+                ExpectDeclaration::Identity { name: Some(name), .. } => known.push(name.as_str()),
+                _ => {}
+            }
+        }
+    }
+    let mut found = Vec::new();
+    for (i, orbital) in schema.orbitals.iter().enumerate() {
+        for (j, tr) in orbital.traits.iter().enumerate() {
+            let TraitReference::Inline(def) = tr else { continue };
+            for (knob, field) in def.config.iter().flatten() {
+                if field.field_type != "entity" {
+                    continue;
+                }
+                let Some(entity) = field.default.as_ref().and_then(|d| d.as_str()) else { continue };
+                if entity.is_empty() || entity.starts_with('@') || entity.contains('.') || known.contains(&entity) {
+                    continue;
+                }
+                let trait_path = format!("orbitals[{i} ({})].traits[{j} ({})]", orbital.name, def.name);
+                found.push(UnboundEntityKnob {
+                    lint_trait_path: format!("orbitals[{i} ({})].traits[{j}].", orbital.name),
+                    path: format!("{trait_path}.config.{knob}"),
+                    trait_path,
+                    message: format!(
+                        "Trait '{}' config knob '{knob}' names entity '{entity}', which this program does not declare (a composed behavior's default names its own entity); every type the trait reads through it is unknown",
+                        def.name
+                    ),
+                    suggestion: format!("set `{knob}` to one of this program's entities: {}", known.join(", ")),
+                });
+            }
+        }
+    }
+    found
 }
 
 /// Validates one parsed program: the report every renderer (text, JSON, `orb mcp`, `orb compile`'s gate) reads.
@@ -857,7 +922,7 @@ mod tests {
     #[test]
     fn control_the_compiles_findings_join_only_when_no_error_came_before_them() {
         let compiled = (vec![Finding::new("OIR_ERROR".into(), "p".into(), "c".into(), None)], vec![Finding::new("OIR_WARNING".into(), "p".into(), "w".into(), None)]);
-        let parts = CoreParts { errors: vec![], warnings: vec![], compiled: Some(compiled), inlined: None, stopped: false };
+        let parts = CoreParts { errors: vec![], warnings: vec![], compiled: Some(compiled), inlined: None, stopped: false, unbound_traits: Vec::new() };
         let clean = finish_core(parts.clone(), &[lint()], None);
         assert_eq!(clean.errors.iter().map(|f| f.code.as_str()).collect::<Vec<_>>(), ["OIR_ERROR"]);
         assert_eq!(clean.warnings.iter().map(|f| f.code.as_str()).collect::<Vec<_>>(), ["LINT_X", "OIR_WARNING"]);
@@ -869,7 +934,7 @@ mod tests {
 
     #[test]
     fn edge_a_stopped_run_places_no_lint_finding() {
-        let parts = CoreParts { errors: vec![Finding::new("ORB_INLINE".into(), String::new(), "x".into(), None)], warnings: vec![], compiled: None, inlined: None, stopped: true };
+        let parts = CoreParts { errors: vec![Finding::new("ORB_INLINE".into(), String::new(), "x".into(), None)], warnings: vec![], compiled: None, inlined: None, stopped: true, unbound_traits: Vec::new() };
         let core = finish_core(parts, &[lint()], None);
         assert_eq!(core.errors.len(), 1);
         assert!(core.warnings.is_empty());
