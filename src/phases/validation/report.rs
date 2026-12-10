@@ -11,7 +11,7 @@ use crate::phases::{compile_schema, enrich_schema, ExtraPatterns, SchemaLanguage
 use crate::CompilerOptions;
 use orbital_core_base::ir::{OirValidator, ValidationSeverity};
 use orbital_core_base::logging::ns;
-use orbital_core_base::schema::OrbitalSchema;
+use orbital_core_base::schema::{EntityRef, ExpectDeclaration, OrbitalSchema, TraitReference};
 use std::path::Path;
 
 /// A place in the source text: 1-based `line` and `col`, `len` characters long.
@@ -577,7 +577,11 @@ fn core_parts(input: ValidationInput<'_>, options: &CompilerOptions, shared: Opt
     let comprehensive = tracing::info_span!(target: ns::COMPILER, "validate").in_scope(|| {
         validate_comprehensive_full(&schema, extra_patterns, language, service_registry, options.inline.loader_config.packages.clone())
     });
-    errors.extend(comprehensive.errors.iter().map(|e| {
+    let unbound = undeclared_entity_knobs(&schema);
+    for knob in &unbound {
+        errors.push(located_finding(locator, "ORB_T_CONFIG_SHAPE_MISMATCH".to_string(), knob.path.clone(), knob.message.clone(), Some(knob.suggestion.clone()), None));
+    }
+    errors.extend(comprehensive.errors.iter().filter(|e| !(e.code.to_string().starts_with("ORB_X_") && unbound.iter().any(|k| e.path.starts_with(&k.trait_path)))).map(|e| {
         let mut f = located_finding(
             locator,
             e.code.to_string(),
@@ -639,6 +643,62 @@ fn core_parts(input: ValidationInput<'_>, options: &CompilerOptions, shared: Opt
         compiled = Some((errors, warnings));
     }
     CoreParts { errors, warnings, compiled, inlined: Some(inlined), stopped: false }
+}
+
+/// A trait's `entity`-typed knob naming an entity the program neither declares nor `expects`.
+struct UnboundEntityKnob {
+    trait_path: String,
+    path: String,
+    message: String,
+    suggestion: String,
+}
+
+/// Every trait `entity` knob whose value names no entity of the program: a composed atom's own default (std-stats'
+/// `rowEntity = StatsRow`) names an entity composing does not bring, so every type the trait reads through it is
+/// unknown. That is one root finding; the expression-type findings inside the trait follow from it and are not shown.
+fn undeclared_entity_knobs(schema: &OrbitalSchema) -> Vec<UnboundEntityKnob> {
+    let mut known: Vec<&str> = Vec::new();
+    for orbital in &schema.orbitals {
+        for entity in std::iter::once(&orbital.entity).chain(orbital.auxiliary_entities.iter().flatten()) {
+            match entity {
+                EntityRef::Inline(def) => known.push(def.name.as_str()),
+                EntityRef::Extends(_) | EntityRef::Reference(_) => return Vec::new(),
+            }
+        }
+        for expect in orbital.expects.iter().flatten() {
+            match expect {
+                ExpectDeclaration::Entity { name, .. } => known.push(name.as_str()),
+                ExpectDeclaration::Identity { name: Some(name), .. } => known.push(name.as_str()),
+                _ => {}
+            }
+        }
+    }
+    let mut found = Vec::new();
+    for (i, orbital) in schema.orbitals.iter().enumerate() {
+        for (j, tr) in orbital.traits.iter().enumerate() {
+            let TraitReference::Inline(def) = tr else { continue };
+            for (knob, field) in def.config.iter().flatten() {
+                if field.field_type != "entity" {
+                    continue;
+                }
+                let Some(entity) = field.default.as_ref().and_then(|d| d.as_str()) else { continue };
+                if entity.starts_with('@') || entity.contains('.') || known.contains(&entity) {
+                    continue;
+                }
+                let trait_path = format!("orbitals[{i} ({})].traits[{j} ({})]", orbital.name, def.name);
+                found.push(UnboundEntityKnob {
+                    path: format!("{trait_path}.config.{knob}"),
+                    trait_path,
+                    message: format!(
+                        "Trait '{}' config knob '{knob}' names entity '{entity}', which this program does not declare (a composed behavior's default names its own entity); every type the trait reads through it is unknown",
+                        def.name
+                    ),
+                    suggestion: format!("set `{knob}` to one of this program's entities: {}", known.join(", ")),
+                });
+            }
+        }
+    }
+    found
 }
 
 /// Validates one parsed program: the report every renderer (text, JSON, `orb mcp`, `orb compile`'s gate) reads.
