@@ -532,6 +532,11 @@ impl InlineSession {
         self.0.borrow_mut().references.enabled = true;
     }
 
+    /// The binding knobs each composed trait's effects read in the last inline run, as (orbital, trait, read).
+    pub(crate) fn take_knob_reads(&self) -> Vec<(String, String, rewrite::EffectKnobRead)> {
+        std::mem::take(&mut self.0.borrow_mut().references.knob_reads)
+    }
+
     /// The references recorded so far, in resolution order; the record is emptied.
     pub fn take_references(&self) -> Vec<ReferencePair> {
         std::mem::take(&mut self.0.borrow_mut().references.pairs)
@@ -570,10 +575,16 @@ impl InlineSession {
     }
 }
 
+fn drain_knob_reads(ctx: &InlineContext, orbital: &str, sink: &mut ReferenceSink) {
+    sink.knob_reads.extend(ctx.knob_reads.take().into_iter().map(|(name, read)| (orbital.to_string(), name, read)));
+}
+
 #[derive(Default)]
 struct ReferenceSink {
     enabled: bool,
     pairs: Vec<ReferencePair>,
+    /// (orbital, trait, read) for each composed trait's effects that read a binding knob, this schema run.
+    knob_reads: Vec<(String, String, rewrite::EffectKnobRead)>,
 }
 
 #[derive(Debug, Clone, Copy, serde::Serialize)]
@@ -815,6 +826,7 @@ pub fn inline_schema_with_orbital_diagnostics(
     let session = config.session.clone().unwrap_or_default();
     let mut session_state = session.0.borrow_mut();
     let InlineSessionState { loader, imports, references } = &mut *session_state;
+    references.knob_reads.clear();
     let loader =
         loader.get_or_insert_with(|| ExternalOrbitalLoader::new(config.loader_config.clone()));
     loader.begin_schema();
@@ -2460,6 +2472,7 @@ fn inline_orbital(
             deferred_merges,
         )?;
         references.pairs.append(ctx.reference_pairs.get_mut());
+        drain_knob_reads(&ctx, &orbital.name, references);
         for (type_name, file) in ctx.pulled_type_files.take() {
             loader.record_type_origin(&orbital.name, &type_name, file);
         }
@@ -3237,6 +3250,7 @@ fn inline_orbital(
     )?;
     orbital.traits = inlined_traits;
     references.pairs.append(ctx.reference_pairs.get_mut());
+    drain_knob_reads(&ctx, &orbital.name, references);
     if let Some(sink) = pulled_names_sink {
         *sink = pulled_sibling_names;
     }

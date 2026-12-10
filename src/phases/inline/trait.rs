@@ -90,8 +90,9 @@ pub(crate) fn apply_overrides_to_trait(
     defer_config_subst: bool,
     recorder: &mut Vec<ConfigProvenanceRecord>,
     declared_types: Option<&std::collections::BTreeMap<String, Vec<PayloadField>>>,
-) -> Result<(), InlineError> {
+) -> Result<Vec<crate::phases::inline::rewrite::EffectKnobRead>, InlineError> {
     let original_name = trait_def.name.clone();
+    let mut knob_reads = Vec::new();
     // 1. Direct name rename — applied first so all subsequent operations
     //    refer to the final name in any error messages.
     if let Some(new_name) = name {
@@ -689,13 +690,14 @@ pub(crate) fn apply_overrides_to_trait(
             trait_def.config.as_ref(),
             &subst_config,
         );
+        knob_reads = crate::phases::inline::rewrite::effect_knob_reads(trait_def, &subst_config);
         crate::phases::inline::rewrite::rewrite_trait_config_bindings(
             trait_def,
             &subst_config,
             &declared,
         );
     }
-    Ok(())
+    Ok(knob_reads)
 }
 
 /// §61 OPEN 1 replacement: resolve every emit payload field AND matching
@@ -2273,7 +2275,7 @@ pub(crate) fn inline_traits(
                                     let ref_config_arg = (!effective_ref_config.is_empty())
                                         .then_some(&effective_ref_config);
                                     let source_linked_entity = trait_def.linked_entity.clone();
-                                    apply_overrides_to_trait(
+                                    let knob_reads = apply_overrides_to_trait(
                                         &mut trait_def,
                                         linked_entity.as_ref(),
                                         entity_ids,
@@ -2289,6 +2291,9 @@ pub(crate) fn inline_traits(
                                             ref_id.as_deref(),
                                         )),
                                     )?;
+                                    ctx.knob_reads.borrow_mut().extend(
+                                        knob_reads.into_iter().map(|read| (trait_def.name.clone(), read)),
+                                    );
                                     // Alias-scoped cross-trait entity rename
                                     // (see `alias_entity_renames`'s doc comment
                                     // above): a SIBLING pull from the SAME
@@ -2728,7 +2733,7 @@ pub(crate) fn inline_traits(
                 ctx.get_bound_entity_for_trait_orbital(&alias, &sibling_name, None)
                     .map(Arc::new)
             });
-            apply_overrides_to_trait(
+            let knob_reads = apply_overrides_to_trait(
                 &mut sibling_def,
                 sibling_rebind.as_ref(),
                 entity_ids,
@@ -2740,6 +2745,9 @@ pub(crate) fn inline_traits(
                 recorder,
                 None,
             )?;
+            ctx.knob_reads
+                .borrow_mut()
+                .extend(knob_reads.into_iter().map(|read| (final_name.clone(), read)));
             if final_name != sibling_name {
                 // Per-owner disambiguation: rename the pulled copy and point
                 // the pulling parent's tokens at it. The copy's own body still
@@ -4406,7 +4414,7 @@ mod unbound_trait_knob_override_tests {
             &mut recorder,
             types,
         )
-        .map(|()| td)
+        .map(|_| td)
     }
 
     #[test]

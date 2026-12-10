@@ -564,6 +564,7 @@ fn core_parts(input: ValidationInput<'_>, options: &CompilerOptions, shared: Opt
     }
 
     errors.extend(used_secret_findings(&session));
+    let knob_notes = effect_knob_notes(&schema, session.take_knob_reads());
 
     if let Ok(program) = serde_json::to_value(&schema) {
         for path in orbital_core_base::messages::render_only_violations(&program) {
@@ -589,7 +590,7 @@ fn core_parts(input: ValidationInput<'_>, options: &CompilerOptions, shared: Opt
             e.code.to_string(),
             e.path.clone(),
             e.message.clone(),
-            e.suggestion.clone(),
+            knob_noted(&knob_notes, &e.code.to_string(), &e.path, e.suggestion.clone()),
             e.fix_guidance.as_deref(),
         );
         f.expected_shape = e.expected_shape.clone();
@@ -660,6 +661,53 @@ struct UnboundEntityKnob {
 /// Every trait `entity` knob whose value names no entity of the program: a composed atom's own default (std-stats'
 /// `rowEntity = StatsRow`) names an entity composing does not bring, so every type the trait reads through it is
 /// unknown. That is one root finding; the expression-type findings inside the trait follow from it and are not shown.
+/// Per transition-effect path of a composed trait, the note naming the binding knobs that effect read before they
+/// were substituted: an error inside a substituted value otherwise points only into the behavior's own body.
+fn effect_knob_notes(
+    schema: &OrbitalSchema,
+    reads: Vec<(String, String, crate::phases::inline::rewrite::EffectKnobRead)>,
+) -> Vec<(String, String)> {
+    let mut notes = Vec::new();
+    for (orbital_name, trait_name, read) in reads {
+        let Some((i, orbital)) = schema.orbitals.iter().enumerate().find(|(_, o)| o.name == orbital_name) else { continue };
+        let Some((j, def)) = orbital.traits.iter().enumerate().find_map(|(j, t)| match t {
+            TraitReference::Inline(def) if def.name == trait_name => Some((j, def)),
+            _ => None,
+        }) else {
+            continue;
+        };
+        let path = format!(
+            "orbitals[{i} ({orbital_name})].traits[{j} ({trait_name})].stateMachine.transitions[{}].effects[{}]",
+            read.transition, read.effect
+        );
+        let knobs = read.knobs.iter().map(|(k, v)| format!("`{k}` (= {v:?})")).collect::<Vec<_>>().join(", ");
+        let which = if read.knobs.len() == 1 { "a knob" } else { "knobs" };
+        let entity = def.linked_entity.as_deref().unwrap_or("its entity");
+        notes.push((
+            path,
+            format!(
+                "This line reads {knobs}, {which} of the composed trait {trait_name}; a knob's value may name a field {entity} lacks: set the knob in {trait_name}'s config to one {entity} has."
+            ),
+        ));
+    }
+    notes
+}
+
+fn knob_noted(notes: &[(String, String)], code: &str, path: &str, suggestion: Option<String>) -> Option<String> {
+    if !code.starts_with("ORB_X_") {
+        return suggestion;
+    }
+    let Some((_, note)) = notes.iter().find(|(at, _)| {
+        path.strip_prefix(at.as_str()).is_some_and(|rest| rest.is_empty() || rest.starts_with('.') || rest.starts_with('['))
+    }) else {
+        return suggestion;
+    };
+    Some(match suggestion {
+        Some(rest) if !rest.is_empty() => format!("{note} {rest}"),
+        _ => note.clone(),
+    })
+}
+
 fn undeclared_entity_knobs(schema: &OrbitalSchema) -> Vec<UnboundEntityKnob> {
     let mut known: Vec<&str> = Vec::new();
     for orbital in &schema.orbitals {
@@ -971,5 +1019,84 @@ mod tests {
     #[test]
     fn control_a_program_without_carried_messages_reads_its_catalog_files() {
         assert_eq!(catalog_codes(&translated(None)), vec!["ORB_I18N_KEY_MISSING".to_string(), "ORB_I18N_KEY_UNTRANSLATED".to_string()]);
+    }
+
+    const KNOB_ATOM: &str = r#"{"name":"card-base","version":"1.0.0","orbitals":[{"name":"CardBase",
+      "entity":{"name":"Card","persistence":"runtime","fields":[{"name":"id","type":"string","required":true},{"name":"title","type":"string","required":true},{"name":"stage","type":"string","required":true},{"name":"label","type":"string","default":""}]},
+      "traits":[{"name":"CardView","entityRebindable":true,"linkedEntity":"Card",
+        "config":{"cardBinding":{"type":"string","default":"@item.stage","label":"Card binding"},"heading":{"type":"string","default":"Cards"}},
+        "stateMachine":{"states":[{"name":"idle","isInitial":true}],
+          "events":[{"key":"OPEN"},{"key":"SHOW","payloadSchema":[{"name":"row","type":"object","entity":"Card","required":true,"properties":[{"name":"id","type":"string","required":true},{"name":"title","type":"string","required":true},{"name":"stage","type":"string","required":true}]}]}],
+          "transitions":[
+            {"from":"idle","to":"idle","event":"OPEN","effects":[["set","@entity.label","@config.heading"]]},
+            {"from":"idle","to":"idle","event":"SHOW","effects":[
+              ["set","@entity.label",["default",["array/first",["array/map",["@payload.row"],["fn","item","@item.title"]]],""]],
+              ["set","@entity.label",["default",["array/first",["array/map",["@payload.row"],["fn","item","@config.cardBinding"]]],""]],
+              ["set","@entity.label",["default",["array/first",["array/map",["@payload.row"],["fn","item","@item.priority"]]],""]]]}]}}]}]}"#;
+
+    fn knob_consumer(config: &str) -> String {
+        format!(
+            r#"{{"name":"card-consumer","version":"1.0.0","orbitals":[{{"name":"TaskOrbital",
+              "uses":[{{"from":"./card-base.orb","as":"Cards"}}],
+              "entity":{{"name":"Task","persistence":"runtime","fields":[{{"name":"id","type":"string","required":true}},{{"name":"title","type":"string","required":true}},{{"name":"label","type":"string","default":""}}]}},
+              "traits":[{{"ref":"Cards.traits.CardView","name":"TaskCard","linkedEntity":"Task"{config}}}],
+              "pages":[{{"name":"TaskPage","path":"/tasks","traits":[{{"ref":"TaskCard"}}]}}]}}]}}"#
+        )
+    }
+
+    fn undetermined_at(config: &str) -> Vec<(String, String)> {
+        let dir = tempfile::TempDir::new().expect("temp dir");
+        std::fs::write(dir.path().join("card-base.orb"), KNOB_ATOM).expect("write atom");
+        let path = dir.path().join("card-consumer.orb");
+        std::fs::write(&path, knob_consumer(config)).expect("write consumer");
+        let schema = crate::phases::parse::parse_file(&path).expect("consumer parses");
+        let found = validate_parsed(
+            ValidationInput {
+                schema,
+                resources_beside: None,
+                locator: None,
+                language: SchemaLanguage::English,
+                path: &path,
+                extra_patterns: None,
+                service_registry: crate::embedded::baked_service_registry().clone(),
+                program_findings: &[],
+            },
+            &CompilerOptions::from_env(),
+        );
+        found
+            .errors
+            .iter()
+            .filter(|e| e.code == "ORB_X_OPERATOR_ARG_UNDETERMINED")
+            .map(|e| (e.path.clone(), e.suggestion.clone().unwrap_or_default()))
+            .collect()
+    }
+
+    const KNOB_NOTE: &str = "This line reads `cardBinding` (= \"@item.stage\"), a knob of the composed trait TaskCard";
+
+    #[test]
+    fn an_error_on_a_line_that_reads_a_binding_knob_names_the_knob() {
+        let found = undetermined_at("");
+        let at_knob = found.iter().find(|(path, _)| path.ends_with("transitions[1].effects[1]")).expect("the knob line errs");
+        assert!(at_knob.1.starts_with(KNOB_NOTE), "{}", at_knob.1);
+    }
+
+    #[test]
+    fn control_an_error_on_a_line_that_reads_no_knob_keeps_its_text() {
+        let found = undetermined_at("");
+        let direct = found.iter().find(|(path, _)| path.ends_with("transitions[1].effects[2]")).expect("the direct line errs");
+        assert!(!direct.1.contains("cardBinding"), "{}", direct.1);
+    }
+
+    #[test]
+    fn control_the_knob_set_to_a_field_the_entity_has_is_no_error() {
+        let found = undetermined_at(r#","config":{"cardBinding":{"type":"string","default":"@item.title"}}"#);
+        assert!(found.iter().all(|(path, _)| !path.ends_with("transitions[1].effects[1]")), "{found:?}");
+        assert!(found.iter().any(|(path, _)| path.ends_with("transitions[1].effects[2]")), "{found:?}");
+    }
+
+    #[test]
+    fn edge_a_line_reading_a_knob_whose_value_is_plain_text_is_not_attributed() {
+        let found = undetermined_at("");
+        assert!(found.iter().all(|(_, suggestion)| !suggestion.contains("`heading`")), "{found:?}");
     }
 }

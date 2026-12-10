@@ -2326,6 +2326,43 @@ fn is_empty_list_knob(
 
 /// Record provenance for every `@config.X` binding inside the trait's render-ui
 /// effects, for knobs present in `cfg` (those about to be substituted).
+/// The binding-valued knobs one transition effect of a composed trait read before its `@config.<knob>` reads were
+/// replaced: what a diagnostic on that effect names.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EffectKnobRead {
+    pub transition: usize,
+    pub effect: usize,
+    pub knobs: Vec<(String, String)>,
+}
+
+/// Each transition effect of `trait_def` that reads a knob of `cfg` whose value is a binding (`@…`).
+pub(crate) fn effect_knob_reads(
+    trait_def: &TraitDefinition,
+    cfg: &orbital_core_base::schema::SObject,
+) -> Vec<EffectKnobRead> {
+    let mut reads = Vec::new();
+    for (t, transition) in trait_def.state_machine.transitions.iter().enumerate() {
+        for (e, effect) in transition.effects.iter().flatten().enumerate() {
+            let mut knobs: Vec<(String, String)> = Vec::new();
+            effect.any_string(|text| {
+                if let Some(rest) = text.strip_prefix("@config.") {
+                    let knob = rest.split('.').next().unwrap_or(rest);
+                    if let Some(SExpression::String(value)) = cfg.get(knob) {
+                        if value.starts_with('@') && !knobs.iter().any(|(k, _)| k == knob) {
+                            knobs.push((knob.to_string(), value.to_string()));
+                        }
+                    }
+                }
+                false
+            });
+            if !knobs.is_empty() {
+                reads.push(EffectKnobRead { transition: t, effect: e, knobs });
+            }
+        }
+    }
+    reads
+}
+
 pub(crate) fn record_config_provenance(
     trait_def: &TraitDefinition,
     cfg: &orbital_core_base::schema::SObject,
