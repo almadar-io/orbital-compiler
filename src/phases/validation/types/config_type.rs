@@ -302,6 +302,13 @@ impl EventRefIndex {
                 .or_default()
                 .push(input.event);
         }
+        let left_out = schema.metadata.as_ref().and_then(|m| m.server_inputs.as_deref()).unwrap_or_default();
+        for input in left_out {
+            inputs_by_trait
+                .entry((input.orbital.clone(), input.trait_name.clone()))
+                .or_default()
+                .push(input.event.clone());
+        }
         Self { inputs_by_trait, payloads: crate::phases::inline::sigil_types::build_payload_index(schema) }
     }
 
@@ -4049,4 +4056,41 @@ fn union_arms<'a>(
     let (values, properties) = (values?, properties?);
     let arms: Vec<_> = values.iter().filter_map(|name| properties.get(name).map(|def| (name, def))).collect();
     (!arms.is_empty()).then_some(arms)
+}
+
+#[cfg(test)]
+mod client_projection_addresses {
+    use super::*;
+    use orbital_core_base::json_value::from_json_value;
+
+    fn client_program() -> OrbitalSchema {
+        from_json_value(&serde_json::json!({
+            "name": "App",
+            "orbitals": [{ "name": "Ui", "entity": { "name": "UiState", "persistence": "runtime", "fields": [] }, "traits": [{ "name": "Page", "stateMachine": { "states": [{ "name": "idle", "isInitial": true }], "transitions": [] } }], "pages": [] }],
+            "_metadata": { "serverInputs": [{ "orbital": "Paths", "trait": "PathsLister", "event": "LIST" }] }
+        }))
+        .expect("fixture parses")
+    }
+
+    #[test]
+    fn an_address_naming_an_input_of_a_left_out_orbital_resolves_in_the_client_program() {
+        let index = EventRefIndex::of(&client_program());
+        assert!(index.check("Paths.PathsLister.LIST", "Ui", "tools[0].event").is_empty());
+    }
+
+    #[test]
+    fn control_an_event_the_left_out_trait_does_not_declare_is_still_refused() {
+        let index = EventRefIndex::of(&client_program());
+        let errs = index.check("Paths.PathsLister.DELETE", "Ui", "tools[0].event");
+        assert_eq!(errs.len(), 1);
+        assert_eq!(errs[0].code, ErrorCode::TraitEventRefNotExternalInput);
+    }
+
+    #[test]
+    fn control_a_trait_no_orbital_holds_is_still_unresolved() {
+        let index = EventRefIndex::of(&client_program());
+        let errs = index.check("Paths.Missing.LIST", "Ui", "tools[0].event");
+        assert_eq!(errs.len(), 1);
+        assert_eq!(errs[0].code, ErrorCode::TraitEventRefUnresolved);
+    }
 }
