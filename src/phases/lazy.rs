@@ -177,7 +177,39 @@ pub fn check_lazy_split(schema: &OrbitalSchema, plan: &[LazyPlan]) -> Result<(),
             moved.insert(name, entry.orbital.as_str());
         }
     }
-    for orbital in schema.orbitals.iter().filter(|o| !plan.iter().any(|p| p.orbital == o.name)) {
+    let declared = |o: &Orbital| -> Vec<String> {
+        std::iter::once(&o.entity)
+            .chain(o.auxiliary_entities.iter().flatten())
+            .filter_map(|e| e.as_inline().map(|d| d.name.clone()))
+            .collect()
+    };
+    let is_lazy = |o: &Orbital| plan.iter().any(|p| p.orbital == o.name);
+    let eager_entities: std::collections::HashSet<String> = schema.orbitals.iter().filter(|o| !is_lazy(o)).flat_map(|o| declared(o)).collect();
+    let mut lazy_entities: std::collections::HashMap<String, &str> = std::collections::HashMap::new();
+    for orbital in schema.orbitals.iter().filter(|o| is_lazy(o)) {
+        for name in declared(orbital).into_iter().filter(|n| !eager_entities.contains(n)) {
+            lazy_entities.entry(name).or_insert(orbital.name.as_str());
+        }
+    }
+    for orbital in schema.orbitals.iter().filter(|o| !is_lazy(o)) {
+        let traits = orbital.traits.iter().flat_map(|t| match t {
+            TraitReference::Inline(def) => def.linked_entity.iter().cloned().chain(def.entity_ref_ids.iter().flat_map(|m| m.keys().cloned())).collect::<Vec<_>>(),
+            TraitReference::Reference { linked_entity, .. } => linked_entity.iter().cloned().collect(),
+        });
+        let relations = std::iter::once(&orbital.entity)
+            .chain(orbital.auxiliary_entities.iter().flatten())
+            .filter_map(|e| e.as_inline())
+            .flat_map(|d| d.fields.iter().filter_map(|f| f.relation.as_ref().map(|r| r.entity.clone())).collect::<Vec<_>>());
+        for entity in traits.chain(relations) {
+            if let Some(lazy_orbital) = lazy_entities.get(&entity) {
+                return Err(InlineError::LazyEagerRef {
+                    alias: (*lazy_orbital).to_string(),
+                    path: format!("orbitals[name={}].entity[{entity}]", orbital.name),
+                });
+            }
+        }
+    }
+    for orbital in schema.orbitals.iter().filter(|o| !is_lazy(o)) {
         for page in orbital.pages.iter().flatten() {
             let PageRef::Inline(def) = page else { continue };
             for name in def.traits.iter().flatten().filter_map(|t| t.trait_name()) {
