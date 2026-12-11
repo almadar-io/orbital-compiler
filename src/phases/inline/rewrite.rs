@@ -2085,6 +2085,7 @@ pub(crate) fn rewrite_trait_config_bindings(
 ) {
     let fields = trait_def.config.clone();
     let guarded = orbital_core_base::os_grants::config_guarded_transitions(trait_def);
+    let knobs = orbital_core_base::os_grants::config_guard_knobs(trait_def, &guarded);
     rewrite_trait_expressions(trait_def, &mut |expr| {
         if let Some(wrapped) = wrapped_os_targets(expr, cfg, declared, fields.as_ref()) {
             *expr = wrapped;
@@ -2092,13 +2093,13 @@ pub(crate) fn rewrite_trait_config_bindings(
         rewrite_config_bindings(expr, cfg, declared)
     });
     if !guarded.is_empty() {
-        note_config_gated_os_uses(orbital_core_base::os_grants::config_gated_uses(trait_def, &guarded));
+        note_config_gated_os_uses(orbital_core_base::os_grants::config_gated_uses(trait_def, &guarded, &knobs));
     }
 }
 
 #[derive(Default)]
 struct GatedOsUses {
-    uses: Vec<orbital_core_base::os_grants::OsRequirement>,
+    uses: Vec<orbital_core_base::os_grants::ConfigGatedUse>,
     error: Option<orbital_core_base::language_data::LanguageDataError>,
 }
 
@@ -2106,7 +2107,7 @@ thread_local! {
     static GATED_OS_USES: std::cell::RefCell<GatedOsUses> = std::cell::RefCell::new(GatedOsUses::default());
 }
 
-fn note_config_gated_os_uses(found: Result<Vec<orbital_core_base::os_grants::OsRequirement>, orbital_core_base::language_data::LanguageDataError>) {
+fn note_config_gated_os_uses(found: Result<Vec<orbital_core_base::os_grants::ConfigGatedUse>, orbital_core_base::language_data::LanguageDataError>) {
     GATED_OS_USES.with(|state| {
         let mut state = state.borrow_mut();
         match found {
@@ -2126,7 +2127,7 @@ fn note_config_gated_os_uses(found: Result<Vec<orbital_core_base::os_grants::OsR
 
 /// What the `os/` calls behind a knob-reading guard need, noted by every fold of a trait's knobs since the last take
 /// (the fold is where a guard reading `@config` becomes a literal); the orbital being inlined stamps it on its grants.
-pub(crate) fn take_config_gated_os_uses() -> Result<Vec<orbital_core_base::os_grants::OsRequirement>, orbital_core_base::language_data::LanguageDataError> {
+pub(crate) fn take_config_gated_os_uses() -> Result<Vec<orbital_core_base::os_grants::ConfigGatedUse>, orbital_core_base::language_data::LanguageDataError> {
     let state = GATED_OS_USES.with(|state| std::mem::take(&mut *state.borrow_mut()));
     match state.error {
         Some(error) => Err(error),

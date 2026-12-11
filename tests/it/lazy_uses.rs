@@ -655,6 +655,16 @@ fn a_lazy_pages_program_carries_the_roots_format_locale() {
     assert!(lazy.iter().all(|l| l.schema.format_locale.as_deref() == Some("sl-SI")));
 }
 
+#[test]
+fn a_lazy_pages_program_carries_the_roots_currency() {
+    let s = site(&[home(LAZY_USE, ""), blog(LAZY_USE, REMAP)], true);
+    let mut schema = parse_file(&s.path).unwrap();
+    schema.currency = Some("EUR".into());
+    let (_, lazy) = split_schema(&s, schema).expect("split");
+    assert!(!lazy.is_empty());
+    assert!(lazy.iter().all(|l| l.schema.currency.as_deref() == Some("EUR")));
+}
+
 fn validate_site(s: &Site) -> Vec<String> {
     validate_site_with(s, &[])
 }
@@ -834,16 +844,6 @@ fn control_another_program_error_still_stops_the_compile_g_orbital_core_325() {
     assert!(errors.iter().all(|e| !e.contains("Nowhere")), "another lint error still stops the compile: {errors:?}");
 }
 
-#[test]
-fn a_lazy_pages_program_carries_the_roots_currency() {
-    let s = site(&[home(LAZY_USE, ""), blog(LAZY_USE, REMAP)], true);
-    let mut schema = parse_file(&s.path).unwrap();
-    schema.currency = Some("EUR".into());
-    let (_, lazy) = split_schema(&s, schema).expect("split");
-    assert!(!lazy.is_empty());
-    assert!(lazy.iter().all(|l| l.schema.currency.as_deref() == Some("EUR")));
-}
-
 const POST_EXPECTING_AUTHOR: &str = r#"{
   "name": "post",
   "version": "1.0.0",
@@ -941,4 +941,131 @@ fn g_cross_732_an_eager_trait_reading_an_entity_only_a_lazy_orbital_declares_is_
         inline_code(split(&s).map(|_| ()).expect_err("the entity's definition would load only with the lazy page")),
         "ORB_LAZY_EAGER_REF"
     );
+}
+
+const POLICY_POST: &str = r#"{
+  "name": "post",
+  "version": "1.0.0",
+  "orbitals": [
+    {
+      "name": "Post",
+      "entity": {
+        "name": "PostState",
+        "persistence": "persistent",
+        "create_policy": ["or", ["=", "@user.role", "moderator"], ["=", "@user.role", "admin"]],
+        "fields": [ { "name": "id", "type": "string", "required": true } ]
+      },
+      "auxiliaryEntities": [
+        {
+          "name": "PostUser",
+          "identity": true,
+          "persistence": "persistent",
+          "fields": [
+            { "name": "id", "type": "string", "required": true },
+            { "name": "role", "type": "string", "values": ["member", "moderator", "admin"] }
+          ]
+        }
+      ],
+      "traits": [
+        {
+          "name": "PostView",
+          "linkedEntity": "PostState",
+          "stateMachine": {
+            "states": [ { "name": "idle", "isInitial": true } ],
+            "events": [],
+            "transitions": []
+          }
+        }
+      ],
+      "pages": [ { "name": "PostPage", "path": "/post", "traits": [ { "ref": "PostView" } ] } ]
+    }
+  ]
+}"#;
+
+fn policy_nodes(value: &serde_json::Value, out: &mut Vec<serde_json::Value>) {
+    match value {
+        serde_json::Value::Object(map) => {
+            for (k, v) in map {
+                if k == "create_policy" || k == "createPolicy" {
+                    out.push(v.clone());
+                }
+                policy_nodes(v, out);
+            }
+        }
+        serde_json::Value::Array(items) => items.iter().for_each(|v| policy_nodes(v, out)),
+        _ => {}
+    }
+}
+
+#[test]
+fn a_lazy_orbital_split_out_carries_its_entity_policy_with_roles_remapped() {
+    let roster = r#"{
+      "name": "Roster",
+      "entity": {
+        "name": "Staff",
+        "identity": true,
+        "persistence": "persistent",
+        "fields": [
+          { "name": "id", "type": "string", "required": true },
+          { "name": "role", "type": "string", "values": ["owner", "lead", "staff"] }
+        ]
+      },
+      "traits": []
+    }"#
+    .to_string();
+    let reference = blog(
+        LAZY_USE,
+        r#", "roles": { "admin": ["owner"], "moderator": ["lead", "owner"] }, "pages": { "/post": "/blog/why" }"#,
+    );
+    let s = site_with(&[home(LAZY_USE, ""), reference, roster], Some(POLICY_POST));
+    let (_schema, lazy) = split(&s).expect("split");
+    assert_eq!(lazy.len(), 1);
+    let json = serde_json::to_value(&lazy[0].schema).expect("serializes");
+    let mut policies = Vec::new();
+    policy_nodes(&json, &mut policies);
+    assert!(!policies.is_empty(), "the split schema carries the entity policy: {json}");
+    let text = serde_json::to_string(&policies).expect("policies serialize");
+    assert!(!text.contains("\"admin\"") && !text.contains("\"moderator\""), "bare upstream roles survive the split: {text}");
+    assert!(text.contains("\"owner\"") && text.contains("\"lead\""), "the consumer roles are present: {text}");
+}
+
+
+fn blog_again_binding(uses: &str, author: &str) -> String {
+    format!(
+        r#"{{
+      "name": "BlogAgain",
+      "uses": [ {uses} ],
+      "entity": "Why.orbitals.Post.entity",
+      "traits": [],
+      "reference": {{ "ref": "Why.orbitals.Post", "pages": {{ "/post": "/blog/again" }}, "entities": {{ "Author": "{author}" }} }}
+    }}"#
+    )
+}
+
+fn post_expecting_any_author() -> String {
+    let post = POST_EXPECTING_AUTHOR.replace(r#", { "name": "name", "type": "string" }"#, "").replace("@entity.name", "Post");
+    assert!(!post.contains("@entity.name") && !post.contains(r#""name": "name""#), "the fixture edit applied");
+    post
+}
+
+#[test]
+fn g_cross_732_a_lazy_trait_reading_an_entity_only_another_lazy_orbital_declares_is_refused() {
+    let s = site_with(
+        &[home_with_person(LAZY_USE), blog_binding_author(LAZY_USE), blog_again_binding(LAZY_USE, "BlogWhyPostState")],
+        Some(&post_expecting_any_author()),
+    );
+    assert_eq!(
+        inline_code(split(&s).map(|_| ()).expect_err("the entity's definition would load only with the other lazy page")),
+        "ORB_LAZY_EAGER_REF"
+    );
+}
+
+#[test]
+fn control_g_cross_732_a_lazy_trait_reading_an_entity_an_eager_orbital_declares_splits() {
+    let s = site_with(
+        &[home_with_person(LAZY_USE), blog_binding_author(LAZY_USE), blog_again_binding(LAZY_USE, "Person")],
+        Some(&post_expecting_any_author()),
+    );
+    let (_, lazy) = split(&s).expect("an eager orbital's entity loads with the program");
+    assert_eq!(lazy.len(), 2);
 }

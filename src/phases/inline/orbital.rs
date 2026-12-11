@@ -1254,9 +1254,9 @@ pub(crate) fn resolve_orbital_reference(
                         super::entity::trait_referenced_fields_of_entity(td, &imported, own)
                     })
                     .collect();
-                imported.fields.retain(|f| {
-                    f.merged_from.is_none() || f.name.as_ref().is_some_and(|n| used.contains(n))
-                });
+                imported
+                    .fields
+                    .retain(|f| f.name.as_ref().is_some_and(|n| used.contains(n)));
                 rewrite_entity_fields_in_entity(&mut imported, &field_subs);
                 let fields: HashSet<String> = imported
                     .fields

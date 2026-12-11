@@ -13,7 +13,7 @@ use std::cell::RefCell;
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, OnceLock};
 use thiserror::Error;
 
 /// Canonicalize a path for use as a cycle-detection / cache key.
@@ -455,6 +455,145 @@ pub struct ExternalOrbitalLoader {
     recordings: Vec<HashSet<PathBuf>>,
     /// The files each cached load read (its own nested imports included), replayed when the cache answers it again.
     cache_reads: HashMap<PathBuf, orbital_core_base::read_set::ReadSet>,
+    /// Lowered files shared with the loaders of other threads: a file one of them lowered is not lowered again.
+    shared: Option<Arc<SharedLowered>>,
+}
+
+type Lowered = Arc<(LoadedSchema, orbital_core_base::read_set::ReadSet)>;
+
+/// Files lowered once for every loader that holds it, across threads. A file is lowered by the first loader to ask;
+/// the others wait for it and take its result (with the reads it recorded).
+#[derive(Default)]
+pub struct SharedLowered {
+    slots: Mutex<HashMap<PathBuf, Arc<OnceLock<Option<Lowered>>>>>,
+}
+
+impl SharedLowered {
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+
+    /// The lowered `key`, from `lower` when this call is the first to ask for it. The flag says whether `lower` ran here.
+    fn get_or_lower(
+        &self,
+        key: &Path,
+        lower: impl FnOnce() -> Result<(LoadedSchema, orbital_core_base::read_set::ReadSet), LoaderError>,
+    ) -> Result<(Lowered, bool), LoaderError> {
+        let slot = self.slots.lock().unwrap_or_else(|e| e.into_inner()).entry(key.to_path_buf()).or_default().clone();
+        let mut lower = Some(lower);
+        let mut failure = None;
+        let mut ran = false;
+        let got = slot.get_or_init(|| {
+            ran = true;
+            match (lower.take().expect("runs once"))() {
+                Ok(done) => Some(Arc::new(done)),
+                Err(error) => {
+                    failure = Some(error);
+                    None
+                }
+            }
+        });
+        match (got, failure, lower) {
+            (Some(done), _, _) => Ok((done.clone(), ran)),
+            (None, Some(error), _) => Err(error),
+            // another loader's lowering failed: lower here, so the caller gets this load's own error
+            (None, None, Some(lower)) => lower().map(|done| (Arc::new(done), true)),
+            (None, None, None) => unreachable!("a lowering that ran either answered or failed"),
+        }
+    }
+}
+
+/// What a loader loaded, handed to another loader (see [`prelower`]).
+#[derive(Default)]
+pub struct LoaderExport {
+    cache: Vec<(PathBuf, LoadedSchema)>,
+    reads: HashMap<PathBuf, orbital_core_base::read_set::ReadSet>,
+    trait_origins: SourceTraitOrigins,
+}
+
+impl LoaderExport {
+    fn merge(&mut self, other: LoaderExport) {
+        self.cache.extend(other.cache);
+        for (path, reads) in other.reads {
+            self.reads.entry(path).or_insert(reads);
+        }
+        for (key, origin) in other.trait_origins {
+            self.trait_origins.entry(key).or_insert(origin);
+        }
+    }
+}
+
+/// Lowers `imports` (as written in a file at `from_path`) on worker threads, every worker with a loader of its own over
+/// one [`SharedLowered`], and returns everything they loaded. An import that fails to load is left for the program's own
+/// resolve to report.
+pub fn prelower(config: &LoaderConfig, from_path: Option<&Path>, imports: &[String]) -> LoaderExport {
+    if imports.len() < 2 {
+        return LoaderExport::default();
+    }
+    let workers = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8).min(imports.len());
+    let shared = SharedLowered::new();
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let exports = Mutex::new(Vec::new());
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            let (shared, next, exports) = (shared.clone(), &next, &exports);
+            let spawned = std::thread::Builder::new().stack_size(64 * 1024 * 1024).spawn_scoped(scope, move || {
+                let mut loader = ExternalOrbitalLoader::new(config.clone());
+                loader.shared = Some(shared);
+                loop {
+                    let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some(import) = imports.get(index) else { break };
+                    let _ = loader.load(import, from_path, &mut ImportChain::new());
+                }
+                exports.lock().unwrap_or_else(|e| e.into_inner()).push(loader.export());
+            });
+            if let Err(error) = spawned {
+                tracing::warn!(target: "compiler", "a prelowering worker did not start: {error}");
+            }
+        }
+    });
+    let mut merged = LoaderExport::default();
+    for export in exports.into_inner().unwrap_or_else(|e| e.into_inner()) {
+        merged.merge(export);
+    }
+    merged
+}
+
+impl ExternalOrbitalLoader {
+    /// Everything this loader loaded, to be [`adopt`](Self::adopt)ed by another.
+    pub fn export(self) -> LoaderExport {
+        LoaderExport {
+            cache: self.cache.cache.into_iter().collect(),
+            reads: self.cache_reads,
+            trait_origins: self.trait_origins.borrow().clone(),
+        }
+    }
+
+    /// Takes the files `export` loaded that this loader has not loaded itself.
+    pub fn adopt(&mut self, export: LoaderExport) {
+        for (path, loaded) in export.cache {
+            self.cache.cache.entry(path).or_insert(loaded);
+        }
+        for (path, reads) in export.reads {
+            self.cache_reads.entry(path).or_insert(reads);
+        }
+        let mut origins = self.trait_origins.borrow_mut();
+        for (key, origin) in export.trait_origins {
+            origins.entry(key).or_insert(origin);
+        }
+    }
+
+    fn lower_recorded(
+        &mut self,
+        path: &Path,
+        import_path: &str,
+        chain: &mut ImportChain,
+    ) -> Result<(LoadedSchema, orbital_core_base::read_set::ReadSet), LoaderError> {
+        orbital_core_base::read_set::begin();
+        let schema = self.load_file(path, import_path, chain);
+        let reads = orbital_core_base::read_set::end();
+        Ok((schema?, reads))
+    }
 }
 
 impl ExternalOrbitalLoader {
@@ -471,6 +610,7 @@ impl ExternalOrbitalLoader {
             touched: HashSet::new(),
             recordings: Vec::new(),
             cache_reads: HashMap::new(),
+            shared: None,
         }
     }
 
@@ -565,11 +705,15 @@ impl ExternalOrbitalLoader {
                 self.cache_reads.remove(&canonical);
             }
             if self.cache.get_canonical(&canonical).is_none() {
-                orbital_core_base::read_set::begin();
-                let schema = self.load_file(&absolute_path, import_path, chain);
-                let reads = orbital_core_base::read_set::end();
-                self.cache.insert(canonical.clone(), schema?);
-                self.cache_reads.insert(canonical.clone(), reads);
+                let (done, ran_here) = match self.shared.clone() {
+                    Some(shared) => shared.get_or_lower(&canonical, || self.lower_recorded(&absolute_path, import_path, chain))?,
+                    None => (Arc::new(self.lower_recorded(&absolute_path, import_path, chain)?), true),
+                };
+                if !ran_here {
+                    done.1.replay();
+                }
+                self.cache.insert(canonical.clone(), done.0.clone());
+                self.cache_reads.insert(canonical.clone(), done.1.clone());
             } else if let Some(reads) = self.cache_reads.get(&canonical) {
                 reads.replay();
             }
@@ -1295,6 +1439,28 @@ mod tests {
         assert_eq!(loader.load("./a.orb", None, &mut ImportChain::new()).unwrap().schema.name, "First");
         std::fs::write(&file, r#"{ "name": "Second one", "orbitals": [] }"#).unwrap();
         assert_eq!(loader.load("./a.orb", None, &mut ImportChain::new()).unwrap().schema.name, "Second one");
+    }
+
+    // G-CROSS-633: a file two lazy pages share is lowered once, however many loaders ask for it.
+    #[test]
+    fn a_file_shared_by_two_loaders_is_lowered_once() {
+        static LOWERED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        fn lower(_: &Path, _: &mut ExternalOrbitalLoader, _: &mut ImportChain) -> Result<OrbitalSchema, String> {
+            LOWERED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(from_json_str(r#"{ "name": "Shared", "orbitals": [] }"#).unwrap())
+        }
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("shared.lolo"), "shared").unwrap();
+        let shared = SharedLowered::new();
+        let config = LoaderConfig { base_path: dir.path().to_path_buf(), ..Default::default() };
+        for _ in 0..2 {
+            let mut loader = ExternalOrbitalLoader::new(config.clone());
+            loader.source_lowerer_override = Some(lower);
+            loader.shared = Some(shared.clone());
+            let name = loader.load("./shared.lolo", None, &mut ImportChain::new()).unwrap().schema.name.clone();
+            assert_eq!(name, "Shared");
+        }
+        assert_eq!(LOWERED.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
     #[test]

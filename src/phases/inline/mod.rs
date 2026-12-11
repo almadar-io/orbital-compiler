@@ -576,6 +576,12 @@ struct InlineSessionState {
 }
 
 impl InlineSession {
+    /// Gives the session's loader the files `export` loaded elsewhere (see [`crate::loader::prelower`]).
+    pub(crate) fn adopt_loaded(&self, config: &LoaderConfig, export: crate::loader::LoaderExport) {
+        let mut state = self.0.borrow_mut();
+        state.loader.get_or_insert_with(|| ExternalOrbitalLoader::new(config.clone())).adopt(export);
+    }
+
     /// Records, from now on, every trait and orbital reference this session resolves.
     pub fn collect_references(&self) {
         self.0.borrow_mut().references.enabled = true;
@@ -1212,6 +1218,7 @@ pub fn inline_schema_with_orbital_diagnostics(
         schema.orbitals.iter().all(|o| o.reference.is_none()),
         "orbital.reference must be cleared by inline_orbital's resolve_orbital_reference call"
     );
+    orbital_core_base::stamp::refresh_trait_embed_ids(schema);
     orbital_core_base::policy::bind_user_relations(schema);
 
     Ok(())
@@ -2514,20 +2521,21 @@ fn inline_orbital(
                 // definition copied out of it (an import's clone or retarget) carries the merged
                 // fields. Only a merge whose target the alias does not declare travels on to the
                 // importing program; a landed one reaches it through the imports that use it.
-                let unlanded: Vec<DeferredMerge> = deferred_merges
-                    .split_off(marks.3)
-                    .into_iter()
-                    .filter(|dm| {
-                        !merge_into_named_entity(
-                            &mut inlined_orbitals,
-                            &dm.target,
-                            &dm.imported,
-                            dm.intrinsic_only,
-                            &dm.required_data,
-                            &dm.referenced_fields,
-                        )
-                    })
-                    .collect();
+                let mut unlanded: Vec<DeferredMerge> = Vec::new();
+                for dm in deferred_merges.split_off(marks.3) {
+                    reject_disagreeing_entity_merges(&inlined_orbitals, std::slice::from_ref(&dm))?;
+                    let landed = merge_into_named_entity(
+                        &mut inlined_orbitals,
+                        &dm.target,
+                        &dm.imported,
+                        dm.intrinsic_only,
+                        &dm.required_data,
+                        &dm.referenced_fields,
+                    );
+                    if !landed {
+                        unlanded.push(dm);
+                    }
+                }
                 deferred_merges.extend(unlanded);
                 move_copy_merges_to_owners(&mut inlined_orbitals);
                 drop_shadowed_auxiliaries(&mut inlined_orbitals);
@@ -8545,6 +8553,58 @@ mod tests {
         );
     }
 
+    /// `write_shared_entity_organism`, but the owner's `Note` declares `role: string` and the atom's `Note` declares
+    /// `role` as a number; the atom's trait writes `written`.
+    fn write_disagreeing_entity_organism(dir: &std::path::Path, written: &str) {
+        let atom = serde_json::json!({"name": "NoteAtom", "orbitals": [{"name": "NoteOrbital",
+            "entity": {"name": "Note", "persistence": "runtime", "fields": [
+                {"name": "id", "type": "string", "required": true}, {"name": "body", "type": "string"},
+                {"name": "role", "type": "number"}]},
+            "traits": [{"name": "NoteKeeper", "linkedEntity": "Note", "stateMachine": {
+                "states": [{"name": "idle", "isInitial": true}], "events": [{"key": "WRITE"}],
+                "transitions": [{"from": "idle", "to": "idle", "event": "WRITE", "effects": [["set", format!("@entity.{written}"), "x"]]}]}}],
+            "pages": []}]});
+        let note_owner = serde_json::json!({"name": "Note", "persistence": "runtime", "fields": [
+            {"name": "id", "type": "string", "required": true}, {"name": "role", "type": "string"}]});
+        let org = serde_json::json!({"name": "Org", "orbitals": [
+            {"name": "OwnerOrbital",
+             "entity": {"name": "Owner", "persistence": "runtime", "fields": [{"name": "id", "type": "string", "required": true}]},
+             "auxiliaryEntities": [note_owner],
+             "traits": [], "pages": []},
+            {"name": "UserOrbital", "uses": [{"from": "./atom.orb", "as": "Atom"}],
+             "entity": {"name": "UserView", "persistence": "runtime", "fields": [{"name": "id", "type": "string", "required": true}]},
+             "traits": [{"ref": "Atom.traits.NoteKeeper", "linkedEntity": "Note"}], "pages": []}]});
+        std::fs::write(dir.join("atom.orb"), atom.to_string()).expect("atom.orb");
+        std::fs::write(dir.join("org.orb"), org.to_string()).expect("org.orb");
+    }
+
+    #[test]
+    fn a_retarget_carries_only_read_fields_so_an_unread_disagreeing_field_does_not_join_the_target() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        write_disagreeing_entity_organism(dir.path(), "body");
+        let mut schema = shared_entity_consumer(serde_json::json!({"Note": "OwnerNote"}));
+        inline_pickup(&mut schema, dir.path()).expect("an unread disagreeing field must not be refused");
+        let fields = aux_fields(&schema, "Owner", "OwnerNote");
+        assert!(fields.contains(&"body".to_string()), "{fields:?}");
+        let o = schema.orbitals.iter().find(|o| o.name == "Owner").expect("orbital");
+        let role = o.auxiliary_entities.iter().flatten().find_map(|e| match e {
+            EntityRef::Inline(def) if def.name == "OwnerNote" => {
+                def.fields.iter().find(|f| f.name.as_deref() == Some("role")).map(|f| f.values.clone())
+            }
+            _ => None,
+        });
+        assert_eq!(role, Some(None), "the target keeps its own string role, no enum joined it");
+    }
+
+    #[test]
+    fn control_a_retarget_whose_trait_writes_the_disagreeing_field_is_refused() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        write_disagreeing_entity_organism(dir.path(), "role");
+        let mut schema = shared_entity_consumer(serde_json::json!({"Note": "OwnerNote"}));
+        let err = inline_pickup(&mut schema, dir.path()).expect_err("a read disagreeing field must be refused");
+        assert_eq!(err.structured_code(), "ORB_O_ENTITY_FIELD_DISAGREES", "{err}");
+    }
+
     #[test]
     fn control_without_a_retarget_the_import_keeps_its_own_copy() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -10822,6 +10882,11 @@ mod shadowed_auxiliary_tests {
             "status",
         );
         assert!(reject_disagreeing_entity_merges(&owner_with_status(), &[same]).is_ok());
+        let unread_disagreeing = entity_map_merge(
+            serde_json::json!({ "name": "status", "type": "enum", "values": ["online", "away", "offline"] }),
+            "id",
+        );
+        assert!(reject_disagreeing_entity_merges(&owner_with_status(), &[unread_disagreeing]).is_ok());
         let unreferenced = entity_map_merge(
             serde_json::json!({ "name": "status", "type": "enum", "values": ["online", "away", "offline"] }),
             "id",

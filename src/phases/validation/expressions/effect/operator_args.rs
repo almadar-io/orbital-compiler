@@ -492,7 +492,7 @@ mod tests {
     #[test]
     fn a_lambda_in_an_agent_port_argument_is_refused() {
         let got = mismatches(
-            r#"["program/open", "@entity.p", {"env": ["array/find", "@entity.xs", ["fn", "a", ["=", "@a.n", "x"]]]}]"#,
+            r#"["program/open", "@entity.p", {"env": ["fn", "a", ["=", "@a.n", "x"]]}]"#,
             HashMap::new(),
         );
         assert_eq!(got.len(), 1, "{got:?}");
@@ -502,6 +502,11 @@ mod tests {
             HashMap::new(),
         );
         assert!(bound_first.is_empty(), "control: bound before the call: {bound_first:?}");
+        let consumed = mismatches(
+            r#"["program/open", "@entity.p", {"env": ["array/find", "@entity.xs", ["fn", "a", ["=", "@a.n", "x"]]]}]"#,
+            HashMap::new(),
+        );
+        assert!(consumed.is_empty(), "control: a fn an operator consumes resolves: {consumed:?}");
     }
 
     #[test]

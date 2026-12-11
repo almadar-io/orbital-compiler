@@ -6,6 +6,7 @@ mod config_override_round_trip;
 mod config_shape_validation;
 mod cross_orbital_pulled_sibling_uniquify;
 mod declared_fold_contract;
+mod embedded_trait_callsite_config;
 mod embedded_validation;
 mod emit_config_validation;
 mod emit_contract_drift;
