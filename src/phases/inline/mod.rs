@@ -1402,7 +1402,9 @@ fn trait_blob_mentions(blob: &str, entity: &str) -> bool {
 /// owning orbital name — and rewrite that orbital's `@trait.<old>` literals so
 /// the reference tracks the rename. Only renames a pulled sibling when its name
 /// also appears (pulled or explicit) in another orbital, so single-use pulls
-/// keep their clean source name.
+/// keep their clean source name. A derived orbital can already carry its
+/// upstream's `<Orbital><Name>` copy; its own pull then takes the next free
+/// `<Orbital><Name><N>` rather than staying bare.
 fn uniquify_cross_orbital_pulled_siblings(
     orbitals: &mut [Orbital],
     mut ledger: Option<&mut orbital_core_base::identity::IdentityLedger>,
@@ -1431,16 +1433,24 @@ fn uniquify_cross_orbital_pulled_siblings(
     // (`derive_id(source_id, orbital_name)` + a cloned ledger row) — one ledger
     // row cannot carry two curNames.
     let mut id_claimed: HashSet<String> = HashSet::new();
+    let mut taken: HashSet<String> = name_orbital_count.keys().cloned().collect();
     let mut qualified_renames: Vec<(String, orbital_core_base::collections::IndexMap<String, String>)> = Vec::new();
     for (orbital_idx, pulled) in pulled_by_orbital {
         let orbital_name = orbitals[*orbital_idx].name.clone();
-        let colliding: Vec<String> = pulled
+        let colliding: Vec<(String, String)> = pulled
             .iter()
-            .filter(|old| {
-                name_orbital_count.get(old.as_str()).copied().unwrap_or(0) > 1
-                    && !name_orbital_count.contains_key(&format!("{orbital_name}{old}"))
+            .filter(|old| name_orbital_count.get(old.as_str()).copied().unwrap_or(0) > 1)
+            .map(|old| {
+                let base = format!("{orbital_name}{old}");
+                let mut new_name = base.clone();
+                let mut n = 2;
+                while taken.contains(&new_name) {
+                    new_name = format!("{base}{n}");
+                    n += 1;
+                }
+                taken.insert(new_name.clone());
+                (old.clone(), new_name)
             })
-            .cloned()
             .collect();
         let renames = prefix_orbital_traits(orbitals, ledger.as_deref_mut(), &mut id_claimed, *orbital_idx, &colliding);
         if !renames.is_empty() {
@@ -1455,11 +1465,11 @@ fn uniquify_cross_orbital_pulled_siblings(
 /// names are unique per app.
 pub(crate) fn qualify_lazy_orbital_traits(schema: &mut OrbitalSchema, orbital_name: &str) {
     let Some(orbital_idx) = schema.orbitals.iter().position(|o| o.name == orbital_name) else { return };
-    let names: Vec<String> = schema.orbitals[orbital_idx]
+    let names: Vec<(String, String)> = schema.orbitals[orbital_idx]
         .traits
         .iter()
         .filter_map(|t| match t {
-            TraitReference::Inline(td) => Some(td.name.clone()),
+            TraitReference::Inline(td) => Some((td.name.clone(), format!("{orbital_name}{}", td.name))),
             _ => None,
         })
         .collect();
@@ -1468,14 +1478,14 @@ pub(crate) fn qualify_lazy_orbital_traits(schema: &mut OrbitalSchema, orbital_na
     follow_qualified_listens(&mut schema.orbitals, &[(orbital_name.to_string(), renames)]);
 }
 
-/// Renames each of `names` declared inline in `orbitals[orbital_idx]` to `<orbital><name>`, with its ledger row, its
-/// sibling listens, `@trait.<name>` embeds and page references; returns old name -> new name.
+/// Renames each `(old, new)` of `names` declared inline in `orbitals[orbital_idx]`, with its ledger row, its sibling
+/// listens, `@trait.<name>` embeds and page references; returns old name -> new name.
 fn prefix_orbital_traits(
     orbitals: &mut [Orbital],
     mut ledger: Option<&mut orbital_core_base::identity::IdentityLedger>,
     id_claimed: &mut HashSet<String>,
     orbital_idx: usize,
-    names: &[String],
+    names: &[(String, String)],
 ) -> orbital_core_base::collections::IndexMap<String, String> {
     let orbital_idx = &orbital_idx;
     let orbital_name = orbitals[*orbital_idx].name.clone();
@@ -1485,8 +1495,8 @@ fn prefix_orbital_traits(
         // (source_id, new_name, derived_copy_id) — applied to the ledger after
         // the trait borrow ends.
         let mut ledger_ops: Vec<(String, String, Option<String>)> = Vec::new();
-        for old_name in names {
-            let new_name = format!("{}{}", orbital_name, old_name);
+        for (old_name, new_name) in names {
+            let new_name = new_name.clone();
             let orbital = &mut orbitals[*orbital_idx];
             for tr in orbital.traits.iter_mut() {
                 if let TraitReference::Inline(td) = tr {
@@ -8262,6 +8272,7 @@ mod tests {
             public_dir: None,
             locales: None,
             format_locale: None,
+            currency: None,
             sign_up: false,
             messages: None,
             lazy_pages: None,
@@ -8978,6 +8989,7 @@ mod tests {
             public_dir: None,
             locales: None,
             format_locale: None,
+            currency: None,
             sign_up: false,
             messages: None,
             lazy_pages: None,
@@ -9097,6 +9109,7 @@ mod tests {
             public_dir: None,
             locales: None,
             format_locale: None,
+            currency: None,
             sign_up: false,
             messages: None,
             lazy_pages: None,
@@ -9191,6 +9204,7 @@ mod tests {
             public_dir: None,
             locales: None,
             format_locale: None,
+            currency: None,
             sign_up: false,
             messages: None,
             lazy_pages: None,
@@ -9569,6 +9583,7 @@ mod tests {
             public_dir: None,
             locales: None,
             format_locale: None,
+            currency: None,
             sign_up: false,
             messages: None,
             lazy_pages: None,
@@ -9657,6 +9672,7 @@ mod tests {
             public_dir: None,
             locales: None,
             format_locale: None,
+            currency: None,
             sign_up: false,
             messages: None,
             lazy_pages: None,
@@ -9728,6 +9744,7 @@ mod tests {
             public_dir: None,
             locales: None,
             format_locale: None,
+            currency: None,
             sign_up: false,
             messages: None,
             lazy_pages: None,
@@ -9927,6 +9944,7 @@ mod tests {
             public_dir: None,
             locales: None,
             format_locale: None,
+            currency: None,
             sign_up: false,
             messages: None,
             lazy_pages: None,
@@ -10066,6 +10084,7 @@ mod tests {
             public_dir: None,
             locales: None,
             format_locale: None,
+            currency: None,
             sign_up: false,
             messages: None,
             lazy_pages: None,

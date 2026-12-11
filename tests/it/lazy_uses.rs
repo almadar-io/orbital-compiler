@@ -690,3 +690,13 @@ fn a_lazy_pages_program_carries_the_roots_format_locale() {
     assert!(!lazy.is_empty());
     assert!(lazy.iter().all(|l| l.schema.format_locale.as_deref() == Some("sl-SI")));
 }
+
+#[test]
+fn a_lazy_pages_program_carries_the_roots_currency() {
+    let s = site(&[home(LAZY_USE, ""), blog(LAZY_USE, REMAP)], true);
+    let mut schema = parse_file(&s.path).unwrap();
+    schema.currency = Some("EUR".into());
+    let lazy = split_lazy_and_resolve(&mut schema, &CompilerOptions::default(), Some(&s.path)).expect("split");
+    assert!(!lazy.is_empty());
+    assert!(lazy.iter().all(|l| l.schema.currency.as_deref() == Some("EUR")));
+}

@@ -480,6 +480,7 @@ mod tests {
             public_dir: None,
             locales: None,
             format_locale: None,
+            currency: None,
             sign_up: false,
             messages: None,
             lazy_pages: None,

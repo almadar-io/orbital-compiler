@@ -288,6 +288,7 @@ fn schema_with_config(config: orbital_core_base::collections::IndexMap<String, C
         public_dir: None,
         locales: None,
         format_locale: None,
+        currency: None,
         sign_up: false,
         messages: None,
         lazy_pages: None,
