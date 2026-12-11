@@ -1,31 +1,25 @@
-//! `uses lazy`: a behavior imported lazily is compiled to its own `.orb` and
-//! loaded when one of its pages is opened. Each `orbital X = Alias.orbitals.Y`
-//! reference through a lazy alias is split out of the importer into its own
-//! schema, which then goes through the same pipeline as any schema. The
-//! importer keeps only `lazyPages`, recorded from the split schema's resolved
-//! pages.
+//! `uses lazy`: a behavior imported lazily is compiled with the rest of its program and written to its own `.orb`,
+//! loaded when one of its pages is opened. Each `orbital X = Alias.orbitals.Y` reference through a lazy alias joins the
+//! program for its resolve, so it may name the importer's entities, traits and store (G-CROSS-732); the resolved orbital
+//! is then moved out into a program of its own, and the importer keeps only `lazyPages`.
 
-use super::inline::InlineConfig;
 use super::inline::InlineError;
 use super::{resolve_schema_with_inline, CompileResult, CompilerOptions};
 use orbital_core_base::schema::{LazyPage, LazyTrait, Orbital, OrbitalSchema, PageRef, TraitReference};
 use std::path::Path;
 
-/// One lazily-loaded behavior, split out of its importer.
+/// One `uses lazy` orbital of a program, recorded before the program resolves.
 #[derive(Debug, Clone)]
-pub struct LazyArtifact {
-    /// The importer's orbital name for it — also the split schema's name.
+pub struct LazyPlan {
+    /// The importer's orbital name for it, also the name of the program it is moved into.
     pub orbital: String,
-    /// Where the split schema's `.orb` lives, relative to the importer's `.orb`.
+    /// Where that program's `.orb` lives, relative to the importer's `.orb`.
     pub orb_ref: String,
-    /// The split schema, unresolved.
-    pub schema: OrbitalSchema,
     /// The eager orbital that preceded it in the importer.
     pub after: Option<String>,
 }
 
-/// A resolved lazily-loaded behavior, ready to write at `orb_ref` (relative to
-/// its importer's `.orb`). Its own lazy imports nest under it the same way.
+/// A resolved lazily-loaded behavior, ready to write at `orb_ref` (relative to its importer's `.orb`).
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ResolvedLazy {
     pub orbital: String,
@@ -37,22 +31,21 @@ pub struct ResolvedLazy {
     pub cache_key: Option<String>,
 }
 
-/// One lazily-used behavior resolved, with every file its resolution read: reused while each is as it was read.
+/// One lazily-used behavior as a cache stores it.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct CachedLazy {
     pub resolved: ResolvedLazy,
     pub reads: orbital_core_base::read_set::ReadSet,
 }
 
-/// Where resolved lazy behaviors are kept between resolves, by the key [`split_lazy_and_resolve`] computes. Storage only:
-/// the resolver decides whether an entry is still current from its reads.
+/// Where resolved lazy behaviors are kept out of memory, each under a key naming its content. Storage only.
 pub trait LazyResolveCache: Send + Sync {
     fn get(&self, key: &str) -> Option<CachedLazy>;
     /// Store `entry` under `key`; `slot` names the lazy behavior (its importer and file), whose older entries it replaces.
     fn put(&self, slot: &str, key: &str, entry: CachedLazy);
 }
 
-/// The resolve options' lazy-resolve cache; none by default.
+/// The resolve options' lazy cache; none by default.
 #[derive(Clone, Default)]
 pub struct LazyCache(pub Option<std::sync::Arc<dyn LazyResolveCache>>);
 
@@ -62,35 +55,13 @@ impl std::fmt::Debug for LazyCache {
     }
 }
 
-/// The lazy behavior an entry is for, whatever its sources say: its importer and its file.
-fn lazy_cache_slot(artifact: &LazyArtifact, source_path: Option<&Path>) -> String {
-    let text = format!("{}\n{}", source_path.map(|p| p.display().to_string()).unwrap_or_default(), artifact.orb_ref);
-    orbital_core_base::codec::sha256(text.as_bytes()).iter().take(12).map(|b| format!("{b:02x}")).collect()
+fn hex(bytes: &[u8], take: usize) -> String {
+    orbital_core_base::codec::sha256(bytes).iter().take(take).map(|b| format!("{b:02x}")).collect()
 }
 
-/// What a lazy behavior's resolution depends on besides the files it reads: its own split program, where it was
-/// imported from, and the resolve options that change the result.
-fn lazy_cache_key(artifact: &LazyArtifact, options: &CompilerOptions, source_path: Option<&Path>) -> Option<String> {
-    let mut text = String::from("lazy-resolve 3\n");
-    text.push_str(&serde_json::to_string(&artifact.schema).ok()?);
-    text.push('\n');
-    text.push_str(&artifact.orb_ref);
-    text.push('\n');
-    text.push_str(&source_path.map(|p| p.display().to_string()).unwrap_or_default());
-    text.push_str(if options.nominalize { "\nnominalize" } else { "\nplain" });
-    for package in &options.inline.loader_config.packages {
-        text.push_str(&format!("\n{}@{}:{}:{}", package.name, package.version, package.prefix, package.registry.root().display()));
-        if let Some(source) = &package.lolo_source {
-            text.push_str(&format!(":{}", source.display()));
-        }
-    }
-    let mut scoped: Vec<String> = options.inline.loader_config.scoped_paths.iter().map(|(scope, path)| format!("{scope}={}", path.display())).collect();
-    scoped.sort();
-    for scope in scoped {
-        text.push('\n');
-        text.push_str(&scope);
-    }
-    Some(orbital_core_base::codec::sha256(text.as_bytes()).iter().map(|b| format!("{b:02x}")).collect())
+/// The lazy behavior an entry is for, whatever its content: its importer and its file.
+fn lazy_cache_slot(orb_ref: &str, source_path: Option<&Path>) -> String {
+    hex(format!("{}\n{orb_ref}", source_path.map(|p| p.display().to_string()).unwrap_or_default()).as_bytes(), 12)
 }
 
 pub fn lazy_orb_ref(orbital: &str) -> String {
@@ -113,113 +84,160 @@ pub(crate) fn is_lazy_reference(orbital: &Orbital) -> bool {
         .any(|u| u.alias == alias && u.lazy == Some(true))
 }
 
-/// Removes every orbital that references a lazy alias from `schema` and returns
-/// each as its own unresolved schema. The split schema keeps the importer's
-/// app-level theme, declared themes, config, egress and ledger, and only the uses it can resolve: the
-/// eager ones plus its own alias, no longer lazy.
-pub fn split_lazy(schema: &mut OrbitalSchema) -> Vec<LazyArtifact> {
-    let mut lazy: Vec<(Option<String>, Orbital)> = Vec::new();
-    let mut eager: Vec<Orbital> = Vec::new();
-    for orbital in std::mem::take(&mut schema.orbitals) {
-        if is_lazy_reference(&orbital) {
-            lazy.push((eager.last().map(|o| o.name.clone()), orbital));
-        } else {
-            eager.push(orbital);
+/// Joins every lazy reference of `schema` into the program for its resolve: its own import loses the lazy mark, so it
+/// inlines like an eager one, while every other orbital keeps the mark and may not reach through the alias. Returns
+/// what [`split_resolved_lazy`] moves out once the program is resolved.
+pub fn join_lazy(schema: &mut OrbitalSchema) -> Vec<LazyPlan> {
+    let mut plan = Vec::new();
+    let mut last_eager: Option<String> = None;
+    for orbital in &mut schema.orbitals {
+        if !is_lazy_reference(orbital) {
+            last_eager = Some(orbital.name.clone());
+            continue;
         }
+        let own_alias = reference_alias(orbital).unwrap_or_default().to_string();
+        for u in orbital.uses.iter_mut().flatten().filter(|u| u.alias == own_alias) {
+            u.lazy = None;
+        }
+        plan.push(LazyPlan { orbital: orbital.name.clone(), orb_ref: lazy_orb_ref(&orbital.name), after: last_eager.clone() });
     }
-    schema.orbitals = eager;
-    lazy.into_iter()
-        .map(|(after, mut orbital)| {
-            let own_alias = reference_alias(&orbital).unwrap_or_default().to_string();
-            orbital.uses = orbital.uses.map(|uses| {
-                uses.into_iter()
-                    .filter(|u| u.lazy != Some(true) || u.alias == own_alias)
-                    .map(|mut u| {
-                        u.lazy = None;
-                        u
-                    })
-                    .collect()
-            });
-            let name = orbital.name.clone();
-            let ledger = take_ledger_rows(&mut schema.ledger, orbital.id.as_deref());
-            LazyArtifact {
-                after,
-                orb_ref: lazy_orb_ref(&name),
-                schema: OrbitalSchema {
-                    type_contract_version: None,
-                    resolved: None,                    types: None,
-                    store: schema.store.clone(),
-                    theme_definitions: None,
-                    themes: schema.themes.clone(),
-                    site: schema.site.clone(),
-                    public_dir: None,
-                    name: name.clone(),
-                    version: schema.version.clone(),
-                    description: None,
-                    theme: schema.theme.clone(),
-                    config: schema.config.clone(),
-                    orbitals: vec![orbital],
-                    locales: schema.locales.clone(),
-                    format_locale: schema.format_locale.clone(),
-                    currency: schema.currency.clone(),
-                    sign_up: schema.sign_up,
-                    messages: None,
-                    lazy_pages: None,
-                    metadata: None,
-                    schema_version: schema.schema_version,
-                    ledger,
-                    dispatch_kernel: None,
-                    egress: schema.egress.clone(),
-                    inbound: schema.inbound.clone(),
-                    os_grants: schema.os_grants.clone(),
-                    deployment: None,
-                },
-                orbital: name,
-            }
-        })
-        .collect()
+    plan
 }
 
-/// A reference-form orbital carries only itself before resolution, so its own
-/// ledger row (and any row parented to it) moves with it; the importer keeps
-/// the rest.
-fn take_ledger_rows(
+/// Every ledger row of the orbital `orbital_id` and of everything under it, taken from `ledger`.
+fn take_ledger_tree(
     ledger: &mut Option<orbital_core_base::identity::IdentityLedger>,
     orbital_id: Option<&str>,
 ) -> Option<orbital_core_base::identity::IdentityLedger> {
     let (ledger, orbital_id) = (ledger.as_mut()?, orbital_id?);
-    let ids: Vec<String> = ledger
-        .entries
-        .values()
-        .filter(|e| e.id == orbital_id || e.parent.as_deref() == Some(orbital_id))
-        .map(|e| e.id.clone())
-        .collect();
+    let mut owned: std::collections::BTreeSet<String> = std::collections::BTreeSet::from([orbital_id.to_string()]);
+    loop {
+        let before = owned.len();
+        for entry in ledger.entries.values() {
+            if entry.parent.as_deref().is_some_and(|p| owned.contains(p)) {
+                owned.insert(entry.id.clone());
+            }
+        }
+        if owned.len() == before {
+            break;
+        }
+    }
     Some(orbital_core_base::identity::IdentityLedger {
         schema_version: ledger.schema_version,
-        entries: ids
-            .into_iter()
-            .filter_map(|id| ledger.entries.remove_entry(&id))
-            .collect(),
+        entries: owned.into_iter().filter_map(|id| ledger.entries.remove_entry(&id)).collect(),
     })
 }
 
-/// A lazy import that keeps its upstream orbital's name is reproduced unprefixed (`import_prefix`), so its trait names
-/// are qualified here once it is resolved: every lazy behavior's names stay unique in the program it joins.
-pub fn qualify_kept_name_import(artifact: &LazyArtifact, resolved: &mut OrbitalSchema) {
-    let kept_name = artifact.schema.orbitals.first().is_some_and(|o| {
-        o.reference.as_ref().and_then(|r| r.reference.rsplit('.').next()) == Some(o.name.as_str())
-    });
-    if kept_name {
-        crate::phases::inline::qualify_lazy_orbital_traits(resolved, &artifact.orbital);
+/// The program a resolved lazy `orbital` is written as: the importer's app-level declarations around it, so it joins
+/// the running program on the same footing. Per-program facts the importer's registration already installed
+/// (operator sites, protocols, dispatch facts, server listens) stay with the importer.
+fn lazy_program(importer: &OrbitalSchema, orbital: Orbital, ledger: Option<orbital_core_base::identity::IdentityLedger>) -> OrbitalSchema {
+    OrbitalSchema {
+        type_contract_version: importer.type_contract_version,
+        resolved: importer.resolved.clone(),
+        types: importer.types.clone(),
+        store: importer.store.clone(),
+        theme_definitions: importer.theme_definitions.clone(),
+        themes: importer.themes.clone(),
+        site: importer.site.clone(),
+        public_dir: None,
+        name: orbital.name.clone(),
+        version: importer.version.clone(),
+        description: None,
+        theme: importer.theme.clone(),
+        config: importer.config.clone(),
+        orbitals: vec![orbital],
+        locales: importer.locales.clone(),
+        format_locale: importer.format_locale.clone(),
+        currency: importer.currency.clone(),
+        sign_up: importer.sign_up,
+        messages: importer.messages.clone(),
+        lazy_pages: None,
+        metadata: None,
+        schema_version: importer.schema_version,
+        ledger,
+        dispatch_kernel: None,
+        egress: importer.egress.clone(),
+        inbound: importer.inbound.clone(),
+        os_grants: importer.os_grants.clone(),
+        deployment: None,
+    }
+}
+
+/// Whether the resolved `schema` can give up the orbitals `plan` names: each is still there with a page, and no page
+/// of an orbital that stays mounts one of their traits, since nothing would load it.
+pub fn check_lazy_split(schema: &OrbitalSchema, plan: &[LazyPlan]) -> Result<(), InlineError> {
+    let mut moved: std::collections::HashMap<&str, &str> = std::collections::HashMap::new();
+    for entry in plan {
+        let orbital = schema.orbitals.iter().find(|o| o.name == entry.orbital);
+        if !orbital.is_some_and(|o| o.pages.iter().flatten().any(|p| matches!(p, PageRef::Inline(_)))) {
+            return Err(InlineError::LazyNoPages { orbital: entry.orbital.clone() });
+        }
+        for name in orbital.into_iter().flat_map(|o| o.traits.iter().filter_map(|t| t.trait_name())) {
+            moved.insert(name, entry.orbital.as_str());
+        }
+    }
+    for orbital in schema.orbitals.iter().filter(|o| !plan.iter().any(|p| p.orbital == o.name)) {
+        for page in orbital.pages.iter().flatten() {
+            let PageRef::Inline(def) = page else { continue };
+            for name in def.traits.iter().flatten().filter_map(|t| t.trait_name()) {
+                if let Some(lazy_orbital) = moved.get(name) {
+                    return Err(InlineError::LazyEagerRef {
+                        alias: (*lazy_orbital).to_string(),
+                        path: format!("orbitals[name={}].pages[path={}].traits[{name}]", orbital.name, def.path),
+                    });
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Moves each orbital `plan` names out of the resolved `schema` into a program of its own and records its pages on
+/// `schema`, once [`check_lazy_split`] allows it.
+pub fn split_resolved_lazy(schema: &mut OrbitalSchema, plan: &[LazyPlan]) -> Result<Vec<ResolvedLazy>, InlineError> {
+    check_lazy_split(schema, plan)?;
+    let mut children = Vec::with_capacity(plan.len());
+    let mut moved_keys: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    for entry in plan {
+        let index = schema.orbitals.iter().position(|o| o.name == entry.orbital).ok_or_else(|| InlineError::LazyNoPages { orbital: entry.orbital.clone() })?;
+        let orbital = schema.orbitals.remove(index);
+        let ledger = take_ledger_tree(&mut schema.ledger, orbital.id.as_deref());
+        let mut child = lazy_program(schema, orbital, ledger);
+        let used = orbital_core_base::messages::used_message_keys(&child);
+        keep_catalog_keys(&mut child, |key| used.contains(key));
+        record_lazy_pages(schema, entry, &child)?;
+        moved_keys.extend(used);
+        children.push(ResolvedLazy { orbital: entry.orbital.clone(), orb_ref: entry.orb_ref.clone(), schema: child, lazy: Vec::new(), cache_key: None });
+    }
+    if !moved_keys.is_empty() {
+        let own = orbital_core_base::messages::used_message_keys(schema);
+        keep_catalog_keys(schema, |key| own.contains(key) || !moved_keys.contains(key));
+    }
+    Ok(children)
+}
+
+/// Keeps in every locale's catalog of `schema` only the keys `keep` accepts.
+fn keep_catalog_keys(schema: &mut OrbitalSchema, keep: impl Fn(&str) -> bool) {
+    for catalog in schema.messages.iter_mut().flat_map(|m| m.values_mut()) {
+        catalog.retain(|key, _| keep(key));
+    }
+}
+
+/// Stores each of `lazy` in the options' lazy cache under a key naming its content, so a reader may hold the key
+/// instead of the program.
+fn store_lazy(lazy: &mut [ResolvedLazy], options: &CompilerOptions, source_path: Option<&Path>) {
+    let Some(cache) = options.lazy_cache.0.as_ref() else { return };
+    for child in lazy {
+        let Ok(text) = serde_json::to_vec(&child.schema) else { continue };
+        let key = hex(&text, 32);
+        cache.put(&lazy_cache_slot(&child.orb_ref, source_path), &key, CachedLazy { resolved: child.clone(), reads: Default::default() });
+        child.cache_key = Some(key);
     }
 }
 
 /// Records the pages of a resolved lazy behavior on its importer.
-pub fn record_lazy_pages(
-    importer: &mut OrbitalSchema,
-    artifact: &LazyArtifact,
-    resolved: &OrbitalSchema,
-) -> Result<(), InlineError> {
+pub fn record_lazy_pages(importer: &mut OrbitalSchema, plan: &LazyPlan, resolved: &OrbitalSchema) -> Result<(), InlineError> {
     let links = crate::phases::validation::page::reachability_targets(resolved);
     let traits: Vec<LazyTrait> = resolved
         .orbitals
@@ -242,231 +260,33 @@ pub fn record_lazy_pages(
         .filter_map(|p| match p {
             PageRef::Inline(def) => Some(LazyPage {
                 path: def.path.clone(),
-                orbital: artifact.orbital.clone(),
-                orb_ref: artifact.orb_ref.clone(),
+                orbital: plan.orbital.clone(),
+                orb_ref: plan.orb_ref.clone(),
                 links: links.clone(),
                 protocol: def.protocol.clone(),
-                after: artifact.after.clone(),
-                places: def
-                    .traits
-                    .iter()
-                    .flatten()
-                    .filter_map(|t| t.trait_name().map(str::to_string))
-                    .collect(),
+                after: plan.after.clone(),
+                places: def.traits.iter().flatten().filter_map(|t| t.trait_name().map(str::to_string)).collect(),
                 traits: traits.clone(),
             }),
             _ => None,
         })
         .collect();
     if pages.is_empty() {
-        return Err(InlineError::LazyNoPages {
-            orbital: artifact.orbital.clone(),
-        });
+        return Err(InlineError::LazyNoPages { orbital: plan.orbital.clone() });
     }
-    importer
-        .lazy_pages
-        .get_or_insert_with(Vec::new)
-        .extend(pages);
+    importer.lazy_pages.get_or_insert_with(Vec::new).extend(pages);
     Ok(())
 }
 
-/// Splits every lazy reference out of `schema`, resolves each split schema
-/// through the same pipeline (resolving its own lazy imports first), and
-/// records its pages on `schema`. Run before any pipeline that inlines
-/// `schema`; inlining refuses a schema that still holds a lazy reference.
-pub fn split_lazy_and_resolve(
-    schema: &mut OrbitalSchema,
-    options: &CompilerOptions,
-    source_path: Option<&Path>,
-) -> CompileResult<Vec<ResolvedLazy>> {
-    split_lazy_and_resolve_in(schema, options, &program_inline(options), source_path)
-}
-
-/// One inline session for a whole program: every lazy behavior (and the
-/// importer) reuses the files loaded and the behaviors inlined before it.
-fn program_inline(options: &CompilerOptions) -> InlineConfig {
+/// One inline session for a whole program: every behavior it imports is loaded once.
+fn program_inline(options: &CompilerOptions) -> super::inline::InlineConfig {
     let mut inline = options.inline.clone();
     inline.session.get_or_insert_with(Default::default);
     inline
 }
 
-fn split_lazy_and_resolve_in(
-    schema: &mut OrbitalSchema,
-    options: &CompilerOptions,
-    inline: &InlineConfig,
-    source_path: Option<&Path>,
-) -> CompileResult<Vec<ResolvedLazy>> {
-    if super::already_resolved(schema, source_path)? {
-        return Ok(Vec::new());
-    }
-    let artifacts = split_lazy(schema);
-    let cache = options.lazy_cache.0.as_ref();
-    let keys: Vec<Option<String>> = artifacts.iter().map(|a| cache.and_then(|_| lazy_cache_key(a, options, source_path))).collect();
-    let mut done: Vec<Option<ResolvedLazy>> = Vec::with_capacity(artifacts.len());
-    let mut misses = Vec::new();
-    for (i, key) in keys.iter().enumerate() {
-        let held = match (cache, key) {
-            (Some(cache), Some(key)) => cache.get(key).filter(|entry| entry.reads.is_current()),
-            _ => None,
-        };
-        match held {
-            Some(entry) => {
-                entry.reads.replay();
-                let mut resolved = entry.resolved;
-                resolved.cache_key = key.clone();
-                done.push(Some(resolved));
-            }
-            None => {
-                done.push(None);
-                misses.push(i);
-            }
-        }
-    }
-    for (i, built, reads) in resolve_lazy_misses(&artifacts, &misses, options, inline, source_path) {
-        reads.replay();
-        let mut built = built?;
-        if let (Some(cache), Some(key)) = (cache, &keys[i]) {
-            cache.put(&lazy_cache_slot(&artifacts[i], source_path), key, CachedLazy { resolved: built.clone(), reads });
-            built.cache_key = Some(key.clone());
-        }
-        done[i] = Some(built);
-    }
-    let mut resolved = Vec::with_capacity(artifacts.len());
-    for (artifact, child) in artifacts.iter().zip(done) {
-        let child = child.expect("every lazy behavior was read from the cache or resolved");
-        record_lazy_pages(schema, artifact, &child.schema)?;
-        resolved.push(child);
-    }
-    Ok(resolved)
-}
-
-/// One lazy behavior resolved with `inline`, recording every file it read.
-fn resolve_lazy_artifact(
-    artifact: &LazyArtifact,
-    options: &CompilerOptions,
-    inline: &InlineConfig,
-    source_path: Option<&Path>,
-) -> (CompileResult<ResolvedLazy>, orbital_core_base::read_set::ReadSet) {
-    orbital_core_base::read_set::begin();
-    let built = (|| {
-        let mut child = artifact.schema.clone();
-        let mut nested = split_lazy_and_resolve_in(&mut child, options, inline, source_path)?;
-        let mut child = resolve_schema_with_inline(child, options, inline, source_path)?;
-        qualify_kept_name_import(artifact, &mut child);
-        super::reflect::fold_program(&mut child, &mut nested, source_path)?;
-        Ok(ResolvedLazy { orbital: artifact.orbital.clone(), orb_ref: artifact.orb_ref.clone(), schema: child, lazy: nested, cache_key: None })
-    })();
-    (built, orbital_core_base::read_set::end())
-}
-
-/// Lazy behaviors resolved at most at once: each worker loads its own files.
-const LAZY_WORKERS: usize = 4;
-/// Inlining recurses deeply; a worker gets the stack the CLI's own workers get.
-const LAZY_WORKER_STACK: usize = 8 * 1024 * 1024;
-
-/// The lazy behaviors at `misses` resolved, each with its index and the files it read, in index order. Several run at once,
-/// in contiguous chunks that each share one inline session of their own, unless `lazy_workers` is 1 or the options
-/// cannot leave this thread; then each shares `inline`, the program's own session.
-fn resolve_lazy_misses(
-    artifacts: &[LazyArtifact],
-    misses: &[usize],
-    options: &CompilerOptions,
-    inline: &InlineConfig,
-    source_path: Option<&Path>,
-) -> Vec<(usize, CompileResult<ResolvedLazy>, orbital_core_base::read_set::ReadSet)> {
-    let limit = match options.lazy_workers {
-        0 => std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).min(LAZY_WORKERS),
-        n => n,
-    };
-    let workers = limit.min(misses.len());
-    let worker_options = WorkerOptions::of(options);
-    let Some(worker_options) = worker_options.filter(|_| workers > 1) else {
-        return misses
-            .iter()
-            .map(|&i| {
-                let (built, reads) = resolve_lazy_artifact(&artifacts[i], options, inline, source_path);
-                (i, built, reads)
-            })
-            .collect();
-    };
-    let chunk = misses.len().div_ceil(workers);
-    let worker_options = &worker_options;
-    let mut results: Vec<_> = std::thread::scope(|scope| {
-        let handles: Vec<_> = misses
-            .chunks(chunk)
-            .map(|indices| {
-                std::thread::Builder::new()
-                    .stack_size(LAZY_WORKER_STACK)
-                    .spawn_scoped(scope, move || {
-                        let options = worker_options.options();
-                        let inline = program_inline(&options);
-                        indices
-                            .iter()
-                            .map(|&i| {
-                                let (built, reads) = resolve_lazy_artifact(&artifacts[i], &options, &inline, source_path);
-                                (i, built, reads)
-                            })
-                            .collect::<Vec<_>>()
-                    })
-                    .expect("a lazy-resolve worker starts")
-            })
-            .collect();
-        handles.into_iter().flat_map(|handle| handle.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic))).collect()
-    });
-    results.sort_by_key(|(i, _, _)| *i);
-    results
-}
-
-/// The settings a worker thread resolves under: `options` without its inline session, which stays on its thread.
-struct WorkerOptions {
-    skip_validation: bool,
-    comprehensive_validation: bool,
-    enrichment: super::enrich::EnrichmentConfig,
-    loader_config: crate::loader::LoaderConfig,
-    skip_inline: bool,
-    compose: super::compose::ComposeConfig,
-    nominalize: bool,
-    service_runtimes: Option<std::collections::HashMap<String, Vec<String>>>,
-    lazy_cache: LazyCache,
-}
-
-impl WorkerOptions {
-    /// `None` when package discovery failed: that error is the caller's to report, so its resolve stays on its thread.
-    fn of(options: &CompilerOptions) -> Option<Self> {
-        if options.discovery_error.is_some() {
-            return None;
-        }
-        Some(Self {
-            skip_validation: options.skip_validation,
-            comprehensive_validation: options.comprehensive_validation,
-            enrichment: options.enrichment.clone(),
-            loader_config: options.inline.loader_config.clone(),
-            skip_inline: options.inline.skip_inline,
-            compose: options.compose.clone(),
-            nominalize: options.nominalize,
-            service_runtimes: options.service_runtimes.clone(),
-            lazy_cache: options.lazy_cache.clone(),
-        })
-    }
-
-    fn options(&self) -> CompilerOptions {
-        CompilerOptions {
-            skip_validation: self.skip_validation,
-            comprehensive_validation: self.comprehensive_validation,
-            enrichment: self.enrichment.clone(),
-            inline: InlineConfig { loader_config: self.loader_config.clone(), skip_inline: self.skip_inline, session: None },
-            compose: self.compose.clone(),
-            nominalize: self.nominalize,
-            discovery_error: None,
-            service_runtimes: self.service_runtimes.clone(),
-            lazy_cache: self.lazy_cache.clone(),
-            lazy_workers: 1,
-        }
-    }
-}
-
-/// [`resolve_schema_with_path`] for a schema that may `uses lazy`: the
-/// importer resolved, plus every lazily-used behavior resolved on its own.
+/// [`resolve_schema_with_path`](super::resolve_schema_with_path) for a schema that may `uses lazy`: the program resolved
+/// as one, then every lazily-used orbital moved out into its own resolved program.
 pub fn resolve_program_with_path(
     mut schema: OrbitalSchema,
     options: &CompilerOptions,
@@ -478,14 +298,12 @@ pub fn resolve_program_with_path(
     if super::already_resolved(&schema, source_path)? {
         return Ok((schema, Vec::new()));
     }
+    let plan = join_lazy(&mut schema);
     let inline = program_inline(options);
-    let mut lazy = split_lazy_and_resolve_in(&mut schema, options, &inline, source_path)?;
-    // A collecting session answers the program's own references: those its lazy behaviors resolved are not the program's.
-    if let Some(session) = &inline.session {
-        session.take_references();
-    }
     let mut schema = resolve_schema_with_inline(schema, options, &inline, source_path)?;
-    super::reflect::fold_program(&mut schema, &mut lazy, source_path)?;
+    super::reflect::fold_program(&mut schema, &mut [], source_path)?;
+    let mut lazy = split_resolved_lazy(&mut schema, &plan)?;
+    store_lazy(&mut lazy, options, source_path);
     Ok((schema, lazy))
 }
 

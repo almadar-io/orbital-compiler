@@ -352,66 +352,6 @@ struct Core {
     inlined: Option<OrbitalSchema>,
 }
 
-/// Validates every `uses lazy` behavior split out of `schema`, records its pages on `schema`, and returns its
-/// findings with paths prefixed `lazy[<Orbital>]`.
-fn validate_lazy_children(
-    schema: &mut OrbitalSchema,
-    language: &SchemaLanguage,
-    path: &Path,
-    extra_patterns: &Option<ExtraPatterns>,
-    service_registry: &crate::embedded::ServiceRegistryData,
-    options: &CompilerOptions,
-) -> (Vec<Finding>, Vec<Finding>) {
-    let mut errors = Vec::new();
-    let mut warnings = Vec::new();
-    // One loader for every lazy child, as resolution has: the behaviors they share are lowered once, not per child.
-    let shared = InlineSession::default();
-    let mut declared_by: std::collections::BTreeMap<String, Vec<String>> = std::collections::BTreeMap::new();
-    for artifact in crate::phases::lazy::split_lazy(schema) {
-        let child = ValidationInput {
-            schema: artifact.schema.clone(),
-            resources_beside: None,
-            locator: None,
-            language: language.clone(),
-            path,
-            extra_patterns: extra_patterns.clone(),
-            service_registry: service_registry.clone(),
-            program_findings: &[],
-        };
-        let mut core = validate_core(child, options, Some(&shared));
-        let prefix = |f: Finding| Finding { path: format!("lazy[{}].{}", artifact.orbital, f.path), ..f };
-        errors.extend(core.errors.into_iter().map(prefix));
-        warnings.extend(core.warnings.into_iter().map(prefix));
-        if let Some(inlined) = core.inlined.as_mut() {
-            crate::phases::lazy::qualify_kept_name_import(&artifact, inlined);
-            for orbital in &inlined.orbitals {
-                for name in orbital.traits.iter().filter_map(|t| t.trait_name()) {
-                    declared_by.entry(name.to_string()).or_default().push(orbital.name.clone());
-                }
-            }
-        }
-        if let Some(inlined) = &core.inlined {
-            if let Err(e) = crate::phases::lazy::record_lazy_pages(schema, &artifact, inlined) {
-                errors.push(Finding::new(
-                    e.structured_code().to_string(),
-                    format!("lazy[{}]", artifact.orbital),
-                    e.to_string(),
-                    None,
-                ));
-            }
-        }
-    }
-    for (name, orbitals) in declared_by.into_iter().filter(|(_, orbitals)| orbitals.len() > 1) {
-        errors.push(Finding::new(
-            "ORB_T_DUPLICATE_NAME".to_string(),
-            "lazy".to_string(),
-            format!("Trait '{name}' is defined in more than one lazily loaded behavior: {orbitals:?}"),
-            Some("Lazy behaviors join one running program, so their trait names must be unique across them".to_string()),
-        ));
-    }
-    (errors, warnings)
-}
-
 fn inline_failure(e: &InlineError, options: &CompilerOptions, locator: Option<&dyn SourceLocator>) -> Finding {
     use crate::loader::LoaderError;
     let is_infra = matches!(
@@ -526,9 +466,8 @@ fn core_parts(input: ValidationInput<'_>, options: &CompilerOptions, shared: Opt
         service_registry,
         program_findings: _,
     } = input;
-    let (mut errors, mut warnings) = tracing::info_span!(target: ns::COMPILER, "lazy children").in_scope(|| {
-        validate_lazy_children(&mut schema, &language, path, &extra_patterns, &service_registry, options)
-    });
+    let lazy_plan = crate::phases::lazy::join_lazy(&mut schema);
+    let (mut errors, mut warnings): (Vec<Finding>, Vec<Finding>) = (Vec::new(), Vec::new());
     errors.extend(own_secret_findings(&schema));
     if let Some(resources) = resources_beside {
         errors.extend(catalog_findings(&schema, resources));
@@ -561,6 +500,9 @@ fn core_parts(input: ValidationInput<'_>, options: &CompilerOptions, shared: Opt
             return CoreParts { errors, warnings, compiled: None, inlined: None, stopped: true, unbound_traits: Vec::new() };
         }
         tracing::info_span!(target: ns::COMPILER, "enrich").in_scope(|| enrich_schema(&mut schema, &options.enrichment));
+        if let Err(e) = crate::phases::lazy::check_lazy_split(&schema, &lazy_plan) {
+            errors.push(Finding::new(e.structured_code().to_string(), e.structured_path().to_string(), e.to_string(), None));
+        }
     }
 
     errors.extend(used_secret_findings(&session));

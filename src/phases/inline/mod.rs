@@ -281,7 +281,7 @@ pub enum InlineError {
 
     #[error(
         "Orbital '{orbital}' references a `uses lazy` import; split it out with \
-         `phases::lazy::split_lazy_and_resolve` before inlining"
+         `phases::lazy::join_lazy` before inlining"
     )]
     LazyNotSplit { orbital: String },
 
@@ -1458,24 +1458,6 @@ fn uniquify_cross_orbital_pulled_siblings(
         }
     }
     follow_qualified_listens(orbitals, &qualified_renames);
-}
-
-/// Every trait a lazily-loaded behavior declares or pulls in, prefixed with its orbital name, as an import under a new
-/// local name already is (`import_prefix`): a lazy behavior joins the running program beside every other, and trait
-/// names are unique per app.
-pub(crate) fn qualify_lazy_orbital_traits(schema: &mut OrbitalSchema, orbital_name: &str) {
-    let Some(orbital_idx) = schema.orbitals.iter().position(|o| o.name == orbital_name) else { return };
-    let names: Vec<(String, String)> = schema.orbitals[orbital_idx]
-        .traits
-        .iter()
-        .filter_map(|t| match t {
-            TraitReference::Inline(td) => Some((td.name.clone(), format!("{orbital_name}{}", td.name))),
-            _ => None,
-        })
-        .collect();
-    let mut id_claimed: HashSet<String> = HashSet::new();
-    let renames = prefix_orbital_traits(&mut schema.orbitals, schema.ledger.as_mut(), &mut id_claimed, orbital_idx, &names);
-    follow_qualified_listens(&mut schema.orbitals, &[(orbital_name.to_string(), renames)]);
 }
 
 /// Renames each `(old, new)` of `names` declared inline in `orbitals[orbital_idx]`, with its ledger row, its sibling
