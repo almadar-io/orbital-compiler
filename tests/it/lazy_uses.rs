@@ -931,3 +931,14 @@ fn control_g_cross_732_the_same_behavior_imported_eagerly_resolves() {
     assert!(lazy.is_empty());
     assert_eq!(schema.orbitals.iter().map(|o| o.name.as_str()).collect::<Vec<_>>(), vec!["Home", "BlogWhy"]);
 }
+
+#[test]
+fn g_cross_732_an_eager_trait_reading_an_entity_only_a_lazy_orbital_declares_is_refused() {
+    let home_reads_post = home_with_person(LAZY_USE).replace(r#""linkedEntity": "Person","#, r#""linkedEntity": "BlogWhyPostState","#);
+    assert!(home_reads_post.contains(r#""linkedEntity": "BlogWhyPostState""#), "the fixture edit applied");
+    let s = site_with(&[home_reads_post, blog_binding_author(LAZY_USE)], Some(POST_EXPECTING_AUTHOR));
+    assert_eq!(
+        inline_code(split(&s).map(|_| ()).expect_err("the entity's definition would load only with the lazy page")),
+        "ORB_LAZY_EAGER_REF"
+    );
+}
