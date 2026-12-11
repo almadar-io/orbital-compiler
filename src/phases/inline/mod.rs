@@ -68,7 +68,7 @@ use orbital::{
 };
 pub use orbital::{OrbitalRefDiagnostic, UsesConfigSite};
 pub(crate) use orbital::{expected_entity_names, expected_entity_shape, is_expected_entity};
-use rewrite::{apply_inline_config_defaults, trait_ref_name};
+use rewrite::{apply_inline_config_defaults, take_config_gated_os_uses, trait_ref_name};
 use service::inline_services;
 use splice::splice_lambda_trait_refs;
 
@@ -371,6 +371,19 @@ pub enum InlineError {
         site: String,
     },
 
+    #[error(
+        "Trait '{trait_name}' at {path} types a record over '{shape}', whose declared shape cannot be closed: {reason}. \
+         A typed `let` over it would be checked against nothing; give the field a type with a shape"
+    )]
+    EntityShapeUnclosed {
+        trait_name: String,
+        /// The entity or type name whose shape the closure could not build.
+        shape: String,
+        /// The member and gap the shape builder named.
+        reason: String,
+        path: String,
+    },
+
     #[error("{0}")]
     LanguageData(#[from] orbital_core_base::language_data::LanguageDataError),
 }
@@ -398,6 +411,7 @@ impl InlineError {
             InlineError::BehaviorRefUnresolved { path, .. } => path,
             InlineError::BehaviorRefNotLiteral { path } => path,
             InlineError::UnquoteOutsideQuasiquote { path } => path,
+            InlineError::EntityShapeUnclosed { path, .. } => path,
             _ => "",
         }
     }
@@ -430,6 +444,7 @@ impl InlineError {
             InlineError::UnquoteOutsideQuasiquote { .. } => "ORB_T_UNQUOTE_OUTSIDE_QUASIQUOTE",
             InlineError::UnknownEventRef { .. } => "ORB_ID_UNKNOWN_REF",
             InlineError::ListenKeyDropped { .. } => T_LISTEN_KEY_DROPPED.code,
+            InlineError::EntityShapeUnclosed { .. } => T_ENTITY_SHAPE_UNCLOSED.code,
             InlineError::ConfigWiringTypeMismatch { .. } | InlineError::UnstampedConfigKnob { .. } => "ORB_T_CONFIG_SHAPE_MISMATCH",
             InlineError::Loader(LoaderError::PackageNotInstalled { .. })
             | InlineError::Loader(LoaderError::BehaviorPackageNotInstalled { .. }) => {
@@ -474,6 +489,7 @@ const O_SIBLING_ENTITY_AMBIGUOUS: InlineCode = InlineCode { code: "ORB_O_SIBLING
 const T_AMBIGUOUS_TYPE_NAME: InlineCode = InlineCode { code: "ORB_T_AMBIGUOUS_TYPE_NAME", category: "trait", description: "A type name is declared by two sources with different shapes" };
 const T_CONFLICTING_TYPE_ALIAS: InlineCode = InlineCode { code: "ORB_T_CONFLICTING_TYPE_ALIAS", category: "trait", description: "A struct alias is declared both locally and by an imported trait with different shapes" };
 const T_EMIT_MERGE_CONFLICT: InlineCode = InlineCode { code: "ORB_T_EMIT_MERGE_CONFLICT", category: "trait", description: "An emit from an inline-expanded trait collides with an emit of different payload" };
+const T_ENTITY_SHAPE_UNCLOSED: InlineCode = InlineCode { code: "ORB_T_ENTITY_SHAPE_UNCLOSED", category: "trait", description: "A trait's typed record names an entity or type whose declared shape cannot be closed" };
 const T_LAMBDA_STATEFUL_TRAIT: InlineCode = InlineCode { code: "ORB_T_LAMBDA_STATEFUL_TRAIT", category: "trait", description: "A trait used as a lambda keeps its own state machine" };
 const T_LISTEN_KEY_DROPPED: InlineCode = InlineCode { code: "ORB_T_LISTEN_KEY_DROPPED", category: "trait", description: "A call-site listens override restates a keyed route without its per clause" };
 const T_TYPE_IMPORT_REFUSED: InlineCode = InlineCode { code: "ORB_T_TYPE_IMPORT_REFUSED", category: "trait", description: "A program uses a type declared by a behavior instead of declaring or sharing it" };
@@ -498,6 +514,7 @@ pub const INLINE_CODES: &[&InlineCode] = &[
     &T_AMBIGUOUS_TYPE_NAME,
     &T_CONFLICTING_TYPE_ALIAS,
     &T_EMIT_MERGE_CONFLICT,
+    &T_ENTITY_SHAPE_UNCLOSED,
     &T_LAMBDA_STATEFUL_TRAIT,
     &T_LISTEN_KEY_DROPPED,
     &T_TYPE_IMPORT_REFUSED,
@@ -948,6 +965,7 @@ pub fn inline_schema_with_orbital_diagnostics(
             .reference
             .as_ref()
             .map(|_| orbital.traits.iter().filter_map(trait_ref_name).map(str::to_string).collect());
+        take_config_gated_os_uses()?;
         if let Err(e) = inline_orbital(
             orbital,
             loader,
@@ -981,6 +999,13 @@ pub fn inline_schema_with_orbital_diagnostics(
             }
             continue;
         }
+        let gated = take_config_gated_os_uses()?;
+        if !gated.is_empty() {
+            orbital.os_grants.get_or_insert_with(Default::default).union(&orbital_core_base::os_grants::OsGrants {
+                config_gated: gated,
+                ..Default::default()
+            });
+        }
         // Feed this orbital's now-final entity set — including any
         // NO-REBIND sibling pull `inline_orbital` just merged into
         // `orbital.auxiliary_entities` (a trait composed with no `-> X`
@@ -1013,7 +1038,12 @@ pub fn inline_schema_with_orbital_diagnostics(
         // `uniquify_cross_orbital_pulled_siblings` reads `orbital.traits`
         // only for renaming, so ordering here doesn't matter relative to
         // that call; it must simply happen once per orbital, post-inline.
-        rewrite::resolve_orbital_type_param_sentinels(orbital);
+        if let Err(e) = rewrite::resolve_orbital_type_param_sentinels(orbital) {
+            if first_error.is_none() {
+                first_error = Some(e);
+            }
+            continue;
+        }
 
         // The trait bodies are final here — call-site config merged and
         // substituted, every ref materialized — so the effect row L1 stamped
@@ -1074,7 +1104,7 @@ pub fn inline_schema_with_orbital_diagnostics(
     // further fallback, and `ORB_T_REBIND_TARGET_UNRESOLVED` reports it.
     reject_disagreeing_entity_merges(&schema.orbitals, &deferred_merges)?;
     let shadow_dropped = settle_shadowed_auxiliaries(&mut schema.orbitals, &deferred_merges);
-    rewrite::resolve_schema_type_param_sentinels(&mut schema.orbitals);
+    rewrite::resolve_schema_type_param_sentinels(&mut schema.orbitals)?;
     if let Some(ledger) = schema.ledger.as_mut() {
         for id in shadow_dropped.keys() {
             ledger.entries.remove(id);

@@ -692,6 +692,10 @@ fn a_lazy_pages_program_carries_the_roots_format_locale() {
 }
 
 fn validate_site(s: &Site) -> Vec<String> {
+    validate_site_with(s, &[])
+}
+
+fn validate_site_with(s: &Site, program_findings: &[orbital_compiler::phases::validation::report::ProgramFinding]) -> Vec<String> {
     use orbital_compiler::phases::validation::report::{validate_parsed, ValidationInput};
     let schema = parse_file(&s.path).expect("site parses");
     let report = validate_parsed(
@@ -703,7 +707,7 @@ fn validate_site(s: &Site) -> Vec<String> {
             path: &s.path,
             extra_patterns: None,
             service_registry: orbital_compiler::embedded::baked_service_registry().clone(),
-            program_findings: &[],
+            program_findings,
         },
         &CompilerOptions::from_env(),
     );
@@ -876,4 +880,35 @@ fn control_an_eager_two_level_import_carries_the_pages() {
         })
         .collect();
     assert_eq!(pages, vec!["/blog/why"], "{:#?}", schema.orbitals.iter().map(|o| (&o.name, &o.pages)).collect::<Vec<_>>());
+}
+
+fn unknown_ref_finding() -> orbital_compiler::phases::validation::report::ProgramFinding {
+    use orbital_compiler::phases::validation::report::{FindingSeverity, ProgramFinding};
+    ProgramFinding {
+        code: "ORB_ID_UNKNOWN_REF".into(),
+        path: "orbitals[0 (Blog)].traits[0].entityRefIds[Person]".into(),
+        message: "id matches no arena node nor ledger entry".into(),
+        suggestion: String::new(),
+        severity: FindingSeverity::Error,
+        valid_values: None,
+        entity: None,
+        field: None,
+    }
+}
+
+#[test]
+fn an_unknown_id_ref_does_not_hide_the_compile_checks_of_the_program_g_orbital_core_325() {
+    let s = site(&[home(EAGER_USE, ""), blog(EAGER_USE, MOUNT_NOWHERE)], true);
+    let errors = validate_site_with(&s, &[unknown_ref_finding()]);
+    assert!(errors.iter().any(|e| e.starts_with("ORB_ID_UNKNOWN_REF")), "the ref finding is still reported: {errors:?}");
+    assert!(errors.iter().any(|e| e.contains("Nowhere") && !e.contains("lazy[")), "the deeper check still runs: {errors:?}");
+}
+
+#[test]
+fn control_another_program_error_still_stops_the_compile_g_orbital_core_325() {
+    use orbital_compiler::phases::validation::report::ProgramFinding;
+    let s = site(&[home(EAGER_USE, ""), blog(EAGER_USE, MOUNT_NOWHERE)], true);
+    let other = ProgramFinding { code: "LINT_OTHER".into(), ..unknown_ref_finding() };
+    let errors = validate_site_with(&s, &[other]);
+    assert!(errors.iter().all(|e| !e.contains("Nowhere")), "another lint error still stops the compile: {errors:?}");
 }

@@ -1224,6 +1224,70 @@ fn map_with_a_non_object_default_is_reported() {
     );
 }
 
+fn map_of_records_knob(default: SExpression) -> OrbitalSchema {
+    let mut props: orbital_core_base::collections::IndexMap<String, FieldDefinition> = orbital_core_base::collections::IndexMap::new();
+    let mut gap = string_value_field();
+    gap.field_type = FieldType::Number;
+    props.insert("gap".to_string(), gap);
+    let mut record = string_value_field();
+    record.field_type = FieldType::Object;
+    record.properties = Some(props.into());
+    let mut config = IndexMap::new();
+    config.insert(
+        "variants".to_string(),
+        ConfigField {
+            nullable: None,
+            additional_properties: None,
+            field_type: "Map<string,Shape>".to_string(),
+            default: Some(default),
+            label: None,
+            description: None,
+            synonyms: None,
+            tier: None,
+            values: None,
+            union: None,
+            items: Some(orbital_core_base::value::Shared::new(record)),
+            properties: None,
+            required: None,
+            ref_id: None,
+            forwarded_from: None,
+            nested_forwarded_from: Vec::new(),
+            forward_source: None,
+            wired: false,
+            payload_for: None,
+            projected_from: None,
+            record: None,
+        },
+    );
+    schema_with_config(config)
+}
+
+fn phone_variant(field: &str) -> SExpression {
+    let mut inner: orbital_core_base::schema::SObject = orbital_core_base::schema::SObject::new();
+    inner.insert(field.into(), SExpression::Number(1.0));
+    let mut outer: orbital_core_base::schema::SObject = orbital_core_base::schema::SObject::new();
+    outer.insert("phone".into(), SExpression::object(inner));
+    SExpression::object(outer)
+}
+
+/// G-ORBITAL-CORE-239: a record in a `Map string <Record>` value naming a field the record does not declare is refused.
+#[test]
+fn map_value_record_with_an_undeclared_field_is_reported() {
+    let warns = shape_errors(&map_of_records_knob(phone_variant("cols")));
+    assert_eq!(warns.len(), 1, "expected one finding, got: {warns:?}");
+    assert!(
+        warns[0].contains("'cols' is not a field of this record") && warns[0].contains("config(variants).phone.cols"),
+        "unexpected: {}",
+        warns[0]
+    );
+}
+
+#[test]
+fn map_value_record_with_a_declared_field_passes() {
+    let warns = shape_errors(&map_of_records_knob(phone_variant("gap")));
+    assert!(warns.is_empty(), "unexpected: {warns:?}");
+}
+
 /// `[MapViewMarkersItem]` starts with the letters "Map" but is an ARRAY. The
 /// guard is on the `Map<` prefix precisely so this stays on the array path.
 #[test]

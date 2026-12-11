@@ -3526,9 +3526,15 @@ fn live_branch(expr: &OirExpr) -> Option<(&OirExpr, &OirExpr)> {
 /// A lambda with more parameters than its position can supply (the declared ones, and the index where the operator
 /// hands one) would read the extras as null.
 fn lambda_arity_breach(formal: Option<&OperatorTypeRef>, given: usize, index_at: Option<usize>) -> Option<Mismatch> {
-    let OperatorTypeRef::Tagged(OperatorTypeRefKind::Fn { params, .. }) = formal? else {
+    let OperatorTypeRef::Tagged(OperatorTypeRefKind::Fn { params, exact, .. }) = formal? else {
         return None;
     };
+    if *exact {
+        return (given != params.len()).then(|| Mismatch::Type {
+            expected: format!("a function of exactly {} parameter{}", params.len(), if params.len() == 1 { "" } else { "s" }),
+            actual: format!("a function of {given} parameter{}", if given == 1 { "" } else { "s" }),
+        });
+    }
     let supplied = params.len().max(index_at.map_or(0, |at| at + 1));
     (given > supplied).then(|| Mismatch::Type {
         expected: format!("a function of at most {supplied} parameter{}", if supplied == 1 { "" } else { "s" }),
@@ -6294,6 +6300,18 @@ mod tests {
                 "a fold of a present value answers the step's type"
             );
         }
+    }
+
+    #[test]
+    fn a_tree_fold_step_of_any_arity_but_two_is_refused() {
+        let fold = |params: serde_json::Value| {
+            lowered(serde_json::json!(["tree/fold", "@entity.value", ["fn", params, 0], "Value"]))
+        };
+        for params in [serde_json::json!(["n"]), serde_json::json!(["n", "k", "extra"])] {
+            let found = check_oir_expr(&fold(params.clone()), &DeclaredFold);
+            assert!(found.iter().any(|d| matches!(d.mismatch, Mismatch::Type { .. })), "{params}: {found:?}");
+        }
+        assert!(check_oir_expr(&fold(serde_json::json!(["n", "k"])), &DeclaredFold).is_empty());
     }
 
     #[test]

@@ -2084,12 +2084,54 @@ pub(crate) fn rewrite_trait_config_bindings(
     declared: &orbital_core_base::schema::SObject,
 ) {
     let fields = trait_def.config.clone();
+    let guarded = orbital_core_base::os_grants::config_guarded_transitions(trait_def);
     rewrite_trait_expressions(trait_def, &mut |expr| {
         if let Some(wrapped) = wrapped_os_targets(expr, cfg, declared, fields.as_ref()) {
             *expr = wrapped;
         }
         rewrite_config_bindings(expr, cfg, declared)
     });
+    if !guarded.is_empty() {
+        note_config_gated_os_uses(orbital_core_base::os_grants::config_gated_uses(trait_def, &guarded));
+    }
+}
+
+#[derive(Default)]
+struct GatedOsUses {
+    uses: Vec<orbital_core_base::os_grants::OsRequirement>,
+    error: Option<orbital_core_base::language_data::LanguageDataError>,
+}
+
+thread_local! {
+    static GATED_OS_USES: std::cell::RefCell<GatedOsUses> = std::cell::RefCell::new(GatedOsUses::default());
+}
+
+fn note_config_gated_os_uses(found: Result<Vec<orbital_core_base::os_grants::OsRequirement>, orbital_core_base::language_data::LanguageDataError>) {
+    GATED_OS_USES.with(|state| {
+        let mut state = state.borrow_mut();
+        match found {
+            Ok(found) => {
+                for need in found {
+                    if !state.uses.contains(&need) {
+                        state.uses.push(need);
+                    }
+                }
+            }
+            Err(error) => {
+                state.error.get_or_insert(error);
+            }
+        }
+    });
+}
+
+/// What the `os/` calls behind a knob-reading guard need, noted by every fold of a trait's knobs since the last take
+/// (the fold is where a guard reading `@config` becomes a literal); the orbital being inlined stamps it on its grants.
+pub(crate) fn take_config_gated_os_uses() -> Result<Vec<orbital_core_base::os_grants::OsRequirement>, orbital_core_base::language_data::LanguageDataError> {
+    let state = GATED_OS_USES.with(|state| std::mem::take(&mut *state.borrow_mut()));
+    match state.error {
+        Some(error) => Err(error),
+        None => Ok(state.uses),
+    }
 }
 
 /// `expr` with every bare `@config.<knob>` read in an `os/` call's target position (the positions the kernel's
@@ -2887,12 +2929,27 @@ pub(crate) fn rewrite_entity_typed_config_values(
 /// the sentinel survive unresolved for the sweep. This is what lets a
 /// Type-kind param validate on the declaring atom's own (parameter-less)
 /// self-test page.
+#[cfg(test)]
 pub(crate) fn resolve_type_param_sentinels(
     trait_def: &mut TraitDefinition,
     entity_def: Option<&EntityDefinition>,
     entities_by_name: &HashMap<String, EntityDefinition>,
     types_by_name: &BTreeMap<String, Vec<PayloadField>>,
 ) -> bool {
+    try_resolve_type_param_sentinels(trait_def, entity_def, entities_by_name, types_by_name)
+        .expect("every recorded shape closes")
+}
+
+/// [`resolve_type_param_sentinels`], refusing the program when a recorded shape reaches an entity or type whose
+/// declared shape cannot be closed: the typed record over it would be checked against nothing.
+pub(crate) fn try_resolve_type_param_sentinels(
+    trait_def: &mut TraitDefinition,
+    entity_def: Option<&EntityDefinition>,
+    entities_by_name: &HashMap<String, EntityDefinition>,
+    types_by_name: &BTreeMap<String, Vec<PayloadField>>,
+) -> Result<bool, InlineError> {
+    let trait_name = trait_def.name.clone();
+    let mut unclosed: Option<InlineError> = None;
     let type_args = trait_def.type_args.take();
     let declared: Vec<orbital_core_base::schema::TraitTypeParamDef> =
         trait_def.type_params.clone().unwrap_or_default();
@@ -2949,27 +3006,39 @@ pub(crate) fn resolve_type_param_sentinels(
                 };
             }
             let recorded = &shape.named;
-            // A named type with no shape is refused where it is declared; the recorded shape stays as it was.
-            let Ok(closed) = orbital_core_base::ir::types::DeclaredShape::with_resolver(
+            let failed_on = std::cell::RefCell::new(String::new());
+            let closed = orbital_core_base::ir::types::DeclaredShape::with_resolver(
                 shape.name.clone(),
                 shape.ty.clone(),
                 |name| {
-                    if let Some(entity) = entities_by_name.get(name) {
-                        return orbital_core_base::ir::types::declared_alias_shape(
-                            &entity_fields_to_payload_fields(entity),
-                        )
-                        .map(Some);
+                    let closed = if let Some(entity) = entities_by_name.get(name) {
+                        orbital_core_base::ir::types::declared_alias_shape(&entity_fields_to_payload_fields(entity))
+                            .map(Some)
+                    } else if let Some(recorded) = recorded.get(name) {
+                        Ok(Some(recorded.clone()))
+                    } else {
+                        types_by_name
+                            .get(name)
+                            .map(|fields| orbital_core_base::ir::types::declared_alias_shape(fields))
+                            .transpose()
+                    };
+                    if closed.is_err() {
+                        *failed_on.borrow_mut() = name.to_string();
                     }
-                    if let Some(recorded) = recorded.get(name) {
-                        return Ok(Some(recorded.clone()));
-                    }
-                    types_by_name
-                        .get(name)
-                        .map(|fields| orbital_core_base::ir::types::declared_alias_shape(fields))
-                        .transpose()
+                    closed
                 },
-            ) else {
-                return false;
+            );
+            let closed = match closed {
+                Ok(closed) => closed,
+                Err(error) => {
+                    unclosed.get_or_insert_with(|| InlineError::EntityShapeUnclosed {
+                        trait_name: trait_name.clone(),
+                        shape: failed_on.take(),
+                        reason: error.to_string(),
+                        path: format!("traits[name={trait_name}]"),
+                    });
+                    return false;
+                }
             };
             *shape = closed;
             *shape != old
@@ -3070,7 +3139,10 @@ pub(crate) fn resolve_type_param_sentinels(
             }
         }
     });
-    changed
+    match unclosed {
+        Some(error) => Err(error),
+        None => Ok(changed),
+    }
 }
 
 fn rewrite_recorded_shapes(
@@ -3635,7 +3707,7 @@ fn entity_fields_to_payload_fields(entity: &EntityDefinition) -> Vec<PayloadFiel
 /// `auxiliary_entities` (imported atom entities surfaced by the inline
 /// phase). Called once per orbital, after `inline_orbital` fully resolves
 /// it — see `inline_schema_with_orbital_diagnostics`.
-pub(crate) fn resolve_orbital_type_param_sentinels(orbital: &mut Orbital) {
+pub(crate) fn resolve_orbital_type_param_sentinels(orbital: &mut Orbital) -> Result<(), InlineError> {
     let mut entities: HashMap<String, EntityDefinition> = HashMap::new();
     if let EntityRef::Inline(def) = &orbital.entity {
         entities.insert(def.name.clone(), def.clone());
@@ -3672,16 +3744,17 @@ pub(crate) fn resolve_orbital_type_param_sentinels(orbital: &mut Orbital) {
                 .linked_entity
                 .as_deref()
                 .and_then(|name| entities.get(name));
-            resolve_type_param_sentinels(trait_def, entity_def, &entities, &types_by_name);
+            try_resolve_type_param_sentinels(trait_def, entity_def, &entities, &types_by_name)?;
         }
     }
+    Ok(())
 }
 
 /// The schema-wide follow-up to [`resolve_orbital_type_param_sentinels`]: a trait bound to an entity its own
 /// orbital does not carry (another orbital's primary, or a copy only another orbital pulled) found no entity in
 /// the per-orbital pass, so its `@entity` payloads were left as the atom wrote them. Once every orbital has
 /// inlined, those traits resolve against every orbital's entities (G-CROSS-575).
-pub(crate) fn resolve_schema_type_param_sentinels(orbitals: &mut [Orbital]) {
+pub(crate) fn resolve_schema_type_param_sentinels(orbitals: &mut [Orbital]) -> Result<(), InlineError> {
     let mut all: HashMap<String, EntityDefinition> = HashMap::new();
     for orbital in orbitals.iter() {
         for e in std::iter::once(&orbital.entity).chain(orbital.auxiliary_entities.iter().flatten()) {
@@ -3706,10 +3779,11 @@ pub(crate) fn resolve_schema_type_param_sentinels(orbitals: &mut [Orbital]) {
                     continue;
                 }
                 let Some(entity_def) = all.get(&name) else { continue };
-                resolve_type_param_sentinels(Arc::make_mut(trait_def), Some(entity_def), &all, &types_by_name);
+                try_resolve_type_param_sentinels(Arc::make_mut(trait_def), Some(entity_def), &all, &types_by_name)?;
             }
         }
     }
+    Ok(())
 }
 
 /// One `events { FROM: TO }` rename resolved to the declaring event's stable id.
@@ -5797,6 +5871,46 @@ mod payload_entity_marker_tests {
             "fields": [ { "name": "id", "type": "string", "required": true } ]
         }))
         .expect("entity fixture deserializes")
+    }
+
+    /// An entity field the shape builder rejects (a bare `array`) must refuse the program when a typed `let` reaches
+    /// the entity, not leave the `let` unchecked (G-ORBITAL-CORE-355).
+    #[test]
+    fn a_typed_record_over_an_entity_whose_shape_cannot_close_is_refused() {
+        let trait_with_typed_let = |entity: &str| -> TraitDefinition {
+            let shape = json!({ "kind": "reference", "entity": entity }).to_string();
+            from_json_value(&json!({
+                "name": "T",
+                "stateMachine": {
+                    "states": [ { "name": "idle", "isInitial": true } ],
+                    "transitions": [ {
+                        "from": "idle", "to": "idle", "event": "GO",
+                        "effects": [["let", [["wr", {}, shape]], 1]]
+                    } ]
+                }
+            }))
+            .expect("trait fixture deserializes")
+        };
+        let entity = |fields: serde_json::Value| -> orbital_core_base::schema::EntityDefinition {
+            from_json_value(&json!({ "name": "Pref", "persistence": "runtime", "fields": fields }))
+                .expect("entity fixture deserializes")
+        };
+        let broken = entity(json!([{ "name": "id", "type": "string" }, { "name": "rows", "type": "array" }]));
+        let entities = HashMap::from([("Pref".to_string(), broken)]);
+        let mut td = trait_with_typed_let("Pref");
+        let refused = try_resolve_type_param_sentinels(&mut td, None, &entities, &BTreeMap::new())
+            .expect_err("the closure cannot close Pref");
+        match &refused {
+            InlineError::EntityShapeUnclosed { shape, reason, .. } => {
+                assert_eq!(shape, "Pref");
+                assert!(reason.contains("rows"), "{reason}");
+            }
+            other => panic!("{other:?}"),
+        }
+        let sound = entity(json!([{ "name": "id", "type": "string" }, { "name": "rows", "type": "array", "items": { "type": "string" } }]));
+        let entities = HashMap::from([("Pref".to_string(), sound)]);
+        let mut td = trait_with_typed_let("Pref");
+        try_resolve_type_param_sentinels(&mut td, None, &entities, &BTreeMap::new()).expect("control: a closing entity resolves");
     }
 
     /// B4-V4: `resolve_type_param_sentinels`' `@entity` self-ref arm

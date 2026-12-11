@@ -80,6 +80,7 @@ fn collect(
             ));
             result.merge(super::keyed_call::check_cancel_call_arg(items, path, ctx));
             result.merge(super::cast::check_cast(items, path, ctx));
+            result.merge(super::keyed_call::check_literal_only_slots(items, path));
             result.merge(super::fetch::check_fetch_nearest(items, path, ctx));
             result.merge(super::option_since::check_option_release(items, path));
             let mut covered = covered;
@@ -476,6 +477,46 @@ mod tests {
         })
         .map(|e| e.message.clone())
         .collect()
+    }
+
+    #[test]
+    fn a_cast_to_an_inline_shape_is_refused_naming_the_type_name_slot() {
+        for shape in [r#"["string"]"#, r#"["list", "string"]"#, r#"{"a": "string"}"#] {
+            let got = mismatches(&format!(r#"["as", "@entity.name", {shape}]"#), field("name", "string"));
+            assert_eq!(got.len(), 1, "{shape}: {got:?}");
+            assert!(got[0].contains("type name"), "{got:?}");
+        }
+        assert!(mismatches(r#"["as", "@entity.name", "string"]"#, field("name", "string")).is_empty(), "control: a type name");
+    }
+
+    #[test]
+    fn a_lambda_in_an_agent_port_argument_is_refused() {
+        let got = mismatches(
+            r#"["program/open", "@entity.p", {"env": ["array/find", "@entity.xs", ["fn", "a", ["=", "@a.n", "x"]]]}]"#,
+            HashMap::new(),
+        );
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert!(got[0].contains("program/open") && got[0].contains("let"), "{got:?}");
+        let bound_first = mismatches(
+            r#"["let", [["v", ["array/find", "@entity.xs", ["fn", "a", ["=", "@a.n", "x"]]]]], ["program/open", "@entity.p", {"env": "@v"}]]"#,
+            HashMap::new(),
+        );
+        assert!(bound_first.is_empty(), "control: bound before the call: {bound_first:?}");
+    }
+
+    #[test]
+    fn a_route_inside_a_computed_options_record_is_refused() {
+        let got = mismatches(
+            r#"["program/dispatch", "A.T.E", {}, ["object/merge", {}, {"emit": {"success": "DONE"}}]]"#,
+            HashMap::new(),
+        );
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert!(got[0].contains("trailing"), "{got:?}");
+        let literal = mismatches(
+            r#"["program/dispatch", "A.T.E", {}, {}, {"emit": {"success": "DONE"}}]"#,
+            HashMap::new(),
+        );
+        assert!(literal.is_empty(), "control: the literal trailing record: {literal:?}");
     }
 
     #[test]

@@ -7152,7 +7152,7 @@ mod tests {
             &mut Vec::new(),
         )
         .expect("resolves");
-        crate::phases::inline::rewrite::resolve_orbital_type_param_sentinels(&mut orbital);
+        crate::phases::inline::rewrite::resolve_orbital_type_param_sentinels(&mut orbital).expect("shapes close");
         orbital
     }
 

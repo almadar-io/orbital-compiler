@@ -1979,7 +1979,7 @@ mod tests {
         );
         let mut schema: OrbitalSchema = from_json_str(&json).expect("schema parses");
         for orbital in &mut schema.orbitals {
-            crate::phases::inline::rewrite::resolve_orbital_type_param_sentinels(orbital);
+            crate::phases::inline::rewrite::resolve_orbital_type_param_sentinels(orbital).expect("shapes close");
         }
         let mut ctx = ctx_with_seeded_entities(&schema);
         validate_all_emit_payloads(&schema, &mut ctx);
@@ -2467,7 +2467,7 @@ mod tests {
         );
         let mut schema: OrbitalSchema = from_json_str(&json).expect("schema parses");
         for orbital in &mut schema.orbitals {
-            crate::phases::inline::rewrite::resolve_orbital_type_param_sentinels(orbital);
+            crate::phases::inline::rewrite::resolve_orbital_type_param_sentinels(orbital).expect("shapes close");
         }
         let mut ctx = ctx_with_seeded_entities(&schema);
         validate_all_emit_payloads(&schema, &mut ctx);

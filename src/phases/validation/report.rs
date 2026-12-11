@@ -471,8 +471,14 @@ fn validate_core(
     joins: Option<&std::collections::HashSet<String>>,
 ) -> Core {
     let (locator, program_findings) = (input.locator, input.program_findings);
-    let compile = !program_findings.iter().any(|pf| matches!(pf.severity, FindingSeverity::Error));
+    let compile = !program_findings.iter().any(blocks_compile);
     finish_core(core_parts(input, options, shared, compile, joins), program_findings, locator)
+}
+
+/// A lint error that stops the compile: an unresolved id reference does not, as the compile's checks read names and
+/// the trait beside the unresolved reference must keep being walked (G-ORBITAL-CORE-325).
+fn blocks_compile(pf: &ProgramFinding) -> bool {
+    matches!(pf.severity, FindingSeverity::Error) && pf.code != "ORB_ID_UNKNOWN_REF"
 }
 
 /// A program's findings before the lint's are placed: what [`validate_core`] found up to them, and the compile's own
@@ -513,7 +519,7 @@ fn finish_core(parts: CoreParts, program_findings: &[ProgramFinding], locator: O
             FindingSeverity::Warning => warnings.push(f),
         }
     }
-    if errors.is_empty() {
+    if errors.iter().all(|e| e.code == "ORB_ID_UNKNOWN_REF") {
         if let Some((compile_errors, compile_warnings)) = compiled {
             errors.extend(compile_errors);
             warnings.extend(compile_warnings);

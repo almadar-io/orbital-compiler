@@ -200,12 +200,13 @@ impl Pass<'_> {
                         OrbitalValueRef::from_value(&as_value)
                             .map(|r| (r.behavior, Member::Orbital(r.orbital)))
                     });
+                let is_value = named.is_some();
                 if let Some((behavior, member)) = named {
                     let canonical = self.resolve(&behavior, &member, path)?;
                     map.insert("behavior".into(), SExpression::string(canonical));
                 }
                 for (key, v) in map.iter_mut() {
-                    if key != "behavior" && key != "trait" && key != "orbital" {
+                    if !is_value || (key != "behavior" && key != "trait" && key != "orbital") {
                         self.expr(v, path)?;
                     }
                 }
@@ -373,6 +374,15 @@ mod tests {
         );
         let err = run(&mut schema).unwrap_err();
         assert_eq!(err.structured_code(), "ORB_T_BEHAVIOR_REF_UNRESOLVED");
+    }
+
+    #[test]
+    fn a_behavior_ref_under_a_record_field_named_behavior_is_resolved_too() {
+        let missing = serde_json::json!(["set", ".id", { "name": "a", "behavior": ["behavior/ref", "./loader/fixtures/missing"] }]);
+        let err = run(&mut schema_with(serde_json::Value::Null, missing)).unwrap_err();
+        assert_eq!(err.structured_code(), "ORB_T_BEHAVIOR_REF_UNRESOLVED");
+        let found = serde_json::json!(["set", ".id", { "name": "a", "behavior": ["behavior/ref", "./loader/fixtures/health"] }]);
+        run(&mut schema_with(serde_json::Value::Null, found)).expect("a resolving ref under the field named behavior is accepted");
     }
 
     #[test]

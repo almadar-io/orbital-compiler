@@ -2878,11 +2878,14 @@ pub(crate) fn inline_traits(
                     else {
                         return None;
                     };
-                    let renamed = own_subs
-                        .and_then(|subs| subs.get(trait_name.as_str()))
-                        .or_else(|| rename_map.get(trait_name.as_str()))
-                        .cloned()
-                        .unwrap_or_else(|| trait_name.clone());
+                    let renamed = renamed_listen_source(
+                        own_subs,
+                        &rename_map,
+                        &local_trait_names,
+                        trait_name.as_str(),
+                    )
+                    .cloned()
+                    .unwrap_or_else(|| trait_name.clone());
                     let new_event = event_renames_by_trait
                         .get(renamed.as_str())
                         .and_then(|subs| subs.get(event))
@@ -2912,10 +2915,12 @@ pub(crate) fn inline_traits(
                             ..
                         }) = listen.source.as_mut()
                         {
-                            if let Some(renamed) = own_subs
-                                .and_then(|subs| subs.get(trait_name.as_str()))
-                                .or_else(|| rename_map.get(trait_name.as_str()))
-                            {
+                            if let Some(renamed) = renamed_listen_source(
+                                own_subs,
+                                &rename_map,
+                                &local_trait_names,
+                                trait_name.as_str(),
+                            ) {
                                 *trait_name = renamed.clone();
                             }
                         }
@@ -4587,6 +4592,26 @@ mod config_ref_emit_name_tests {
     }
 }
 
+/// The name a listen source resolves to after the call-site renames. The owner's own map
+/// decides first; the orbital-wide map covers a source that names an atom trait renamed at
+/// some call site. A source that names a trait declared in this orbital stays that trait:
+/// an instance may keep the atom trait's name while another instance of the same atom
+/// renames it, and the orbital-wide entry for that name must not capture the kept one.
+fn renamed_listen_source<'a>(
+    own_subs: Option<&'a orbital_core_base::collections::IndexMap<String, String>>,
+    rename_map: &'a orbital_core_base::collections::IndexMap<String, String>,
+    local_trait_names: &HashSet<String>,
+    name: &str,
+) -> Option<&'a String> {
+    own_subs.and_then(|subs| subs.get(name)).or_else(|| {
+        if local_trait_names.contains(name) {
+            None
+        } else {
+            rename_map.get(name)
+        }
+    })
+}
+
 #[cfg(test)]
 mod call_site_listen_tests {
     use orbital_core_base::json_value::{from_json_value};
@@ -4727,5 +4752,24 @@ mod call_site_listen_tests {
             from_json_value(&serde_json::json!({ "event": "CLI_DONE", "triggers": "UPTIME_DONE", "source": { "kind": "trait", "trait": "OrbUptimeRunner" } })).expect("listen");
         apply_post_subst_overrides_to_trait(&mut td, Some(&vec![restated]), None).unwrap();
         assert!(dropped_listens(&td).is_null());
+    }
+
+    #[test]
+    fn g_orbital_core_186_a_source_naming_a_kept_instance_is_not_captured_by_another_instances_rename() {
+        let mut rename_map = orbital_core_base::collections::IndexMap::new();
+        rename_map.insert("SetPlanner".to_string(), "LivePlanner".to_string());
+        let local: HashSet<String> = ["SetPlanner", "LivePlanner"].into_iter().map(String::from).collect();
+        assert_eq!(renamed_listen_source(None, &rename_map, &local, "SetPlanner"), None);
+    }
+
+    #[test]
+    fn control_g_orbital_core_186_a_source_naming_a_renamed_atom_trait_still_follows_it() {
+        let mut rename_map = orbital_core_base::collections::IndexMap::new();
+        rename_map.insert("SetPlanner".to_string(), "LivePlanner".to_string());
+        let local: HashSet<String> = ["LivePlanner"].into_iter().map(String::from).collect();
+        assert_eq!(
+            renamed_listen_source(None, &rename_map, &local, "SetPlanner").map(String::as_str),
+            Some("LivePlanner")
+        );
     }
 }

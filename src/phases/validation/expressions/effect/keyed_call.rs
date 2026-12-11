@@ -220,3 +220,75 @@ pub(super) fn literal_kind(value: &SExpression) -> Option<&'static str> {
         SExpression::Null => None,
     }
 }
+
+/// `ORB_X_OPERATOR_ARG_TYPE_MISMATCH` for the two argument slots the kernel reads only in their literal form: an
+/// agent-port argument is JSON data, so a lambda in it never resolves; a routed call's `emit` is read only from its
+/// literal trailing record, so one written inside a computed options record is silently not a route.
+pub(super) fn check_literal_only_slots(arr: &[SExpression], path: &str) -> ValidationResult {
+    let mut result = ValidationResult::new();
+    let Some(head) = arr.first().and_then(SExpression::as_str) else {
+        return result;
+    };
+    if orbital_core_base::agent_ports::is_agent_port_operator(head) && arr[1..].iter().any(holds_lambda) {
+        result.add_error(
+            ValidationError::error(
+                ErrorCode::OperatorArgTypeMismatch,
+                path,
+                format!("`({head} …)` takes JSON data: a `fn` in its arguments is never resolved and the call fails at run time; bind the value with `let` before the call"),
+            )
+            .with_suggestion("Bind the value with `let` before the call and pass the binding"),
+        );
+    }
+    if orbital_core_base::ir::is_substrate_operator(head) {
+        if let Some(SExpression::Array(call)) = arr.last().filter(|_| arr.len() > 1) {
+            if call.iter().skip(1).any(|part| matches!(part, SExpression::Object(o) if o.contains_key("emit"))) {
+                result.add_error(
+                    ValidationError::error(
+                        ErrorCode::OperatorArgTypeMismatch,
+                        path,
+                        format!("`({head} …)` reads `emit` only from its literal trailing record; inside a computed options record it is not a route"),
+                    )
+                    .with_suggestion("Write `{ key, emit }` as the literal last argument, after the request options"),
+                );
+            }
+        }
+    }
+    result
+}
+
+/// A `fn` standing as data: an operator call's own arguments are evaluated, so a `fn` it consumes (`array/find`) resolves.
+fn holds_lambda(expr: &SExpression) -> bool {
+    match expr {
+        SExpression::Array(items) => match items.first().and_then(SExpression::as_str) {
+            Some("fn") => true,
+            Some(_) => false,
+            None => items.iter().any(holds_lambda),
+        },
+        SExpression::Object(fields) => fields.values().any(holds_lambda),
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod literal_only_slot_tests {
+    use super::*;
+
+    fn call(value: serde_json::Value) -> Vec<SExpression> {
+        match orbital_core_base::json_value::from_json_value::<SExpression>(&value).unwrap() {
+            SExpression::Array(items) => items.to_vec(),
+            other => panic!("not a call: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_fn_an_operator_consumes_inside_an_agent_port_argument_resolves() {
+        let arr = call(serde_json::json!(["program/dispatch", "EV", { "persona": ["object/get", ["array/find", "@entity.rows", ["fn", "r", ["=", "@r.role", "a"]]], "id", ""] }, { "emit": { "success": "OK", "failure": "NO" } }]));
+        assert!(check_literal_only_slots(&arr, "p").errors.is_empty());
+    }
+
+    #[test]
+    fn control_a_fn_standing_as_data_in_an_agent_port_argument_is_refused() {
+        let arr = call(serde_json::json!(["program/dispatch", "EV", { "pick": ["fn", "r", true] }, { "emit": { "success": "OK", "failure": "NO" } }]));
+        assert!(check_literal_only_slots(&arr, "p").errors.iter().any(|e| e.message.contains("takes JSON data")));
+    }
+}
