@@ -243,3 +243,85 @@ fn a_same_name_reimport_keeps_the_pulled_siblings_unique() {
     let shared: Vec<&String> = tech.iter().filter(|n| job.contains(n)).collect();
     assert!(shared.is_empty(), "every trait name is app-unique, as in the imported program: {tech:?} / {job:?}");
 }
+
+/// A derived orbital that already carries its upstream's uniquified sibling
+/// (`TechnicianOrbitalCheckinStepper`) and pulls the same sibling again through
+/// a site of its own, beside another derived orbital in the same position.
+const DERIVED_WITH_OWN_SITE: &str = r#"{
+  "name": "test-checkin-derived-site",
+  "version": "1.0.0",
+  "orbitals": [
+    {
+      "name": "TechnicianOrbital",
+      "uses": [ { "from": "./consumer.orb", "as": "App" }, { "from": "./atom.orb", "as": "Checkin" } ],
+      "entity": "App.orbitals.TechnicianOrbital.entity",
+      "traits": [
+        { "ref": "Checkin.traits.CheckinScan", "linkedEntity": "Technician", "name": "TechnicianSecondCheckin" }
+      ],
+      "reference": { "ref": "App.orbitals.TechnicianOrbital" }
+    },
+    {
+      "name": "JobCheckinOrbital",
+      "uses": [ { "from": "./consumer.orb", "as": "App" }, { "from": "./atom.orb", "as": "Checkin" } ],
+      "entity": "App.orbitals.JobCheckinOrbital.entity",
+      "traits": [
+        { "ref": "Checkin.traits.CheckinScan", "linkedEntity": "Job", "name": "JobSecondCheckin" }
+      ],
+      "reference": { "ref": "App.orbitals.JobCheckinOrbital" }
+    }
+  ]
+}"#;
+
+fn inline_app(app: &str) -> orbital_core_base::schema::OrbitalSchema {
+    let dir = tempfile::TempDir::new().expect("temp dir");
+    std::fs::write(dir.path().join("atom.orb"), ATOM).expect("write atom");
+    std::fs::write(dir.path().join("consumer.orb"), CONSUMER).expect("write consumer");
+    let app_path = dir.path().join("app.orb");
+    std::fs::write(&app_path, app).expect("write app");
+    let mut schema = parse_file(&app_path).expect("app parses");
+    inline_schema(&mut schema, &InlineConfig::default(), Some(&app_path)).expect("inline succeeds");
+    schema
+}
+
+#[test]
+fn a_derived_orbital_pulling_a_sibling_its_upstream_already_uniquified_stays_app_unique() {
+    let schema = inline_app(DERIVED_WITH_OWN_SITE);
+    let tech = orbital_trait_names(&schema, 0);
+    let job = orbital_trait_names(&schema, 1);
+    let mut all: Vec<String> = tech.iter().chain(job.iter()).cloned().collect();
+    all.sort();
+    let mut unique = all.clone();
+    unique.dedup();
+    assert_eq!(all, unique, "every trait name is app-unique: {tech:?} / {job:?}");
+    assert_eq!(
+        tech.iter().filter(|n| n.contains("CheckinStepper")).count(),
+        2,
+        "the derived orbital keeps both steppers, its upstream's and its own site's: {tech:?}"
+    );
+}
+
+/// Control: the derived orbital's own site is the only other puller, so no
+/// second orbital shares the bare name and nothing needs renaming.
+const DERIVED_ALONE: &str = r#"{
+  "name": "test-checkin-derived-alone",
+  "version": "1.0.0",
+  "orbitals": [
+    {
+      "name": "TechnicianOrbital",
+      "uses": [ { "from": "./consumer.orb", "as": "App" }, { "from": "./atom.orb", "as": "Checkin" } ],
+      "entity": "App.orbitals.TechnicianOrbital.entity",
+      "traits": [
+        { "ref": "Checkin.traits.CheckinScan", "linkedEntity": "Technician", "name": "TechnicianSecondCheckin" }
+      ],
+      "reference": { "ref": "App.orbitals.TechnicianOrbital" }
+    }
+  ]
+}"#;
+
+#[test]
+fn a_derived_orbitals_own_single_use_pull_keeps_its_clean_name() {
+    let schema = inline_app(DERIVED_ALONE);
+    let tech = orbital_trait_names(&schema, 0);
+    assert!(tech.iter().any(|n| n == "CheckinStepper"), "single-use pull keeps its source name: {tech:?}");
+    assert!(tech.iter().any(|n| n == "TechnicianOrbitalCheckinStepper"), "the upstream's copy is carried: {tech:?}");
+}

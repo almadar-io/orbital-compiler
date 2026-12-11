@@ -146,6 +146,8 @@ pub(crate) struct InlineContext {
     /// declaration order: `Alias.orbitals.Y`, the source orbital of each `Alias.traits.X`, and the
     /// orbital behind `Alias.entity`. An orbital nothing references contributes nothing.
     pub(crate) referenced_orbitals: Vec<(String, String)>,
+    /// Per composed trait (by its name in this orbital), the binding knobs each of its effects read.
+    pub(crate) knob_reads: std::cell::RefCell<Vec<(String, super::rewrite::EffectKnobRead)>>,
 }
 
 impl InlineContext {
@@ -159,6 +161,7 @@ impl InlineContext {
             reference_pairs: Default::default(),
             pulled_type_files: Default::default(),
             referenced_orbitals: Vec::new(),
+            knob_reads: Default::default(),
         }
     }
 

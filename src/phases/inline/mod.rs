@@ -309,7 +309,7 @@ pub enum InlineError {
 
     #[error(
         "Orbital '{orbital}' references a `uses lazy` import; split it out with \
-         `phases::lazy::split_lazy_and_resolve` before inlining"
+         `phases::lazy::join_lazy` before inlining"
     )]
     LazyNotSplit { orbital: String },
 
@@ -581,16 +581,9 @@ impl InlineSession {
         self.0.borrow_mut().references.enabled = true;
     }
 
-    /// Re-addresses the references recorded so far from the orbital list a program had once its lazy orbitals were split off
-    /// to the list it was written with: `kept[i]` is the written index of the orbital now at `i`. A reference path
-    /// `orbitals[i]…` becomes `orbitals[kept[i]]…`, so it indexes the same list as the unresolved program and its source map.
-    pub fn readdress_orbital_paths(&self, kept: &[usize]) {
-        for pair in &mut self.0.borrow_mut().references.pairs {
-            let Some(rest) = pair.path.strip_prefix("orbitals[") else { continue };
-            let Some((digits, tail)) = rest.split_once(']') else { continue };
-            let Some(written) = digits.parse::<usize>().ok().and_then(|i| kept.get(i)) else { continue };
-            pair.path = format!("orbitals[{written}]{tail}");
-        }
+    /// The binding knobs each composed trait's effects read in the last inline run, as (orbital, trait, read).
+    pub(crate) fn take_knob_reads(&self) -> Vec<(String, String, rewrite::EffectKnobRead)> {
+        std::mem::take(&mut self.0.borrow_mut().references.knob_reads)
     }
 
     /// The references recorded so far, in resolution order; the record is emptied.
@@ -631,10 +624,16 @@ impl InlineSession {
     }
 }
 
+fn drain_knob_reads(ctx: &InlineContext, orbital: &str, sink: &mut ReferenceSink) {
+    sink.knob_reads.extend(ctx.knob_reads.take().into_iter().map(|(name, read)| (orbital.to_string(), name, read)));
+}
+
 #[derive(Default)]
 struct ReferenceSink {
     enabled: bool,
     pairs: Vec<ReferencePair>,
+    /// (orbital, trait, read) for each composed trait's effects that read a binding knob, this schema run.
+    knob_reads: Vec<(String, String, rewrite::EffectKnobRead)>,
 }
 
 #[derive(Debug, Clone, Copy, serde::Serialize)]
@@ -876,6 +875,7 @@ pub fn inline_schema_with_orbital_diagnostics(
     let session = config.session.clone().unwrap_or_default();
     let mut session_state = session.0.borrow_mut();
     let InlineSessionState { loader, imports, references } = &mut *session_state;
+    references.knob_reads.clear();
     let loader =
         loader.get_or_insert_with(|| ExternalOrbitalLoader::new(config.loader_config.clone()));
     loader.begin_schema();
@@ -1493,7 +1493,9 @@ fn payload_field_typed_by(field: &orbital_core_base::schema::PayloadField, entit
 /// owning orbital name — and rewrite that orbital's `@trait.<old>` literals so
 /// the reference tracks the rename. Only renames a pulled sibling when its name
 /// also appears (pulled or explicit) in another orbital, so single-use pulls
-/// keep their clean source name.
+/// keep their clean source name. A derived orbital can already carry its
+/// upstream's `<Orbital><Name>` copy; its own pull then takes the next free
+/// `<Orbital><Name><N>` rather than staying bare.
 fn uniquify_cross_orbital_pulled_siblings(
     orbitals: &mut [Orbital],
     mut ledger: Option<&mut orbital_core_base::identity::IdentityLedger>,
@@ -1522,16 +1524,24 @@ fn uniquify_cross_orbital_pulled_siblings(
     // (`derive_id(source_id, orbital_name)` + a cloned ledger row) — one ledger
     // row cannot carry two curNames.
     let mut id_claimed: HashSet<String> = HashSet::new();
+    let mut taken: HashSet<String> = name_orbital_count.keys().cloned().collect();
     let mut qualified_renames: Vec<(String, orbital_core_base::collections::IndexMap<String, String>)> = Vec::new();
     for (orbital_idx, pulled) in pulled_by_orbital {
         let orbital_name = orbitals[*orbital_idx].name.clone();
-        let colliding: Vec<String> = pulled
+        let colliding: Vec<(String, String)> = pulled
             .iter()
-            .filter(|old| {
-                name_orbital_count.get(old.as_str()).copied().unwrap_or(0) > 1
-                    && !name_orbital_count.contains_key(&format!("{orbital_name}{old}"))
+            .filter(|old| name_orbital_count.get(old.as_str()).copied().unwrap_or(0) > 1)
+            .map(|old| {
+                let base = format!("{orbital_name}{old}");
+                let mut new_name = base.clone();
+                let mut n = 2;
+                while taken.contains(&new_name) {
+                    new_name = format!("{base}{n}");
+                    n += 1;
+                }
+                taken.insert(new_name.clone());
+                (old.clone(), new_name)
             })
-            .cloned()
             .collect();
         let renames = prefix_orbital_traits(orbitals, ledger.as_deref_mut(), &mut id_claimed, *orbital_idx, &colliding);
         if !renames.is_empty() {
@@ -1541,32 +1551,14 @@ fn uniquify_cross_orbital_pulled_siblings(
     follow_qualified_listens(orbitals, &qualified_renames);
 }
 
-/// Every trait a lazily-loaded behavior declares or pulls in, prefixed with its orbital name, as an import under a new
-/// local name already is (`import_prefix`): a lazy behavior joins the running program beside every other, and trait
-/// names are unique per app.
-pub(crate) fn qualify_lazy_orbital_traits(schema: &mut OrbitalSchema, orbital_name: &str) {
-    let Some(orbital_idx) = schema.orbitals.iter().position(|o| o.name == orbital_name) else { return };
-    let names: Vec<String> = schema.orbitals[orbital_idx]
-        .traits
-        .iter()
-        .filter_map(|t| match t {
-            TraitReference::Inline(td) => Some(td.name.clone()),
-            _ => None,
-        })
-        .collect();
-    let mut id_claimed: HashSet<String> = HashSet::new();
-    let renames = prefix_orbital_traits(&mut schema.orbitals, schema.ledger.as_mut(), &mut id_claimed, orbital_idx, &names);
-    follow_qualified_listens(&mut schema.orbitals, &[(orbital_name.to_string(), renames)]);
-}
-
-/// Renames each of `names` declared inline in `orbitals[orbital_idx]` to `<orbital><name>`, with its ledger row, its
-/// sibling listens, `@trait.<name>` embeds and page references; returns old name -> new name.
+/// Renames each `(old, new)` of `names` declared inline in `orbitals[orbital_idx]`, with its ledger row, its sibling
+/// listens, `@trait.<name>` embeds and page references; returns old name -> new name.
 fn prefix_orbital_traits(
     orbitals: &mut [Orbital],
     mut ledger: Option<&mut orbital_core_base::identity::IdentityLedger>,
     id_claimed: &mut HashSet<String>,
     orbital_idx: usize,
-    names: &[String],
+    names: &[(String, String)],
 ) -> orbital_core_base::collections::IndexMap<String, String> {
     let orbital_idx = &orbital_idx;
     let orbital_name = orbitals[*orbital_idx].name.clone();
@@ -1576,8 +1568,8 @@ fn prefix_orbital_traits(
         // (source_id, new_name, derived_copy_id) — applied to the ledger after
         // the trait borrow ends.
         let mut ledger_ops: Vec<(String, String, Option<String>)> = Vec::new();
-        for old_name in names {
-            let new_name = format!("{}{}", orbital_name, old_name);
+        for (old_name, new_name) in names {
+            let new_name = new_name.clone();
             let orbital = &mut orbitals[*orbital_idx];
             for tr in orbital.traits.iter_mut() {
                 if let TraitReference::Inline(td) = tr {
@@ -2592,6 +2584,7 @@ fn inline_orbital(
             deferred_merges,
         )?;
         references.pairs.append(ctx.reference_pairs.get_mut());
+        drain_knob_reads(&ctx, &orbital.name, references);
         for (type_name, file) in ctx.pulled_type_files.take() {
             loader.record_type_origin(&orbital.name, &type_name, file);
         }
@@ -3369,6 +3362,7 @@ fn inline_orbital(
     )?;
     orbital.traits = inlined_traits;
     references.pairs.append(ctx.reference_pairs.get_mut());
+    drain_knob_reads(&ctx, &orbital.name, references);
     if let Some(sink) = pulled_names_sink {
         *sink = pulled_sibling_names;
     }
@@ -8413,6 +8407,7 @@ mod tests {
             public_dir: None,
             locales: None,
             format_locale: None,
+            currency: None,
             sign_up: false,
             messages: None,
             lazy_pages: None,
@@ -9130,6 +9125,7 @@ mod tests {
             public_dir: None,
             locales: None,
             format_locale: None,
+            currency: None,
             sign_up: false,
             messages: None,
             lazy_pages: None,
@@ -9250,6 +9246,7 @@ mod tests {
             public_dir: None,
             locales: None,
             format_locale: None,
+            currency: None,
             sign_up: false,
             messages: None,
             lazy_pages: None,
@@ -9345,6 +9342,7 @@ mod tests {
             public_dir: None,
             locales: None,
             format_locale: None,
+            currency: None,
             sign_up: false,
             messages: None,
             lazy_pages: None,
@@ -9724,6 +9722,7 @@ mod tests {
             public_dir: None,
             locales: None,
             format_locale: None,
+            currency: None,
             sign_up: false,
             messages: None,
             lazy_pages: None,
@@ -9813,6 +9812,7 @@ mod tests {
             public_dir: None,
             locales: None,
             format_locale: None,
+            currency: None,
             sign_up: false,
             messages: None,
             lazy_pages: None,
@@ -9885,6 +9885,7 @@ mod tests {
             public_dir: None,
             locales: None,
             format_locale: None,
+            currency: None,
             sign_up: false,
             messages: None,
             lazy_pages: None,
@@ -10085,6 +10086,7 @@ mod tests {
             public_dir: None,
             locales: None,
             format_locale: None,
+            currency: None,
             sign_up: false,
             messages: None,
             lazy_pages: None,
@@ -10225,6 +10227,7 @@ mod tests {
             public_dir: None,
             locales: None,
             format_locale: None,
+            currency: None,
             sign_up: false,
             messages: None,
             lazy_pages: None,

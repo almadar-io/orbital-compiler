@@ -352,69 +352,6 @@ struct Core {
     inlined: Option<OrbitalSchema>,
 }
 
-/// Validates every `uses lazy` behavior split out of `schema`, records its pages on `schema`, and returns its
-/// findings with paths prefixed `lazy[<Orbital>]`.
-/// Each child is checked against `joined`, the traits of the program it joins (EXEC-LOAD-2): its pages may place them.
-fn validate_lazy_children(
-    schema: &mut OrbitalSchema,
-    artifacts: Vec<crate::phases::lazy::LazyArtifact>,
-    joined: &std::collections::HashSet<String>,
-    language: &SchemaLanguage,
-    path: &Path,
-    extra_patterns: &Option<ExtraPatterns>,
-    service_registry: &crate::embedded::ServiceRegistryData,
-    options: &CompilerOptions,
-) -> (Vec<Finding>, Vec<Finding>) {
-    let mut errors = Vec::new();
-    let mut warnings = Vec::new();
-    // One loader for every lazy child, as resolution has: the behaviors they share are lowered once, not per child.
-    let shared = InlineSession::default();
-    let mut declared_by: std::collections::BTreeMap<String, Vec<String>> = std::collections::BTreeMap::new();
-    for artifact in artifacts {
-        let child = ValidationInput {
-            schema: artifact.schema.clone(),
-            resources_beside: None,
-            locator: None,
-            language: language.clone(),
-            path,
-            extra_patterns: extra_patterns.clone(),
-            service_registry: service_registry.clone(),
-            program_findings: &[],
-        };
-        let mut core = validate_core(child, options, Some(&shared), Some(joined));
-        let prefix = |f: Finding| Finding { path: format!("lazy[{}].{}", artifact.orbital, f.path), ..f };
-        errors.extend(core.errors.into_iter().map(prefix));
-        warnings.extend(core.warnings.into_iter().map(prefix));
-        if let Some(inlined) = core.inlined.as_mut() {
-            crate::phases::lazy::qualify_kept_name_import(&artifact, inlined);
-            for orbital in &inlined.orbitals {
-                for name in orbital.traits.iter().filter_map(|t| t.trait_name()) {
-                    declared_by.entry(name.to_string()).or_default().push(orbital.name.clone());
-                }
-            }
-        }
-        if let Some(inlined) = &core.inlined {
-            if let Err(e) = crate::phases::lazy::record_lazy_pages(schema, &artifact, inlined) {
-                errors.push(Finding::new(
-                    e.structured_code().to_string(),
-                    format!("lazy[{}]", artifact.orbital),
-                    e.to_string(),
-                    None,
-                ));
-            }
-        }
-    }
-    for (name, orbitals) in declared_by.into_iter().filter(|(_, orbitals)| orbitals.len() > 1) {
-        errors.push(Finding::new(
-            "ORB_T_DUPLICATE_NAME".to_string(),
-            "lazy".to_string(),
-            format!("Trait '{name}' is defined in more than one lazily loaded behavior: {orbitals:?}"),
-            Some("Lazy behaviors join one running program, so their trait names must be unique across them".to_string()),
-        ));
-    }
-    (errors, warnings)
-}
-
 fn inline_failure(e: &InlineError, options: &CompilerOptions, locator: Option<&dyn SourceLocator>) -> Finding {
     use crate::loader::LoaderError;
     let is_infra = matches!(
@@ -546,8 +483,8 @@ fn core_parts(
         service_registry,
         program_findings: _,
     } = input;
-    let artifacts = crate::phases::lazy::split_lazy(&mut schema);
-    let (mut errors, mut warnings) = (Vec::new(), Vec::new());
+    let lazy_plan = crate::phases::lazy::join_lazy(&mut schema);
+    let (mut errors, mut warnings): (Vec<Finding>, Vec<Finding>) = (Vec::new(), Vec::new());
     errors.extend(own_secret_findings(&schema));
     if let Some(resources) = resources_beside {
         errors.extend(catalog_findings(&schema, resources));
@@ -580,20 +517,13 @@ fn core_parts(
             return CoreParts { errors, warnings, compiled: None, inlined: None, stopped: true, unbound_traits: Vec::new() };
         }
         tracing::info_span!(target: ns::COMPILER, "enrich").in_scope(|| enrich_schema(&mut schema, &options.enrichment));
+        if let Err(e) = crate::phases::lazy::check_lazy_split(&schema, &lazy_plan) {
+            errors.push(Finding::new(e.structured_code().to_string(), e.structured_path().to_string(), e.to_string(), None));
+        }
     }
 
     errors.extend(used_secret_findings(&session));
-
-    let joined: std::collections::HashSet<String> = schema
-        .orbitals
-        .iter()
-        .flat_map(|o| o.traits.iter().filter_map(|t| t.trait_name().map(str::to_string)))
-        .collect();
-    let (child_errors, child_warnings) = tracing::info_span!(target: ns::COMPILER, "lazy children").in_scope(|| {
-        validate_lazy_children(&mut schema, artifacts, &joined, &language, path, &extra_patterns, &service_registry, options)
-    });
-    errors.splice(0..0, child_errors);
-    warnings.splice(0..0, child_warnings);
+    let knob_notes = effect_knob_notes(&schema, session.take_knob_reads());
 
     if let Ok(program) = serde_json::to_value(&schema) {
         for path in orbital_core_base::messages::render_only_violations(&program) {
@@ -619,7 +549,7 @@ fn core_parts(
             e.code.to_string(),
             e.path.clone(),
             e.message.clone(),
-            e.suggestion.clone(),
+            knob_noted(&knob_notes, &e.code.to_string(), &e.path, e.suggestion.clone()),
             e.fix_guidance.as_deref(),
         );
         f.expected_shape = e.expected_shape.clone();
@@ -699,6 +629,53 @@ struct UnboundEntityKnob {
 /// Every trait `entity` knob whose value names no entity of the program: a composed atom's own default (std-stats'
 /// `rowEntity = StatsRow`) names an entity composing does not bring, so every type the trait reads through it is
 /// unknown. That is one root finding; the expression-type findings inside the trait follow from it and are not shown.
+/// Per transition-effect path of a composed trait, the note naming the binding knobs that effect read before they
+/// were substituted: an error inside a substituted value otherwise points only into the behavior's own body.
+fn effect_knob_notes(
+    schema: &OrbitalSchema,
+    reads: Vec<(String, String, crate::phases::inline::rewrite::EffectKnobRead)>,
+) -> Vec<(String, String)> {
+    let mut notes = Vec::new();
+    for (orbital_name, trait_name, read) in reads {
+        let Some((i, orbital)) = schema.orbitals.iter().enumerate().find(|(_, o)| o.name == orbital_name) else { continue };
+        let Some((j, def)) = orbital.traits.iter().enumerate().find_map(|(j, t)| match t {
+            TraitReference::Inline(def) if def.name == trait_name => Some((j, def)),
+            _ => None,
+        }) else {
+            continue;
+        };
+        let path = format!(
+            "orbitals[{i} ({orbital_name})].traits[{j} ({trait_name})].stateMachine.transitions[{}].effects[{}]",
+            read.transition, read.effect
+        );
+        let knobs = read.knobs.iter().map(|(k, v)| format!("`{k}` (= {v:?})")).collect::<Vec<_>>().join(", ");
+        let which = if read.knobs.len() == 1 { "a knob" } else { "knobs" };
+        let entity = def.linked_entity.as_deref().unwrap_or("its entity");
+        notes.push((
+            path,
+            format!(
+                "This line reads {knobs}, {which} of the composed trait {trait_name}; a knob's value may name a field {entity} lacks: set the knob in {trait_name}'s config to one {entity} has."
+            ),
+        ));
+    }
+    notes
+}
+
+fn knob_noted(notes: &[(String, String)], code: &str, path: &str, suggestion: Option<String>) -> Option<String> {
+    if !code.starts_with("ORB_X_") {
+        return suggestion;
+    }
+    let Some((_, note)) = notes.iter().find(|(at, _)| {
+        path.strip_prefix(at.as_str()).is_some_and(|rest| rest.is_empty() || rest.starts_with('.') || rest.starts_with('['))
+    }) else {
+        return suggestion;
+    };
+    Some(match suggestion {
+        Some(rest) if !rest.is_empty() => format!("{note} {rest}"),
+        _ => note.clone(),
+    })
+}
+
 fn undeclared_entity_knobs(schema: &OrbitalSchema) -> Vec<UnboundEntityKnob> {
     let mut known: Vec<&str> = Vec::new();
     for orbital in &schema.orbitals {
@@ -1010,5 +987,84 @@ mod tests {
     #[test]
     fn control_a_program_without_carried_messages_reads_its_catalog_files() {
         assert_eq!(catalog_codes(&translated(None)), vec!["ORB_I18N_KEY_MISSING".to_string(), "ORB_I18N_KEY_UNTRANSLATED".to_string()]);
+    }
+
+    const KNOB_ATOM: &str = r#"{"name":"card-base","version":"1.0.0","orbitals":[{"name":"CardBase",
+      "entity":{"name":"Card","persistence":"runtime","fields":[{"name":"id","type":"string","required":true},{"name":"title","type":"string","required":true},{"name":"stage","type":"string","required":true},{"name":"label","type":"string","default":""}]},
+      "traits":[{"name":"CardView","entityRebindable":true,"linkedEntity":"Card",
+        "config":{"cardBinding":{"type":"string","default":"@item.stage","label":"Card binding"},"heading":{"type":"string","default":"Cards"}},
+        "stateMachine":{"states":[{"name":"idle","isInitial":true}],
+          "events":[{"key":"OPEN"},{"key":"SHOW","payloadSchema":[{"name":"row","type":"object","entity":"Card","required":true,"properties":[{"name":"id","type":"string","required":true},{"name":"title","type":"string","required":true},{"name":"stage","type":"string","required":true}]}]}],
+          "transitions":[
+            {"from":"idle","to":"idle","event":"OPEN","effects":[["set","@entity.label","@config.heading"]]},
+            {"from":"idle","to":"idle","event":"SHOW","effects":[
+              ["set","@entity.label",["default",["array/first",["array/map",["@payload.row"],["fn","item","@item.title"]]],""]],
+              ["set","@entity.label",["default",["array/first",["array/map",["@payload.row"],["fn","item","@config.cardBinding"]]],""]],
+              ["set","@entity.label",["default",["array/first",["array/map",["@payload.row"],["fn","item","@item.priority"]]],""]]]}]}}]}]}"#;
+
+    fn knob_consumer(config: &str) -> String {
+        format!(
+            r#"{{"name":"card-consumer","version":"1.0.0","orbitals":[{{"name":"TaskOrbital",
+              "uses":[{{"from":"./card-base.orb","as":"Cards"}}],
+              "entity":{{"name":"Task","persistence":"runtime","fields":[{{"name":"id","type":"string","required":true}},{{"name":"title","type":"string","required":true}},{{"name":"label","type":"string","default":""}}]}},
+              "traits":[{{"ref":"Cards.traits.CardView","name":"TaskCard","linkedEntity":"Task"{config}}}],
+              "pages":[{{"name":"TaskPage","path":"/tasks","traits":[{{"ref":"TaskCard"}}]}}]}}]}}"#
+        )
+    }
+
+    fn undetermined_at(config: &str) -> Vec<(String, String)> {
+        let dir = tempfile::TempDir::new().expect("temp dir");
+        std::fs::write(dir.path().join("card-base.orb"), KNOB_ATOM).expect("write atom");
+        let path = dir.path().join("card-consumer.orb");
+        std::fs::write(&path, knob_consumer(config)).expect("write consumer");
+        let schema = crate::phases::parse::parse_file(&path).expect("consumer parses");
+        let found = validate_parsed(
+            ValidationInput {
+                schema,
+                resources_beside: None,
+                locator: None,
+                language: SchemaLanguage::English,
+                path: &path,
+                extra_patterns: None,
+                service_registry: crate::embedded::baked_service_registry().clone(),
+                program_findings: &[],
+            },
+            &CompilerOptions::from_env(),
+        );
+        found
+            .errors
+            .iter()
+            .filter(|e| e.code == "ORB_X_OPERATOR_ARG_UNDETERMINED")
+            .map(|e| (e.path.clone(), e.suggestion.clone().unwrap_or_default()))
+            .collect()
+    }
+
+    const KNOB_NOTE: &str = "This line reads `cardBinding` (= \"@item.stage\"), a knob of the composed trait TaskCard";
+
+    #[test]
+    fn an_error_on_a_line_that_reads_a_binding_knob_names_the_knob() {
+        let found = undetermined_at("");
+        let at_knob = found.iter().find(|(path, _)| path.ends_with("transitions[1].effects[1]")).expect("the knob line errs");
+        assert!(at_knob.1.starts_with(KNOB_NOTE), "{}", at_knob.1);
+    }
+
+    #[test]
+    fn control_an_error_on_a_line_that_reads_no_knob_keeps_its_text() {
+        let found = undetermined_at("");
+        let direct = found.iter().find(|(path, _)| path.ends_with("transitions[1].effects[2]")).expect("the direct line errs");
+        assert!(!direct.1.contains("cardBinding"), "{}", direct.1);
+    }
+
+    #[test]
+    fn control_the_knob_set_to_a_field_the_entity_has_is_no_error() {
+        let found = undetermined_at(r#","config":{"cardBinding":{"type":"string","default":"@item.title"}}"#);
+        assert!(found.iter().all(|(path, _)| !path.ends_with("transitions[1].effects[1]")), "{found:?}");
+        assert!(found.iter().any(|(path, _)| path.ends_with("transitions[1].effects[2]")), "{found:?}");
+    }
+
+    #[test]
+    fn edge_a_line_reading_a_knob_whose_value_is_plain_text_is_not_attributed() {
+        let found = undetermined_at("");
+        assert!(found.iter().all(|(_, suggestion)| !suggestion.contains("`heading`")), "{found:?}");
     }
 }

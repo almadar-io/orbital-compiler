@@ -1,10 +1,10 @@
 //! `uses lazy`: an `orbital X = Alias.orbitals.Y` reference through a lazy
-//! alias is split out of the importer and resolved as its own schema. The
-//! importer keeps only `lazyPages`; nothing of the lazy behavior is inlined.
+//! alias resolves with its program and is then moved out into a program of
+//! its own. The importer keeps only `lazyPages`.
 
 use orbital_core_base::json_value::{from_json_value};
 use orbital_compiler::phases::inline::{inline_schema, InlineConfig};
-use orbital_compiler::phases::lazy::split_lazy_and_resolve;
+use orbital_compiler::phases::lazy::resolve_program_with_path;
 use orbital_compiler::phases::parse::parse_file;
 use orbital_compiler::phases::{CompilerError, CompilerOptions};
 use orbital_core_base::dispatch_mode::DispatchMode;
@@ -106,9 +106,14 @@ fn split(
     ),
     CompilerError,
 > {
-    let mut schema = parse_file(&site.path).expect("site parses");
-    let lazy = split_lazy_and_resolve(&mut schema, &CompilerOptions::default(), Some(&site.path))?;
-    Ok((schema, lazy))
+    split_schema(site, parse_file(&site.path).expect("site parses"))
+}
+
+fn split_schema(
+    site: &Site,
+    schema: OrbitalSchema,
+) -> Result<(OrbitalSchema, Vec<orbital_compiler::phases::lazy::ResolvedLazy>), CompilerError> {
+    resolve_program_with_path(schema, &CompilerOptions::default(), Some(&site.path))
 }
 
 fn inline_code(err: CompilerError) -> &'static str {
@@ -199,43 +204,28 @@ fn control_a_lazy_page_with_no_links_carries_none_and_a_program_without_lazy_pag
 }
 
 #[test]
-fn the_importer_still_resolves_after_the_split() {
+fn the_importer_holds_nothing_of_the_lazy_behavior() {
     let s = site(&[home(LAZY_USE, ""), blog(LAZY_USE, REMAP)], true);
-    let (mut schema, _) = split(&s).expect("split");
-    inline_schema(&mut schema, &InlineConfig::default(), Some(&s.path)).expect("importer inlines");
+    let (schema, lazy) = split(&s).expect("split");
     let json = serde_json::to_string(&schema).unwrap();
-    assert!(
-        !json.contains("Why we started"),
-        "nothing of the lazy behavior is inlined into the importer"
-    );
+    assert!(!json.contains("Why we started"), "nothing of the lazy behavior stays in the importer");
+    assert!(serde_json::to_string(&lazy[0].schema).unwrap().contains("Why we started"), "control: the lazy program holds it");
 }
 
 #[test]
 fn control_an_eager_reference_is_inlined_and_nothing_is_split() {
     let s = site(&[home(EAGER_USE, ""), blog(EAGER_USE, REMAP)], true);
-    let (mut schema, lazy) = split(&s).expect("split");
+    let (schema, lazy) = split(&s).expect("split");
     assert!(lazy.is_empty());
     assert_eq!(schema.lazy_pages, None);
-    inline_schema(&mut schema, &InlineConfig::default(), Some(&s.path)).expect("inline");
-    assert!(serde_json::to_string(&schema)
-        .unwrap()
-        .contains("Why we started"));
+    assert!(serde_json::to_string(&schema).unwrap().contains("Why we started"));
 }
 
 #[test]
 fn composing_a_trait_from_a_lazy_import_into_an_eager_orbital_is_rejected() {
     let eager_trait = r#", { "ref": "Why.traits.PostView" }"#;
     let s = site(&[home(LAZY_USE, eager_trait), blog(LAZY_USE, REMAP)], true);
-    let err = split(&s).map(|_| ()).and_then(|_| {
-        let mut schema = parse_file(&s.path).unwrap();
-        let _ = split_lazy_and_resolve(&mut schema, &CompilerOptions::default(), Some(&s.path))?;
-        inline_schema(&mut schema, &InlineConfig::default(), Some(&s.path))
-            .map_err(CompilerError::from)
-    });
-    assert_eq!(
-        inline_code(err.expect_err("eager use of a lazy alias")),
-        "ORB_LAZY_EAGER_REF"
-    );
+    assert_eq!(inline_code(split(&s).map(|_| ()).expect_err("eager use of a lazy alias")), "ORB_LAZY_EAGER_REF");
 }
 
 #[test]
@@ -329,9 +319,10 @@ fn the_split_schema_keeps_the_importers_egress() {
     let s = site(&[home(LAZY_USE, ""), blog(LAZY_USE, REMAP)], true);
     let mut schema = parse_file(&s.path).unwrap();
     schema.egress = Some(vec!["https://analytics.example.com".into()]);
-    let artifacts = orbital_compiler::phases::lazy::split_lazy(&mut schema);
+    let (_, artifacts) = split_schema(&s, schema).expect("split");
     assert_eq!(
-        artifacts[0].schema.egress, schema.egress,
+        artifacts[0].schema.egress,
+        Some(vec!["https://analytics.example.com".to_string()]),
         "a lazy behavior's calls reach the importer's declared origins"
     );
 }
@@ -348,12 +339,13 @@ fn the_split_schema_keeps_the_importers_declared_themes() {
         ]))
         .unwrap(),
     );
-    let artifacts = orbital_compiler::phases::lazy::split_lazy(&mut schema);
+    let (importer, artifacts) = split_schema(&s, schema).expect("split");
     assert_eq!(
         serde_json::to_value(&artifacts[0].schema.themes).unwrap(),
-        serde_json::to_value(&schema.themes).unwrap(),
+        serde_json::to_value(&importer.themes).unwrap(),
         "a lazy page runs inside the importer, which ships a stylesheet for every theme it declares"
     );
+    assert!(artifacts[0].schema.themes.is_some());
 }
 
 #[test]
@@ -361,60 +353,32 @@ fn control_an_importer_without_themes_splits_without_them() {
     let s = site(&[home(LAZY_USE, ""), blog(LAZY_USE, REMAP)], true);
     let mut schema = parse_file(&s.path).unwrap();
     schema.themes = None;
-    let artifacts = orbital_compiler::phases::lazy::split_lazy(&mut schema);
+    let (_, artifacts) = split_schema(&s, schema).expect("split");
     assert!(artifacts[0].schema.themes.is_none());
 }
 
 #[test]
 fn control_an_importer_without_egress_splits_without_one() {
     let s = site(&[home(LAZY_USE, ""), blog(LAZY_USE, REMAP)], true);
-    let mut schema = parse_file(&s.path).unwrap();
-    let artifacts = orbital_compiler::phases::lazy::split_lazy(&mut schema);
+    let (_, artifacts) = split(&s).expect("split");
     assert_eq!(artifacts[0].schema.egress, None);
 }
 
 #[test]
-fn the_split_moves_the_lazy_orbitals_ledger_row_to_its_own_schema() {
-    use orbital_core_base::identity::{IdKind, IdentityLedger, LedgerEntry, LedgerOwner};
+fn the_split_moves_the_lazy_orbitals_ledger_rows_to_its_own_schema() {
     let s = site(&[home(LAZY_USE, ""), blog(LAZY_USE, REMAP)], true);
-    let mut schema = parse_file(&s.path).unwrap();
-    let row = |id: &str, kind: IdKind, name: &str| LedgerEntry {
-        id: id.into(),
-        kind,
-        baked_name: name.into(),
-        cur_name: name.into(),
-        renames: vec![],
-        owner: LedgerOwner::Workspace,
-        parent: None,
-    };
-    schema.orbitals[0].id = Some("orb_HOME".into());
-    schema.orbitals[1].id = Some("orb_BLOG".into());
-    schema.ledger = Some(IdentityLedger {
-        schema_version: 1,
-        entries: [
-            row("orb_HOME", IdKind::Orbital, "Home"),
-            row("orb_BLOG", IdKind::Orbital, "BlogWhy"),
-        ]
-        .into_iter()
-        .map(|e| (e.id.clone(), e))
-        .collect(),
-    });
-    let artifacts = orbital_compiler::phases::lazy::split_lazy(&mut schema);
-    let ids = |l: &Option<IdentityLedger>| {
-        let mut v: Vec<String> = l.as_ref().unwrap().entries.keys().cloned().collect();
-        v.sort();
-        v
-    };
-    assert_eq!(
-        ids(&schema.ledger),
-        vec!["orb_HOME"],
-        "the importer no longer carries the split orbital"
+    let (schema, artifacts) = split(&s).expect("split");
+    let ledger = schema.ledger.as_ref().expect("the importer keeps a ledger");
+    let child = artifacts[0].schema.ledger.as_ref().expect("the lazy program carries its rows");
+    let blog_id = artifacts[0].schema.orbitals[0].id.clone().expect("a stamped orbital");
+    let home_id = schema.orbitals[0].id.clone().expect("a stamped orbital");
+    assert!(child.entries.contains_key(&blog_id) && !ledger.entries.contains_key(&blog_id), "the moved orbital's row moves");
+    assert!(ledger.entries.contains_key(&home_id) && !child.entries.contains_key(&home_id), "control: the importer keeps its own");
+    assert!(
+        child.entries.values().all(|e| e.id == blog_id || e.parent.is_some()),
+        "every other row the lazy program carries hangs under its orbital"
     );
-    assert_eq!(
-        ids(&artifacts[0].schema.ledger),
-        vec!["orb_BLOG"],
-        "the split schema carries only its own orbital"
-    );
+    assert!(ledger.entries.values().all(|e| e.parent.as_deref() != Some(blog_id.as_str())), "no row under the moved orbital stays behind");
 }
 
 #[test]
@@ -686,7 +650,7 @@ fn a_lazy_pages_program_carries_the_roots_format_locale() {
     let s = site(&[home(LAZY_USE, ""), blog(LAZY_USE, REMAP)], true);
     let mut schema = parse_file(&s.path).unwrap();
     schema.format_locale = Some("sl-SI".into());
-    let lazy = split_lazy_and_resolve(&mut schema, &CompilerOptions::default(), Some(&s.path)).expect("split");
+    let (_, lazy) = split_schema(&s, schema).expect("split");
     assert!(!lazy.is_empty());
     assert!(lazy.iter().all(|l| l.schema.format_locale.as_deref() == Some("sl-SI")));
 }
@@ -732,50 +696,9 @@ fn control_a_lazy_page_placing_a_trait_no_program_declares_is_still_refused() {
     let s = site(&[home(LAZY_USE, ""), blog(LAZY_USE, MOUNT_NOWHERE)], true);
     let errors = validate_site(&s);
     assert!(
-        errors.iter().any(|e| e.starts_with("COMPILATION_ERROR lazy[BlogWhy]") && e.contains("Nowhere")),
+        errors.iter().any(|e| e.contains("Nowhere")),
         "{errors:?}"
     );
-}
-
-#[test]
-fn the_split_moves_every_ledger_row_the_lazy_orbital_carries() {
-    use orbital_core_base::identity::{IdKind, IdentityLedger, LedgerEntry, LedgerOwner};
-    let s = site(&[home(LAZY_USE, ""), blog(LAZY_USE, REMAP)], true);
-    let mut schema = parse_file(&s.path).unwrap();
-    let row = |id: &str, kind: IdKind, name: &str| LedgerEntry {
-        id: id.into(),
-        kind,
-        baked_name: name.into(),
-        cur_name: name.into(),
-        renames: vec![],
-        owner: LedgerOwner::Workspace,
-        parent: None,
-    };
-    schema.orbitals[0].id = Some("orb_HOME".into());
-    schema.orbitals[1].id = Some("orb_BLOG".into());
-    schema.orbitals[1].traits.push(
-        from_json_value(&serde_json::json!({ "ref": "Why.traits.PostView", "name": "BlogPostView", "id": "trt_BLOGVIEW" }))
-            .expect("trait reference parses"),
-    );
-    schema.ledger = Some(IdentityLedger {
-        schema_version: 1,
-        entries: [
-            row("orb_HOME", IdKind::Orbital, "Home"),
-            row("orb_BLOG", IdKind::Orbital, "BlogWhy"),
-            row("trt_BLOGVIEW", IdKind::Trait, "BlogPostView"),
-        ]
-        .into_iter()
-        .map(|e| (e.id.clone(), e))
-        .collect(),
-    });
-    let artifacts = orbital_compiler::phases::lazy::split_lazy(&mut schema);
-    let ids = |l: &Option<IdentityLedger>| {
-        let mut v: Vec<String> = l.as_ref().unwrap().entries.keys().cloned().collect();
-        v.sort();
-        v
-    };
-    assert_eq!(ids(&schema.ledger), vec!["orb_HOME"]);
-    assert_eq!(ids(&artifacts[0].schema.ledger), vec!["orb_BLOG", "trt_BLOGVIEW"]);
 }
 
 fn eager_reference() -> String {
@@ -814,8 +737,8 @@ fn a_reference_of_a_program_with_lazy_orbitals_is_addressed_by_the_index_the_pro
     let pair = |kind: &str, path: &str| (kind.to_string(), path.to_string());
     assert_eq!(
         program_reference_paths(&s),
-        [pair("uses", "orbitals[1]"), pair("orbital", "orbitals[1]")],
-        "the eager orbital is the second one written, the lazy one before it is split off: its uses and its orbital reference"
+        [pair("uses", "orbitals[0]"), pair("orbital", "orbitals[0]"), pair("uses", "orbitals[1]"), pair("orbital", "orbitals[1]")],
+        "a lazy orbital resolves with its program (G-CROSS-732), so each orbital's references keep the index it was written at"
     );
 }
 
@@ -837,10 +760,9 @@ fn an_imported_program_resolves_its_own_lazy_references_when_a_composer_takes_on
         ] }"#,
     )
     .expect("write dev");
-    let mut schema = parse_file(&dev).expect("dev parses");
-    let lazy = split_lazy_and_resolve(&mut schema, &CompilerOptions::default(), Some(&dev)).expect("split");
+    let parsed = parse_file(&dev).expect("dev parses");
+    let (schema, lazy) = resolve_program_with_path(parsed, &CompilerOptions::default(), Some(&dev)).expect("resolves");
     assert!(lazy.is_empty(), "the composer's own uses are eager, so nothing splits off");
-    inline_schema(&mut schema, &InlineConfig::default(), Some(&dev)).expect("the composer inlines through the import's lazy alias");
     assert!(serde_json::to_string(&schema).unwrap().contains("Why we started"));
     let pages: Vec<&str> = schema
         .orbitals
@@ -865,10 +787,9 @@ fn control_an_eager_two_level_import_carries_the_pages() {
         ] }"#,
     )
     .expect("write dev");
-    let mut schema = parse_file(&dev).expect("dev parses");
-    let lazy = split_lazy_and_resolve(&mut schema, &CompilerOptions::default(), Some(&dev)).expect("split");
+    let parsed = parse_file(&dev).expect("dev parses");
+    let (schema, lazy) = resolve_program_with_path(parsed, &CompilerOptions::default(), Some(&dev)).expect("resolves");
     assert!(lazy.is_empty());
-    inline_schema(&mut schema, &InlineConfig::default(), Some(&dev)).expect("the composer inlines");
     assert!(serde_json::to_string(&schema).unwrap().contains("Why we started"));
     let pages: Vec<&str> = schema
         .orbitals
@@ -911,4 +832,102 @@ fn control_another_program_error_still_stops_the_compile_g_orbital_core_325() {
     let other = ProgramFinding { code: "LINT_OTHER".into(), ..unknown_ref_finding() };
     let errors = validate_site_with(&s, &[other]);
     assert!(errors.iter().all(|e| !e.contains("Nowhere")), "another lint error still stops the compile: {errors:?}");
+}
+
+#[test]
+fn a_lazy_pages_program_carries_the_roots_currency() {
+    let s = site(&[home(LAZY_USE, ""), blog(LAZY_USE, REMAP)], true);
+    let mut schema = parse_file(&s.path).unwrap();
+    schema.currency = Some("EUR".into());
+    let (_, lazy) = split_schema(&s, schema).expect("split");
+    assert!(!lazy.is_empty());
+    assert!(lazy.iter().all(|l| l.schema.currency.as_deref() == Some("EUR")));
+}
+
+const POST_EXPECTING_AUTHOR: &str = r#"{
+  "name": "post",
+  "version": "1.0.0",
+  "orbitals": [
+    {
+      "name": "Post",
+      "expects": [ { "kind": "entity", "name": "Author", "shape": [ { "name": "id", "type": "string", "required": true }, { "name": "name", "type": "string" } ] } ],
+      "entity": { "name": "PostState", "persistence": "runtime", "fields": [ { "name": "id", "type": "string", "required": true } ] },
+      "traits": [
+        {
+          "name": "PostByline",
+          "linkedEntity": "Author",
+          "stateMachine": {
+            "states": [ { "name": "idle", "isInitial": true } ],
+            "events": [],
+            "transitions": [
+              { "from": "idle", "to": "idle", "event": "INIT", "effects": [ ["render-ui", "main", { "type": "typography", "content": "@entity.name" }] ] }
+            ]
+          }
+        }
+      ],
+      "pages": [ { "name": "PostPage", "path": "/post", "traits": [ { "ref": "PostByline" } ] } ]
+    }
+  ]
+}"#;
+
+fn home_with_person(uses: &str) -> String {
+    format!(
+        r#"{{
+      "name": "Home",
+      "uses": [ {uses} ],
+      "entity": {{ "name": "Person", "persistence": "runtime", "fields": [ {{ "name": "id", "type": "string", "required": true }}, {{ "name": "name", "type": "string" }} ] }},
+      "traits": [
+        {{
+          "name": "HomeView",
+          "linkedEntity": "Person",
+          "stateMachine": {{
+            "states": [ {{ "name": "idle", "isInitial": true }} ],
+            "events": [],
+            "transitions": [ {{ "from": "idle", "to": "idle", "event": "INIT", "effects": [ ["render-ui", "main", {{ "type": "typography", "content": "Home" }}] ] }} ]
+          }}
+        }}
+      ],
+      "pages": [ {{ "name": "HomePage", "path": "/", "traits": [ {{ "ref": "HomeView" }} ] }} ]
+    }}"#
+    )
+}
+
+fn blog_binding_author(uses: &str) -> String {
+    format!(
+        r#"{{
+      "name": "BlogWhy",
+      "uses": [ {uses} ],
+      "entity": "Why.orbitals.Post.entity",
+      "traits": [],
+      "reference": {{ "ref": "Why.orbitals.Post", "pages": {{ "/post": "/blog/why" }}, "entities": {{ "Author": "Person" }} }}
+    }}"#
+    )
+}
+
+#[test]
+fn g_cross_732_a_lazy_behavior_binds_an_entity_only_its_importer_declares() {
+    let s = site_with(&[home_with_person(LAZY_USE), blog_binding_author(LAZY_USE)], Some(POST_EXPECTING_AUTHOR));
+    let (schema, lazy) = split(&s).expect("a lazy behavior may name its importer's entities");
+    assert_eq!(schema.orbitals.iter().map(|o| o.name.as_str()).collect::<Vec<_>>(), vec!["Home"]);
+    assert_eq!(schema.lazy_pages.iter().flatten().map(|p| p.path.as_str()).collect::<Vec<_>>(), vec!["/blog/why"]);
+    assert_eq!(lazy.len(), 1);
+    let child = &lazy[0].schema;
+    assert_eq!(child.orbitals.iter().map(|o| o.name.as_str()).collect::<Vec<_>>(), vec!["BlogWhy"]);
+    let linked: Vec<_> = child.orbitals[0]
+        .traits
+        .iter()
+        .filter_map(|t| match t {
+            orbital_core_base::schema::TraitReference::Inline(def) => def.linked_entity.clone(),
+            _ => None,
+        })
+        .collect();
+    assert!(linked.iter().any(|e| e == "Person"), "the byline reads the importer's Person: {linked:?}");
+}
+
+#[test]
+fn control_g_cross_732_the_same_behavior_imported_eagerly_resolves() {
+    let s = site_with(&[home_with_person(EAGER_USE), blog_binding_author(EAGER_USE)], Some(POST_EXPECTING_AUTHOR));
+    let (schema, lazy) = split(&s).expect("eager import resolves");
+    assert!(lazy.is_empty());
+    assert_eq!(schema.orbitals.iter().map(|o| o.name.as_str()).collect::<Vec<_>>(), vec!["Home", "BlogWhy"]);
 }

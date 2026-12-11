@@ -3,7 +3,7 @@
 //! change nothing: each piece resolves exactly as it would alone.
 
 use orbital_compiler::phases::inline::{inline_schema_with_orbital_diagnostics, InlineConfig};
-use orbital_compiler::phases::lazy::{resolve_program_with_path, split_lazy};
+use orbital_compiler::phases::lazy::{compile_lazy_as_routes, resolve_program_with_path};
 use orbital_compiler::phases::parse::parse_file;
 use orbital_compiler::phases::{resolve_schema_with_path, CompilerOptions};
 use orbital_core_base::schema::{Orbital, OrbitalSchema};
@@ -229,66 +229,22 @@ fn lazy_program() -> Program {
 }
 
 #[test]
-fn each_lazy_behavior_resolves_as_it_would_alone() {
+fn each_lazy_behavior_resolves_as_it_does_imported_eagerly() {
     let p = lazy_program();
-    let (_, lazy) = resolve_program_with_path(
-        parse_file(&p.path).unwrap(),
-        &CompilerOptions::default(),
-        Some(&p.path),
-    )
-    .expect("resolves");
-    let mut split_source = parse_file(&p.path).unwrap();
-    for artifact in split_lazy(&mut split_source) {
-        let alone = resolve_schema_with_path(
-            artifact.schema.clone(),
-            &CompilerOptions::default(),
-            Some(&p.path),
-        )
-        .expect("alone");
-        let shared = lazy
-            .iter()
-            .find(|l| l.orbital == artifact.orbital)
-            .expect("resolved lazily");
+    let (_, lazy) = resolve_program_with_path(parse_file(&p.path).unwrap(), &CompilerOptions::default(), Some(&p.path)).expect("resolves");
+    let mut eager = parse_file(&p.path).unwrap();
+    compile_lazy_as_routes(&mut eager);
+    let eager = resolve_schema_with_path(eager, &CompilerOptions::default(), Some(&p.path)).expect("eager");
+    assert!(!lazy.is_empty());
+    for child in &lazy {
+        let alone = eager.orbitals.iter().find(|o| o.name == child.orbital).expect("the eager program holds it");
         assert_eq!(
-            without_ids(serde_json::to_value(&shared.schema).unwrap()),
-            without_ids(serde_json::to_value(&alone).unwrap()),
+            without_ids(serde_json::to_value(&child.schema.orbitals[0]).unwrap()),
+            without_ids(serde_json::to_value(alone).unwrap()),
             "{}",
-            artifact.orbital
+            child.orbital
         );
     }
-}
-
-#[test]
-fn a_lazy_behavior_lists_only_the_catalogs_it_loaded() {
-    let p = lazy_program();
-    let (_, lazy) = resolve_program_with_path(
-        parse_file(&p.path).unwrap(),
-        &CompilerOptions::default(),
-        Some(&p.path),
-    )
-    .expect("resolves");
-    let sources = |name: &str| {
-        let item = lazy
-            .iter()
-            .find(|l| l.orbital == name)
-            .expect("lazy behavior");
-        item.schema
-            .metadata
-            .as_ref()
-            .and_then(|m| m.message_sources.clone())
-            .expect("message sources")
-    };
-    let b = sources("BlogB");
-    assert!(
-        b.contains_key("post") && b.contains_key("leaf"),
-        "the second user of post still lists post and leaf: {b:?}"
-    );
-    let elsewhere = sources("Elsewhere");
-    assert!(elsewhere.contains_key("other"), "{elsewhere:?}");
-    assert!(
-        !elsewhere.contains_key("post") && !elsewhere.contains_key("leaf"),
-        "no catalogs from other lazy behaviors: {elsewhere:?}"
-    );
 }
 
 #[test]
@@ -298,7 +254,9 @@ fn resolution_puts_each_programs_own_messages_in_it() {
     std::fs::create_dir_all(dir.join("locales/en")).unwrap();
     std::fs::write(dir.join("locales/en/post.json"), r#"{"title":"Why"}"#).unwrap();
     std::fs::write(dir.join("locales/en/other.json"), r#"{"title":"Elsewhere"}"#).unwrap();
-    let (_, lazy) = resolve_program_with_path(
+    std::fs::write(dir.join("post.orb"), POST.replace(r#""content": "Why we started""#, r#""content": ["i18n/t", "post:title"]"#)).unwrap();
+    std::fs::write(dir.join("other.orb"), OTHER.replace(r#""content": "Other""#, r#""content": ["i18n/t", "other:title"]"#)).unwrap();
+    let (importer, lazy) = resolve_program_with_path(
         parse_file(&p.path).unwrap(),
         &CompilerOptions::default(),
         Some(&p.path),
@@ -314,6 +272,8 @@ fn resolution_puts_each_programs_own_messages_in_it() {
     let elsewhere = messages("Elsewhere");
     assert_eq!(elsewhere["en"].get("other:title").map(String::as_str), Some("Elsewhere"));
     assert!(elsewhere["en"].get("post:title").is_none(), "control: no text from another lazy behavior: {elsewhere:?}");
+    let own = importer.messages.unwrap_or_default();
+    assert!(own.get("en").is_none_or(|en| en.get("post:title").is_none() && en.get("other:title").is_none()), "text only lazy pages use leaves the importer: {own:?}");
 }
 
 #[test]
@@ -332,11 +292,10 @@ fn edge_a_catalog_that_does_not_parse_fails_the_resolve_naming_it() {
     assert!(error.to_string().contains("post.json"), "{error}");
 }
 
-/// A lazy-resolve cache that holds its entries in memory and counts each store.
+/// A lazy cache that holds its entries in memory.
 #[derive(Default)]
 struct MemoryLazyCache {
     entries: std::sync::Mutex<std::collections::HashMap<String, orbital_compiler::phases::lazy::CachedLazy>>,
-    stores: std::sync::atomic::AtomicUsize,
 }
 
 impl orbital_compiler::phases::lazy::LazyResolveCache for MemoryLazyCache {
@@ -344,19 +303,7 @@ impl orbital_compiler::phases::lazy::LazyResolveCache for MemoryLazyCache {
         self.entries.lock().unwrap().get(key).cloned()
     }
     fn put(&self, _slot: &str, key: &str, entry: orbital_compiler::phases::lazy::CachedLazy) {
-        self.stores.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         self.entries.lock().unwrap().insert(key.to_string(), entry);
-    }
-}
-
-impl MemoryLazyCache {
-    fn stores(&self) -> usize {
-        self.stores.load(std::sync::atomic::Ordering::SeqCst)
-    }
-    fn reads_of(&self, orbital: &str) -> Vec<String> {
-        let entries = self.entries.lock().unwrap();
-        let entry = entries.values().find(|e| e.resolved.orbital == orbital).expect("a cached lazy behavior");
-        entry.reads.paths().filter_map(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).collect()
     }
 }
 
@@ -372,51 +319,30 @@ fn lazy_blogs() -> Program {
     )
 }
 
-fn resolve_with(path: &Path, cache: Option<std::sync::Arc<MemoryLazyCache>>) -> (serde_json::Value, serde_json::Value) {
+#[test]
+fn each_lazy_behavior_is_stored_under_a_key_naming_its_resolved_program() {
+    let site = lazy_blogs();
+    let cache = std::sync::Arc::new(MemoryLazyCache::default());
     let options = CompilerOptions {
-        lazy_cache: orbital_compiler::phases::lazy::LazyCache(cache.map(|c| c as std::sync::Arc<dyn orbital_compiler::phases::lazy::LazyResolveCache>)),
+        lazy_cache: orbital_compiler::phases::lazy::LazyCache(Some(cache.clone() as std::sync::Arc<dyn orbital_compiler::phases::lazy::LazyResolveCache>)),
         ..CompilerOptions::default()
     };
-    let (schema, lazy) = resolve_program_with_path(parse_file(path).expect("parses"), &options, Some(path)).expect("resolves");
-    let children: Vec<serde_json::Value> = lazy.iter().map(|l| without_ids(serde_json::to_value(&l.schema).expect("serializes"))).collect();
-    (without_ids(serde_json::to_value(&schema).expect("serializes")), serde_json::Value::Array(children))
-}
-
-#[test]
-fn a_cached_lazy_behavior_resolves_exactly_as_a_fresh_one_and_is_not_resolved_again() {
-    let site = lazy_blogs();
-    let cache = std::sync::Arc::new(MemoryLazyCache::default());
-    let first = resolve_with(&site.path, Some(cache.clone()));
-    assert_eq!(cache.stores(), 2, "each lazy behavior is resolved and stored once");
-    let second = resolve_with(&site.path, Some(cache.clone()));
-    assert_eq!(cache.stores(), 2, "nothing it read changed, so neither is resolved again");
-    assert_eq!(first, second);
-    assert_eq!(resolve_with(&site.path, None), first, "control: the same program without a cache resolves the same");
-}
-
-#[test]
-fn a_lazy_behavior_records_every_file_it_resolved_from_even_when_a_sibling_loaded_it_first() {
-    let site = lazy_blogs();
-    let cache = std::sync::Arc::new(MemoryLazyCache::default());
-    resolve_with(&site.path, Some(cache.clone()));
-    for blog in ["BlogA", "BlogB"] {
-        let reads = cache.reads_of(blog);
-        assert!(reads.contains(&"post.orb".to_string()) && reads.contains(&"leaf.orb".to_string()), "{blog} read {reads:?}");
+    let (_, lazy) = resolve_program_with_path(parse_file(&site.path).unwrap(), &options, Some(&site.path)).expect("resolves");
+    assert_eq!(lazy.len(), 2);
+    for child in &lazy {
+        let key = child.cache_key.as_deref().expect("a stored behavior names its key");
+        let stored = orbital_compiler::phases::lazy::LazyResolveCache::get(cache.as_ref(), key).expect("stored");
+        assert_eq!(serde_json::to_value(&stored.resolved.schema).unwrap(), serde_json::to_value(&child.schema).unwrap(), "{}", child.orbital);
     }
+    let (_, again) = resolve_program_with_path(parse_file(&site.path).unwrap(), &options, Some(&site.path)).expect("resolves");
+    assert_eq!(again.iter().map(|c| c.cache_key.clone()).collect::<Vec<_>>(), lazy.iter().map(|c| c.cache_key.clone()).collect::<Vec<_>>(), "the same program stores under the same keys");
 }
 
 #[test]
-fn editing_a_file_a_lazy_behavior_read_resolves_it_again_and_an_unrelated_edit_does_not() {
+fn control_without_a_lazy_cache_nothing_names_a_key() {
     let site = lazy_blogs();
-    let dir = site.path.parent().expect("a program directory").to_path_buf();
-    let cache = std::sync::Arc::new(MemoryLazyCache::default());
-    resolve_with(&site.path, Some(cache.clone()));
-    std::fs::write(dir.join("other.orb"), OTHER.replace("\"Other\" }", "\"Other, edited\" }")).expect("edit other");
-    resolve_with(&site.path, Some(cache.clone()));
-    assert_eq!(cache.stores(), 2, "control: a file only the eager orbital read changes no lazy behavior");
-    std::fs::write(dir.join("leaf.orb"), LEAF.replace("\"Leaf\" }", "\"Leaf, edited\" }")).expect("edit leaf");
-    resolve_with(&site.path, Some(cache.clone()));
-    assert_eq!(cache.stores(), 4, "both blogs read leaf, so both resolve again");
+    let (_, lazy) = resolve_program_with_path(parse_file(&site.path).unwrap(), &CompilerOptions::default(), Some(&site.path)).expect("resolves");
+    assert!(lazy.iter().all(|c| c.cache_key.is_none()));
 }
 
 fn describing_stub(value: &serde_json::Value, _from: Option<&Path>) -> Result<serde_json::Value, String> {
@@ -435,69 +361,17 @@ fn describing_post() -> String {
     )
 }
 
-/// Whether `value` holds a `behavior/describe` call (an effect-row entry only names its kind).
-fn holds_describe(value: &serde_json::Value) -> bool {
-    value.to_string().contains(r#"["behavior/describe","#)
-}
-
 #[test]
-fn a_cached_lazy_behavior_holds_what_the_resolve_answers_for_it_build_time_answers_included() {
+fn a_lazy_behavior_holds_what_the_resolve_answers_for_it_build_time_answers_included() {
     orbital_compiler::phases::reflect::register_trait_describer(describing_stub);
     let site = lazy_blogs();
     let post = describing_post();
     assert!(post.contains("behavior/describe") && post.contains("DESCRIBE_FAILED"), "the fixture edit applied");
     std::fs::write(site.path.parent().expect("a program directory").join("post.orb"), post).expect("write post");
-    let cache = std::sync::Arc::new(MemoryLazyCache::default());
-    let (_, children) = resolve_with(&site.path, Some(cache.clone()));
-    assert!(!holds_describe(&children), "the resolve answers each lazy behavior's literal describe: {children}");
-    let cached: Vec<serde_json::Value> = cache.entries.lock().unwrap().values().map(|e| serde_json::to_value(&e.resolved.schema).expect("serializes")).collect();
-    assert_eq!(cached.len(), 2);
-    assert!(cached.iter().all(|c| !holds_describe(c)), "what the cache holds is what the resolve answered, not the page before its build-time answers");
-    assert_eq!(resolve_with(&site.path, Some(cache)).1, children, "a resolve served from the cache answers the same");
-}
-
-#[test]
-fn control_a_lazy_behavior_without_a_describe_is_cached_as_before() {
-    let site = lazy_blogs();
-    let cache = std::sync::Arc::new(MemoryLazyCache::default());
-    let (_, children) = resolve_with(&site.path, Some(cache.clone()));
-    assert!(!holds_describe(&children));
-    assert_eq!(cache.stores(), 2);
-}
-
-fn resolve_on(path: &Path, workers: usize) -> (serde_json::Value, serde_json::Value) {
-    let options = CompilerOptions { lazy_workers: workers, ..CompilerOptions::default() };
-    let (schema, lazy) = resolve_program_with_path(parse_file(path).expect("parses"), &options, Some(path)).expect("resolves");
-    let children: Vec<serde_json::Value> = lazy.iter().map(|l| without_ids(serde_json::to_value(&l.schema).expect("serializes"))).collect();
-    (without_ids(serde_json::to_value(&schema).expect("serializes")), serde_json::Value::Array(children))
-}
-
-#[test]
-fn lazy_behaviors_resolved_on_several_threads_resolve_exactly_as_on_one() {
-    let site = program(
-        &[
-            reference("BlogA", "./post.orb", "Why", "Post", "/post", "/a", true),
-            reference("BlogB", "./post.orb", "Why", "Post", "/post", "/b", true),
-            reference("OthA", "./other.orb", "O", "Other", "/other", "/oa", true),
-            reference("OthB", "./other.orb", "O", "Other", "/other", "/ob", true),
-        ],
-        false,
-    );
-    assert_eq!(resolve_on(&site.path, 4), resolve_on(&site.path, 1), "the same program, its lazy behaviors in the same order");
-}
-
-#[test]
-fn edge_a_lazy_behavior_that_fails_on_a_worker_fails_the_resolve_as_it_does_on_one_thread() {
-    let site = program(
-        &[
-            reference("BlogA", "./post.orb", "Why", "Post", "/post", "/a", true),
-            reference("Gone", "./missing.orb", "M", "Missing", "/m", "/gone", true),
-        ],
-        false,
-    );
-    let fail = |workers: usize| {
-        let options = CompilerOptions { lazy_workers: workers, ..CompilerOptions::default() };
-        resolve_program_with_path(parse_file(&site.path).expect("parses"), &options, Some(&site.path)).expect_err("a missing import fails").to_string()
-    };
-    assert_eq!(fail(4), fail(1));
+    let (_, lazy) = resolve_program_with_path(parse_file(&site.path).unwrap(), &CompilerOptions::default(), Some(&site.path)).expect("resolves");
+    assert_eq!(lazy.len(), 2);
+    for child in &lazy {
+        let text = serde_json::to_string(&child.schema).unwrap();
+        assert!(!text.contains(r#"["behavior/describe","#), "the resolve answers {}'s literal describe: {text}", child.orbital);
+    }
 }
