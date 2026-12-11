@@ -648,3 +648,57 @@ fn a_reduce_answers_the_start_type_and_optional_only_when_the_step_or_start_is()
     let errors = set_errors(prelude, "out : { total : number } = {total: 0}", "xs : [Item]!", record);
     assert!(errors.is_empty(), "{errors:?}");
 }
+
+fn typed_record_let_errors(field: &str) -> Vec<String> {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("typed-record-let.lolo");
+    std::fs::write(&source, format!(r#"
+app typed-record-let [version: "1.0.0"]
+orbital Probe {{
+ entity Cell [runtime] {{
+  id : string!
+  out : number = 0
+ }}
+ entity Pref [runtime] {{
+  id : string!
+  {field}
+ }}
+ trait Run -> Cell {{
+  initial: ready
+  state ready {{
+   ASK -> ready
+   (set @entity.out (let ((wr : Pref {{ id: "a", pausedUntil: null }})) (array/len [(object/get @wr "id")])))
+  }}
+  listens {{ ASK {{}} @description "Typed record." }}
+ }}
+}}
+"#)).unwrap();
+    let schema = orbital_test_support::lower_lolo_file(&source).expect("source lowers");
+    let resolved = phases::resolve_schema_with_path(schema, &CompilerOptions::default(), Some(&source))
+        .expect("source resolves");
+    phases::validation::validate_comprehensive_without_services(&resolved)
+        .errors
+        .iter()
+        .map(|error| format!("{error:?}"))
+        .collect()
+}
+
+#[test]
+fn typed_record_initializer_writes_null_into_an_optional_field() {
+    let errors = typed_record_let_errors("pausedUntil : datetime?");
+    assert!(errors.iter().all(|e| !e.contains("not proved")), "{errors:?}");
+}
+
+#[test]
+fn typed_record_initializer_writes_null_when_the_entity_carries_a_map_of_lists() {
+    let errors = typed_record_let_errors("pausedUntil : datetime?\n  rows : Map string [string] = {}");
+    assert!(errors.iter().all(|e| !e.contains("not proved")), "{errors:?}");
+    let errors = typed_record_let_errors("pausedUntil : datetime!\n  rows : Map string [string] = {}");
+    assert!(errors.iter().any(|e| e.contains("not proved")), "control: null in a required field is still refused: {errors:?}");
+}
+
+#[test]
+fn typed_record_initializer_still_refuses_null_in_a_required_field() {
+    let errors = typed_record_let_errors("pausedUntil : datetime!");
+    assert!(errors.iter().any(|e| e.contains("not proved")), "{errors:?}");
+}

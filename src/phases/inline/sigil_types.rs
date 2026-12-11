@@ -456,10 +456,7 @@ pub(crate) fn payload_field_of(f: &FieldDefinition) -> PayloadField {
     let tag = if union_items && f.field_type == FieldType::Object {
         "object".to_string()
     } else if f.field_type == FieldType::Object && f.items.is_some() {
-        let v = f
-            .items
-            .as_deref()
-            .map(crate::phases::validation::field_type_str);
+        let v = f.items.as_deref().map(|item| payload_field_of(item).field_type);
         format!("Map<string,{}>", v.unwrap_or_else(|| "string".to_string()))
     } else {
         serde_json::to_value(&f.field_type)

@@ -206,6 +206,27 @@ struct ScopeState {
     fact_aliases: Vec<FactAlias>,
 }
 
+/// An entity row stores a field that is not required as null when it holds nothing, so a row literal may write null there.
+fn nullable_optional_members(shape: OirType) -> OirType {
+    match shape {
+        OirType::Struct { fields, additional } => OirType::Struct {
+            fields: fields
+                .iter()
+                .map(|field| {
+                    let mut field = field.clone();
+                    if !field.required && !matches!(field.field_type, OirType::Optional { .. }) {
+                        field.field_type = OirType::Optional { inner: Box::new(field.field_type) };
+                    }
+                    field
+                })
+                .collect::<Vec<_>>()
+                .into(),
+            additional,
+        },
+        other => other,
+    }
+}
+
 impl<'c> Inferer<'c> {
     fn new(ctx: &'c dyn TypeCtx) -> Self {
         Self {
@@ -1021,6 +1042,7 @@ impl<'c> Inferer<'c> {
                     return None;
                 }
                 expanding.push(name.clone());
+                let shape = if matches!(expected, OirType::Reference { .. }) { nullable_optional_members(shape) } else { shape };
                 let result = self.infer_contextual(expr, &shape, named, expanding);
                 expanding.pop();
                 return result.map(|_| expected.clone());
