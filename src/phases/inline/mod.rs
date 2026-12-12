@@ -2145,6 +2145,7 @@ struct DeferredMerge {
     intrinsic_only: bool,
     required_data: HashSet<String>,
     referenced_fields: HashSet<String>,
+    written_fields: HashSet<String>,
 }
 
 /// The import as its author wrote it: a file import the loader anchored to an absolute path (`anchor_relative_uses`)
@@ -2643,6 +2644,7 @@ fn inline_orbital(
             intrinsic_only: bool,
             required_data: HashSet<String>,
             referenced_fields: HashSet<String>,
+            written_fields: HashSet<String>,
         }
         // Keyed on (alias, name, rebind target) — NOT (alias, name) alone.
         // The same imported trait rebound to two DIFFERENT targets in one
@@ -2754,9 +2756,22 @@ fn inline_orbital(
                             // rebind target — that's the point of renaming),
                             // tripping ORB_E_MERGED_FIELD_UNREFERENCED on a
                             // field the merge itself made dead.
+                            let mut written_fields = resolved_trait_def
+                                .as_ref()
+                                .map(|td| {
+                                    entity::collect_trait_written_entity_fields(
+                                        td,
+                                        &imported_entity,
+                                        &alias,
+                                        &ctx,
+                                        &mut HashSet::new(),
+                                    )
+                                })
+                                .unwrap_or_default();
                             if let Some(renames) = field_renames {
                                 for old_name in renames.keys() {
                                     referenced_fields.remove(old_name);
+                                    written_fields.remove(old_name);
                                 }
                             }
                             if let Some(local) =
@@ -2770,6 +2785,7 @@ fn inline_orbital(
                                 intrinsic_only,
                                 required_data,
                                 referenced_fields,
+                                written_fields,
                             });
                         }
                     }
@@ -2816,6 +2832,7 @@ fn inline_orbital(
                         intrinsic_only: pm.intrinsic_only,
                         required_data: pm.required_data,
                         referenced_fields: pm.referenced_fields,
+                        written_fields: pm.written_fields,
                     });
                 }
             }
@@ -8605,6 +8622,42 @@ mod tests {
         assert_eq!(err.structured_code(), "ORB_O_ENTITY_FIELD_DISAGREES", "{err}");
     }
 
+    /// `write_disagreeing_entity_organism` with the atom trait's WRITE effects given whole.
+    fn write_disagreeing_entity_organism_with(dir: &std::path::Path, effects: serde_json::Value) {
+        write_disagreeing_entity_organism(dir, "body");
+        let atom_path = dir.join("atom.orb");
+        let mut atom: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&atom_path).expect("atom.orb")).expect("atom json");
+        atom["orbitals"][0]["traits"][0]["stateMachine"]["transitions"][0]["effects"] = effects;
+        std::fs::write(&atom_path, atom.to_string()).expect("atom.orb");
+    }
+
+    #[test]
+    fn a_retarget_whose_trait_only_reads_the_disagreeing_field_is_accepted() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        write_disagreeing_entity_organism_with(
+            dir.path(),
+            serde_json::json!([["render-ui", "main", {"type": "typography", "content": "@entity.role"}]]),
+        );
+        let mut schema = shared_entity_consumer(serde_json::json!({"Note": "OwnerNote"}));
+        inline_pickup(&mut schema, dir.path()).expect("a field the composed trait only reads cannot carry a refused value");
+    }
+
+    #[test]
+    fn control_a_retarget_whose_trait_persists_the_whole_row_is_refused() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        write_disagreeing_entity_organism_with(
+            dir.path(),
+            serde_json::json!([
+                ["render-ui", "main", {"type": "typography", "content": "@entity.role"}],
+                ["persist", "update", "Note", "@payload.data"]
+            ]),
+        );
+        let mut schema = shared_entity_consumer(serde_json::json!({"Note": "OwnerNote"}));
+        let err = inline_pickup(&mut schema, dir.path()).expect_err("a whole-row persist writes the disagreeing field");
+        assert_eq!(err.structured_code(), "ORB_O_ENTITY_FIELD_DISAGREES", "{err}");
+    }
+
     #[test]
     fn control_without_a_retarget_the_import_keeps_its_own_copy() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -10467,7 +10520,7 @@ fn reject_disagreeing_entity_merges(orbitals: &[Orbital], deferred_merges: &[Def
                 if target.name != dm.target {
                     continue;
                 }
-                let found = merge_field_disagreements(target, &dm.imported, dm.intrinsic_only, &dm.required_data, &dm.referenced_fields);
+                let found = merge_field_disagreements(target, &dm.imported, dm.intrinsic_only, &dm.required_data, &dm.referenced_fields, &dm.written_fields);
                 if let Some((field, declared, carried)) = found.into_iter().next() {
                     return Err(InlineError::EntityFieldDisagrees {
                         target: target.name.clone(),
@@ -10775,6 +10828,7 @@ mod shadowed_auxiliary_tests {
             intrinsic_only: false,
             required_data: HashSet::new(),
             referenced_fields: [field.to_string()].into_iter().collect(),
+            written_fields: [field.to_string()].into_iter().collect(),
         }
     }
 
@@ -10849,6 +10903,7 @@ mod shadowed_auxiliary_tests {
             intrinsic_only: false,
             required_data: HashSet::new(),
             referenced_fields: [referenced.to_string()].into_iter().collect(),
+            written_fields: [referenced.to_string()].into_iter().collect(),
         }
     }
 
@@ -10873,6 +10928,16 @@ mod shadowed_auxiliary_tests {
         let text = err.to_string();
         assert!(text.contains("OrderRecord") && text.contains("OnlineUser") && text.contains("status"), "{text}");
         assert!(text.contains("active | inactive") && text.contains("away | offline | online"), "{text}");
+    }
+
+    #[test]
+    fn an_entity_merge_whose_disagreeing_field_the_composed_side_never_writes_is_accepted() {
+        let mut merge = entity_map_merge(
+            serde_json::json!({ "name": "status", "type": "enum", "values": ["online", "away", "offline"] }),
+            "status",
+        );
+        merge.written_fields.clear();
+        reject_disagreeing_entity_merges(&owner_with_status(), &[merge]).expect("a read-only status cannot write a refused value");
     }
 
     #[test]

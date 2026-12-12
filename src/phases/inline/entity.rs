@@ -167,12 +167,17 @@ pub(crate) fn merge_field_disagreements(
     intrinsic_only: bool,
     required_data: &HashSet<String>,
     referenced_fields: &HashSet<String>,
+    written_fields: &HashSet<String>,
 ) -> Vec<(String, String, String)> {
     let mut found = Vec::new();
     for field in &imported.fields {
         let Some(fname) = merge_carried_field_name(field, intrinsic_only, required_data, referenced_fields) else {
             continue;
         };
+        // A field the composed side only reads cannot hand the target a value its declaration refuses.
+        if !written_fields.contains(fname) {
+            continue;
+        }
         let Some(existing) = target.fields.iter().find(|f| f.name.as_deref() == Some(fname)) else {
             continue;
         };
@@ -321,6 +326,40 @@ pub(crate) fn collect_trait_referenced_entity_fields(
                 ctx,
                 visited,
             ));
+        }
+    }
+    fields
+}
+
+/// The fields of `entity_def` that `trait_def` writes: its `set @entity.<field>` targets when `entity_def` is its own
+/// binding, and the data keys of every `persist` naming `entity_def` (the whole row when the data is not a literal).
+pub(crate) fn trait_written_entity_fields(
+    trait_def: &TraitDefinition,
+    entity_def: &EntityDefinition,
+    is_own_entity: bool,
+) -> HashSet<String> {
+    let mut fields = if is_own_entity { trait_def.set_entity_field_names() } else { HashSet::new() };
+    let mut matched = false;
+    collect_entity_field_uses(trait_def, entity_def, FieldUse::Writes, &mut fields, &mut matched);
+    fields
+}
+
+/// [`trait_written_entity_fields`] over a composed trait and every hoisted render child of it, the children walked
+/// the way [`collect_trait_referenced_entity_fields`] walks them.
+pub(crate) fn collect_trait_written_entity_fields(
+    trait_def: &TraitDefinition,
+    imported_entity: &EntityDefinition,
+    alias: &str,
+    ctx: &InlineContext,
+    visited: &mut HashSet<String>,
+) -> HashSet<String> {
+    let mut fields = trait_written_entity_fields(trait_def, imported_entity, true);
+    for (sibling, _) in super::sibling_trait_refs_of(trait_def, alias, &trait_def.name, ctx, &HashSet::new()) {
+        if !visited.insert(sibling.clone()) {
+            continue;
+        }
+        if let Ok(TraitReference::Inline(child_def)) = ctx.get_trait(alias, &sibling) {
+            fields.extend(collect_trait_written_entity_fields(&child_def, imported_entity, alias, ctx, visited));
         }
     }
     fields
@@ -498,31 +537,50 @@ pub(crate) fn collect_fetch_persist_entity_fields_matched(
     out: &mut HashSet<String>,
     matched: &mut bool,
 ) {
+    collect_entity_field_uses(trait_def, entity_def, FieldUse::References, out, matched);
+}
+
+/// Which uses of an entity's fields the walk collects.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FieldUse {
+    /// Fetch includes, persist data keys and render-ui pattern contracts.
+    References,
+    /// Persist data keys only; a persist that names the entity with data no literal spells writes the whole row.
+    Writes,
+}
+
+fn collect_entity_field_uses(
+    trait_def: &TraitDefinition,
+    entity_def: &EntityDefinition,
+    mode: FieldUse,
+    out: &mut HashSet<String>,
+    matched: &mut bool,
+) {
     let linked_entity = trait_def.linked_entity.as_deref();
     for transition in &trait_def.state_machine.transitions {
         if let Some(guard) = &transition.guard {
-            collect_fetch_persist_fields(guard, entity_def, linked_entity, out, matched);
+            collect_fetch_persist_fields(guard, entity_def, linked_entity, mode, out, matched);
         }
         if let Some(effects) = &transition.effects {
             for effect in effects {
-                collect_fetch_persist_fields(effect, entity_def, linked_entity, out, matched);
+                collect_fetch_persist_fields(effect, entity_def, linked_entity, mode, out, matched);
             }
         }
     }
     if let Some(ticks) = &trait_def.ticks {
         for tick in ticks {
             if let Some(guard) = &tick.guard {
-                collect_fetch_persist_fields(guard, entity_def, linked_entity, out, matched);
+                collect_fetch_persist_fields(guard, entity_def, linked_entity, mode, out, matched);
             }
             for effect in &tick.effects {
-                collect_fetch_persist_fields(effect, entity_def, linked_entity, out, matched);
+                collect_fetch_persist_fields(effect, entity_def, linked_entity, mode, out, matched);
             }
         }
     }
     if let Some(config) = &trait_def.config {
         for field in config.values() {
             if let Some(default) = &field.default {
-                collect_fetch_persist_fields(default, entity_def, linked_entity, out, matched);
+                collect_fetch_persist_fields(default, entity_def, linked_entity, mode, out, matched);
             }
         }
     }
@@ -543,10 +601,12 @@ fn collect_fetch_persist_fields(
     expr: &SExpression,
     entity_def: &EntityDefinition,
     linked_entity: Option<&str>,
+    mode: FieldUse,
     out: &mut HashSet<String>,
     matched: &mut bool,
 ) {
-    if let SExpression::Object(obj) = expr {
+    let whole_row = |out: &mut HashSet<String>| out.extend(entity_def.fields.iter().filter_map(|f| f.name.clone()));
+    if let (FieldUse::References, SExpression::Object(obj)) = (mode, expr) {
         if let Some(SExpression::String(pattern_type)) = obj.get("type") {
             let fields =
                 crate::phases::validation::render_ui::node_fields::required_entity_fields_for_node(
@@ -563,7 +623,7 @@ fn collect_fetch_persist_fields(
     }
     if let SExpression::Array(arr) = expr {
         match arr.first() {
-            Some(SExpression::String(op)) if op == "fetch" => {
+            Some(SExpression::String(op)) if op == "fetch" && mode == FieldUse::References => {
                 if let Some(SExpression::String(entity_name)) = arr.get(1) {
                     if entity_name == &entity_def.name {
                         *matched = true;
@@ -591,8 +651,10 @@ fn collect_fetch_persist_fields(
                     for w in orbital_core_base::persist_batch::batch_writes(ops) {
                         if w.entity == entity_def.name {
                             *matched = true;
-                            if let Some(SExpression::Object(data_fields)) = w.data {
-                                out.extend(data_fields.keys().map(|k| k.to_string()));
+                            match w.data {
+                                Some(SExpression::Object(data_fields)) => out.extend(data_fields.keys().map(|k| k.to_string())),
+                                Some(_) if mode == FieldUse::Writes => whole_row(out),
+                                _ => {}
                             }
                         }
                     }
@@ -603,8 +665,11 @@ fn collect_fetch_persist_fields(
                 if let Some(SExpression::String(entity_name)) = arr.get(entity_index) {
                     if entity_name == &entity_def.name {
                         *matched = true;
-                        if let Some(SExpression::Object(data_fields)) = arr.get(entity_index + 1) {
-                            out.extend(data_fields.keys().map(|k| k.to_string()));
+                        let deletes = matches!(arr.get(1), Some(SExpression::String(a)) if a == "delete");
+                        match arr.get(entity_index + 1) {
+                            Some(SExpression::Object(data_fields)) => out.extend(data_fields.keys().map(|k| k.to_string())),
+                            Some(_) if mode == FieldUse::Writes && !deletes => whole_row(out),
+                            _ => {}
                         }
                     }
                 }
@@ -612,11 +677,11 @@ fn collect_fetch_persist_fields(
             _ => {}
         }
         for item in arr {
-            collect_fetch_persist_fields(item, entity_def, linked_entity, out, matched);
+            collect_fetch_persist_fields(item, entity_def, linked_entity, mode, out, matched);
         }
     } else if let SExpression::Object(obj) = expr {
         for value in obj.values() {
-            collect_fetch_persist_fields(value, entity_def, linked_entity, out, matched);
+            collect_fetch_persist_fields(value, entity_def, linked_entity, mode, out, matched);
         }
     }
 }

@@ -1257,7 +1257,18 @@ pub(crate) fn resolve_orbital_reference(
                 imported
                     .fields
                     .retain(|f| f.name.as_ref().is_some_and(|n| used.contains(n)));
+                let mut written: HashSet<String> = kept
+                    .iter()
+                    .flat_map(|td| {
+                        let own = td.linked_entity.as_deref() == Some(def.name.as_str());
+                        super::entity::trait_written_entity_fields(td, &imported, own)
+                    })
+                    .collect();
                 rewrite_entity_fields_in_entity(&mut imported, &field_subs);
+                written = written
+                    .into_iter()
+                    .map(|f| field_subs.get(&f).cloned().unwrap_or(f))
+                    .collect();
                 let fields: HashSet<String> = imported
                     .fields
                     .iter()
@@ -1269,6 +1280,7 @@ pub(crate) fn resolve_orbital_reference(
                     intrinsic_only: false,
                     required_data: HashSet::new(),
                     referenced_fields: fields,
+                    written_fields: written,
                 });
             }
         }
