@@ -84,8 +84,8 @@ use rewrite::{rewrite_entity_refs, rewrite_identifiers};
 use crate::loader::{ExternalOrbitalLoader, ImportChain, LoaderConfig, LoaderError};
 use orbital_core_base::schema::{
     ConfigField, ConfigProvenanceRecord, EntityDefinition, EntityRef, ExpectDeclaration,
-    ListenSource, Orbital, OrbitalSchema, PayloadField, SchemaMetadata, ThemeRef, TraitDefinition,
-    TraitReference,
+    ListenSource, Orbital, OrbitalSchema, PageRef, PayloadField, SchemaMetadata, ThemeRef,
+    TraitDefinition, TraitReference,
 };
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -95,7 +95,7 @@ use thiserror::Error;
 // `use super::*`. Gated so a non-test build doesn't flag them as unused.
 #[cfg(test)]
 use orbital_core_base::schema::{
-    EntityRefExtends, FieldDefinition, PageRef, SExpression, ServiceDefinition, ServiceRef,
+    EntityRefExtends, FieldDefinition, SExpression, ServiceDefinition, ServiceRef,
     ServiceRefObject,
 };
 
@@ -1933,7 +1933,13 @@ fn precompute_reference_form_listen_targets(
             .map(|prev: SiblingImportInfo| (prev.page_remaps, prev.imports))
             .unwrap_or_default();
         imports.push((orbital.name.clone(), trait_subs.clone()));
-        let remap = effective_page_remap(&upstream, reference);
+        // An upstream that is itself an import declares its pages only once it flattens.
+        let remap = if upstream.reference.is_some() {
+            let paths = flattened_page_paths(&upstream, loader, chain, Some(&upstream_path), 0);
+            orbital::page_remap_over(&paths, reference)
+        } else {
+            effective_page_remap(&upstream, reference)
+        };
         if !remap.is_empty() {
             page_remaps.push((orbital.name.clone(), remap));
         }
@@ -1948,6 +1954,62 @@ fn precompute_reference_form_listen_targets(
         );
     }
     (out, by_local)
+}
+
+/// The page paths an orbital carries once its own import (if any) flattens: its inline
+/// pages, plus every surviving upstream page under the path its `pages` remap gives it.
+/// Recursive through an import of an import; mirrors `flattened_traits`.
+fn flattened_page_paths(
+    orbital: &Orbital,
+    loader: &mut ExternalOrbitalLoader,
+    chain: &mut ImportChain,
+    source_path: Option<&Path>,
+    depth: usize,
+) -> Vec<String> {
+    const MAX_IMPORT_DEPTH: usize = 16;
+    let mut paths: Vec<String> = orbital
+        .pages
+        .iter()
+        .flatten()
+        .filter_map(|p| match p {
+            PageRef::Inline(pd) => Some(pd.path.clone()),
+            _ => None,
+        })
+        .collect();
+    let Some(reference) = orbital.reference.as_ref() else {
+        return paths;
+    };
+    if depth >= MAX_IMPORT_DEPTH {
+        return paths;
+    }
+    let Ok(ParsedReference::Orbital { alias, name }) = parse_reference(&reference.reference) else {
+        return paths;
+    };
+    let Some(use_decl) = orbital.uses.iter().flatten().find(|u| u.alias == alias) else {
+        return paths;
+    };
+    let Ok(loaded) = loader.load(&use_decl.from, source_path, chain) else {
+        return paths;
+    };
+    let Some(upstream) = loaded.schema.orbitals.iter().find(|o| o.name == name).cloned() else {
+        return paths;
+    };
+    let upstream_path = loaded.source_path.clone();
+    for up in flattened_page_paths(&upstream, loader, chain, Some(&upstream_path), depth + 1) {
+        if reference.omit.iter().flatten().any(|o| o == &up) {
+            continue;
+        }
+        let local = reference
+            .pages
+            .as_ref()
+            .and_then(|m| m.get(&up))
+            .cloned()
+            .unwrap_or(up);
+        if !paths.contains(&local) {
+            paths.push(local);
+        }
+    }
+    paths
 }
 
 /// The traits an orbital carries once its own import (if any) flattens — its

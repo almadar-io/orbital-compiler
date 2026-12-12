@@ -213,3 +213,121 @@ fn conflicting_remaps_of_one_path_leave_the_sibling_target_unrewritten() {
         "{json}"
     );
 }
+
+// The upstream page arrives through a nested import: the solution's
+// CheckoutPage is itself `= At.orbitals.CheckoutOrbital`, so it declares no
+// inline page of its own until it flattens.
+const ATOM: &str = r#"{
+  "name": "nested-remap-atom",
+  "version": "1.0.0",
+  "orbitals": [
+    {
+      "name": "CheckoutOrbital",
+      "entity": {
+        "name": "Checkout",
+        "persistence": "persistent",
+        "fields": [ { "name": "id", "type": "string", "required": true } ]
+      },
+      "traits": [
+        {
+          "name": "CheckoutView",
+          "linkedEntity": "Checkout",
+          "stateMachine": {
+            "states": [ { "name": "idle", "isInitial": true } ],
+            "events": [ { "key": "DONE" } ],
+            "transitions": [ { "from": "idle", "to": "idle", "event": "DONE", "effects": [] } ]
+          }
+        }
+      ],
+      "pages": [ { "name": "CheckoutPage", "path": "/checkout", "traits": [ { "ref": "CheckoutView" } ] } ]
+    }
+  ]
+}"#;
+
+const SOLUTION: &str = r#"{
+  "name": "nested-remap-solution",
+  "version": "1.0.0",
+  "orbitals": [
+    {
+      "name": "CheckoutPage",
+      "uses": [ { "from": "./atom.orb", "as": "At" } ],
+      "entity": "At.orbitals.CheckoutOrbital.entity",
+      "traits": [],
+      "reference": { "ref": "At.orbitals.CheckoutOrbital", "pages": { "/checkout": "/checkout" } }
+    },
+    {
+      "name": "CartPage",
+      "entity": {
+        "name": "Cart",
+        "persistence": "persistent",
+        "fields": [ { "name": "id", "type": "string", "required": true } ]
+      },
+      "traits": [
+        {
+          "name": "CartView",
+          "linkedEntity": "Cart",
+          "stateMachine": {
+            "states": [ { "name": "idle", "isInitial": true } ],
+            "events": [ { "key": "PAY" }, { "key": "ELSE" } ],
+            "transitions": [
+              { "from": "idle", "to": "idle", "event": "PAY", "effects": [ ["navigate", "/checkout"] ] },
+              { "from": "idle", "to": "idle", "event": "ELSE", "effects": [ ["navigate", "/elsewhere"] ] }
+            ]
+          }
+        }
+      ],
+      "pages": [ { "name": "CartRoute", "path": "/cart", "traits": [ { "ref": "CartView" } ] } ]
+    }
+  ]
+}"#;
+
+fn inline_nested_consumer(checkout_pages: Option<&str>) -> String {
+    let pages = checkout_pages.map(|p| format!(r#", "pages": {p}"#)).unwrap_or_default();
+    let consumer = format!(
+        r#"{{ "name": "nested-remap-consumer", "version": "1.0.0", "orbitals": [
+    {{
+      "name": "ShopCheckout",
+      "uses": [ {{ "from": "./solution.orb", "as": "Sol" }} ],
+      "entity": "Sol.orbitals.CheckoutPage.entity",
+      "traits": [],
+      "reference": {{ "ref": "Sol.orbitals.CheckoutPage"{pages} }}
+    }},
+    {{
+      "name": "ShopCart",
+      "uses": [ {{ "from": "./solution.orb", "as": "Sol" }} ],
+      "entity": "Sol.orbitals.CartPage.entity",
+      "traits": [],
+      "reference": {{ "ref": "Sol.orbitals.CartPage" }}
+    }}
+  ] }}"#
+    );
+    let dir = tempfile::TempDir::new().expect("temp dir");
+    std::fs::write(dir.path().join("atom.orb"), ATOM).expect("write atom");
+    std::fs::write(dir.path().join("solution.orb"), SOLUTION).expect("write solution");
+    let consumer_path = dir.path().join("consumer.orb");
+    std::fs::write(&consumer_path, consumer).expect("write consumer");
+    let mut schema = parse_file(&consumer_path).expect("consumer parses");
+    inline_schema(&mut schema, &InlineConfig::default(), Some(&consumer_path))
+        .expect("inline must succeed");
+    let cart = schema.orbitals.iter().find(|o| o.name == "ShopCart").expect("ShopCart");
+    serde_json::to_string(&cart.traits).unwrap()
+}
+
+#[test]
+fn sibling_navigate_follows_a_remap_of_a_page_that_arrives_through_a_nested_import() {
+    let json = inline_nested_consumer(Some(r#"{ "/checkout": "/shop/checkout" }"#));
+    assert!(json.contains(r#"["navigate","/shop/checkout"]"#), "{json}");
+    assert!(!json.contains(r#"["navigate","/checkout"]"#), "{json}");
+}
+
+#[test]
+fn control_nested_import_navigate_to_an_unremapped_path_is_unchanged() {
+    let json = inline_nested_consumer(Some(r#"{ "/checkout": "/shop/checkout" }"#));
+    assert!(json.contains(r#"["navigate","/elsewhere"]"#), "{json}");
+}
+
+#[test]
+fn control_nested_import_without_a_remap_keeps_the_upstream_path() {
+    let json = inline_nested_consumer(None);
+    assert!(json.contains(r#"["navigate","/checkout"]"#), "{json}");
+}
