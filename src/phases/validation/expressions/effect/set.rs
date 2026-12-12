@@ -932,6 +932,10 @@ impl crate::type_infer::TypeCtx for ExprReturnCtx<'_> {
             OirBindingRoot::Payload => self
                 .types
                 .is_some_and(|types| types.optional_payload.contains(head)),
+            OirBindingRoot::Config => self
+                .types
+                .and_then(|types| types.config.get(head))
+                .is_some_and(OirType::is_optional),
             _ => return false,
         };
         if head_absent || rest.is_empty() {
@@ -2619,6 +2623,28 @@ mod absent_entity_read_tests {
     fn a_nested_payload_read_through_an_optional_member_may_be_absent_at_any_depth() {
         assert!(nested_payload_absent(&["value", "inner"]), "the member is not required");
         assert!(nested_payload_absent(&["value", "inner", "n"]), "a required member under an absent one");
+    }
+
+    #[test]
+    fn a_config_knob_typed_optional_may_be_absent_and_a_present_one_may_not() {
+        use orbital_core_base::ir::{OirBinding, OirBindingRoot, OirType};
+        let types = BindingTypes {
+            payload: HashMap::new(),
+            user: OirType::Struct { additional: None, fields: Default::default() },
+            config: HashMap::from([
+                ("loose".to_string(), OirType::optional(OirType::String)),
+                ("firm".to_string(), OirType::String),
+            ]),
+            prev_payload: None,
+            optional_payload: std::collections::HashSet::new(),
+            locals: HashMap::new(),
+            type_params: std::collections::HashSet::new(),
+        };
+        let (entity, payload) = (HashMap::new(), HashMap::new());
+        let ctx = ExprReturnCtx { entity: &entity, payload: &payload, types: Some(&types), schema: None };
+        let read = |knob: &str| ctx.may_be_absent(&OirBinding::new(OirBindingRoot::Config, vec![knob.to_string()]));
+        assert!(read("loose"), "G-ORBITAL-CORE-210");
+        assert!(!read("firm"), "control");
     }
 
     #[test]

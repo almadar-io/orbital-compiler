@@ -2869,6 +2869,15 @@ fn inline_orbital(
                             &pm.referenced_fields,
                         );
                     }
+                    // The schema-wide pass carries it onto every other orbital's copy of the same entity.
+                    deferred_merges.push(DeferredMerge {
+                        target: caller_entity_name.clone(),
+                        imported: pm.imported,
+                        intrinsic_only: pm.intrinsic_only,
+                        required_data: pm.required_data,
+                        referenced_fields: pm.referenced_fields,
+                        written_fields: pm.written_fields,
+                    });
                 }
                 // Explicit rebind: try this orbital alone first (covers the
                 // caller's own primary and any auxiliary ALREADY registered

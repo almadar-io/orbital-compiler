@@ -390,3 +390,44 @@ fn control_intrinsic_of_a_composed_trait_carries_without_a_rebind() {
     assert!(fields.contains(&"viewState".to_string()), "fields: {fields:?}");
     assert!(fields.contains(&"otherScratch".to_string()), "fields: {fields:?}");
 }
+
+// Two orbitals each carry the same persistent entity; only the first composes a browse-style trait with no rebind.
+// The intrinsic machinery lands on every copy by name, so the copies never differ.
+fn two_orbitals_one_composes() -> String {
+    let entity = || serde_json::json!({
+        "name": "WidgetView", "persistence": "persistent",
+        "fields": [ { "name": "id", "type": "string", "required": true } ]
+    });
+    let orbital = |i: usize| {
+        let traits = if i == 0 {
+            serde_json::json!([ { "ref": "Base.traits.WidgetReview", "name": "OwnReview" } ])
+        } else {
+            serde_json::json!([])
+        };
+        serde_json::json!({
+            "name": format!("Orbital{i}"),
+            "uses": [ { "from": "./base.orb", "as": "Base" } ],
+            "entity": entity(),
+            "traits": traits
+        })
+    };
+    serde_json::json!({ "name": "test-shared-primary", "version": "1.0.0", "orbitals": [ orbital(0), orbital(1) ] }).to_string()
+}
+
+#[test]
+fn no_rebind_intrinsic_lands_on_every_same_named_copy_in_other_orbitals() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    write_chain(dir.path());
+    let path = dir.path().join("consumer.orb");
+    std::fs::write(&path, two_orbitals_one_composes()).expect("write consumer");
+    let schema = inline(&path);
+    for orbital in &schema.orbitals {
+        match &orbital.entity {
+            EntityRef::Inline(def) => {
+                let fields: Vec<String> = def.fields.iter().filter_map(|f| f.name.clone()).collect();
+                assert!(fields.contains(&"viewState".to_string()), "{}'s WidgetView lacks viewState: {fields:?}", orbital.name);
+            }
+            _ => panic!("expected inline entity"),
+        }
+    }
+}

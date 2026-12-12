@@ -2151,6 +2151,25 @@ impl<'c> Inferer<'c> {
                 }
             }
         }
+        // `array/flatten` raises on a null element: a list whose elements may be missing (a mapped optional field) is refused.
+        if name_fn == "array/flatten" {
+            let element_missing = match arg_types.first() {
+                Some(Some(ty)) => matches!(self.unfold(ty.clone()), OirType::Array { ref inner } if matches!(self.unfold((**inner).clone()), OirType::Optional { .. })),
+                _ => false,
+            };
+            if element_missing {
+                self.diagnostics.borrow_mut().push(Diagnostic {
+                    function: name_fn.to_string(),
+                    index: 0,
+                    mismatch: Mismatch::NullOperand {
+                        operator: name_fn.to_string(),
+                        operand: printed_arg(args.first()),
+                    },
+                    expression: printed(name_fn, args),
+                    argument: printed_arg(args.first()),
+                });
+            }
+        }
         if signature.semantics() == Some("coalesce") {
             if let Some(last) = arg_types.last() {
                 // A list or record literal is never null, though an empty one is typed by the optional it falls back from.
@@ -5217,6 +5236,24 @@ mod tests {
         assert!(found.is_empty(), "{found:?}");
         let stray = check_oir_expr(&program("bogus"), &Row(vec![]));
         assert!(!stray.is_empty(), "control: a record that fits no variant is refused");
+    }
+
+    /// G-ORB-669: a lambda result that can be missing flows into `array/flatten`, which raises on a null element.
+    #[test]
+    fn a_missing_child_list_mapped_into_a_flatten_is_refused_and_a_default_answers_it() {
+        let mut children = OirField::new("children", OirType::optional(OirType::array(OirType::Number)));
+        children.required = false;
+        let shape = OirType::Struct { additional: None, fields: vec![children].into() };
+        let row = Row(vec![("shapes", OirType::array(shape))]);
+        let child_of = |shape: &str| OirExpr::Binding {
+            binding: OirBinding { root: OirBindingRoot::Local(shape.into()), path: vec!["children".to_string()] },
+        };
+        let flattened = |body: OirExpr| {
+            call("array/flatten", vec![call("array/map", vec![entity(&["shapes"]), OirExpr::Lambda { params: vec!["sh".into()], body: Box::new(body) }])])
+        };
+        let refused = |expr: OirExpr| !check_oir_expr(&expr, &row).is_empty();
+        assert!(refused(flattened(child_of("sh"))), "a variant without children puts null into the list");
+        assert!(!refused(flattened(call("default", vec![child_of("sh"), list_of(vec![])]))), "control: `default` answers the missing list");
     }
 
     #[test]

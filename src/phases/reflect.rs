@@ -25,6 +25,12 @@ pub fn register_trait_describer(describer: TraitDescriber) {
     let _ = DESCRIBER.set(describer);
 }
 
+type DescribeKey = (String, Option<std::path::PathBuf>);
+
+thread_local! {
+    static IN_PROGRESS: std::cell::RefCell<Vec<DescribeKey>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
 const DESCRIBE: &str = "behavior/describe";
 
 /// The answers one fold has computed. A fold owns its cache and drops it on return, so nothing a
@@ -261,7 +267,15 @@ fn describe_once(
     if let Some(hit) = described.0.get(&key) {
         return Ok(hit.clone());
     }
-    let description = describer(value, from)
+    if IN_PROGRESS.with(|stack| stack.borrow().contains(&key)) {
+        return Err(reflection_error(format!(
+            "{value} describes itself: a behavior cannot describe a trait of the behavior being resolved"
+        )));
+    }
+    IN_PROGRESS.with(|stack| stack.borrow_mut().push(key.clone()));
+    let answered = describer(value, from);
+    IN_PROGRESS.with(|stack| stack.borrow_mut().pop());
+    let description = answered
         .map_err(|e| reflection_error(format!("cannot describe {value} at build time: {e}")))?;
     described.0.insert(key, description.clone());
     Ok(description)
@@ -337,6 +351,17 @@ mod tests {
             panic!("inline trait")
         };
         serde_json::to_value(&td.state_machine.transitions[0].effects).expect("effects")
+    }
+
+    fn describes_itself(value: &serde_json::Value, from: Option<&Path>) -> Result<serde_json::Value, String> {
+        describe_once(&mut Described::default(), describes_itself, value, from).map_err(|e| e.to_string())
+    }
+
+    #[test]
+    fn a_describe_that_reaches_itself_is_refused_not_recursed() {
+        let value = serde_json::json!({ "behavior": "self", "trait": "Journey" });
+        let err = describe_once(&mut Described::default(), describes_itself, &value, None).expect_err("refused");
+        assert!(err.to_string().contains("describes itself"), "{err}");
     }
 
     const ROUTE: &str = r#"{ "emit": { "success": "DESCRIBED", "failure": "DESCRIBE_FAILED" } }"#;

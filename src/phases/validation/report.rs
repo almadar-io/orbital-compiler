@@ -456,6 +456,7 @@ fn finish_core(parts: CoreParts, program_findings: &[ProgramFinding], locator: O
             FindingSeverity::Warning => warnings.push(f),
         }
     }
+    errors.sort_by_key(|e| e.code != "ORB_O_ENTITY_UNMAPPED");
     if errors.iter().all(|e| e.code == "ORB_ID_UNKNOWN_REF") {
         if let Some((compile_errors, compile_warnings)) = compiled {
             errors.extend(compile_errors);
@@ -913,6 +914,18 @@ mod tests {
         let refused = finish_core(parts, &[lint_error], None);
         assert_eq!(refused.errors.iter().map(|f| f.code.as_str()).collect::<Vec<_>>(), ["LINT_X"]);
         assert!(refused.warnings.is_empty());
+    }
+
+    /// G-ORB-707: an unmapped cross-orbital entity is the root cause, so it is read before the findings that follow from it.
+    #[test]
+    fn an_unmapped_entity_is_listed_before_the_findings_that_follow_from_it() {
+        let parts = CoreParts { errors: vec![Finding::new("ORB_OBJECT_PATH_UNDECLARED".into(), "p".into(), "c".into(), None)], warnings: vec![], compiled: None, inlined: None, stopped: false, unbound_traits: Vec::new() };
+        let unmapped = ProgramFinding { code: "ORB_O_ENTITY_UNMAPPED".into(), severity: FindingSeverity::Error, ..lint() };
+        let core = finish_core(parts.clone(), &[unmapped], None);
+        assert_eq!(core.errors.iter().map(|f| f.code.as_str()).collect::<Vec<_>>(), ["ORB_O_ENTITY_UNMAPPED", "ORB_OBJECT_PATH_UNDECLARED"]);
+        let other = ProgramFinding { severity: FindingSeverity::Error, ..lint() };
+        let control = finish_core(parts, &[other], None);
+        assert_eq!(control.errors.iter().map(|f| f.code.as_str()).collect::<Vec<_>>(), ["ORB_OBJECT_PATH_UNDECLARED", "LINT_X"]);
     }
 
     #[test]

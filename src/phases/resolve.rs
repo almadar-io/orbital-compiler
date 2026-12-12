@@ -218,7 +218,9 @@ impl<'a> Resolver<'a> {
         // Resolve entities from all orbitals (only inline entities)
         for orbital in &self.schema.orbitals {
             if let Some(entity) = self.get_entity_from_ref(&orbital.entity) {
-                module.entities.push(self.resolve_entity(entity)?);
+                let mut resolved = self.resolve_entity(entity)?;
+                resolved.orbital_name = orbital.name.clone();
+                module.entities.push(resolved);
             }
             // Gap #22 — auxiliary entities are imported atom entities
             // surfaced when a trait reference omits the `-> Entity` rebind.
@@ -228,7 +230,9 @@ impl<'a> Resolver<'a> {
             if let Some(aux_list) = &orbital.auxiliary_entities {
                 for aux_ref in aux_list {
                     if let Some(aux_entity) = self.get_entity_from_ref(aux_ref) {
-                        module.entities.push(self.resolve_entity(aux_entity)?);
+                        let mut resolved = self.resolve_entity(aux_entity)?;
+                        resolved.orbital_name = orbital.name.clone();
+                        module.entities.push(resolved);
                     }
                 }
             }
@@ -860,6 +864,9 @@ impl<'a> Resolver<'a> {
         }
     }
 
+    /// A knob declared without `!` and without a default is `T?` (G-ORBITAL-CORE-210, the entity and payload field
+    /// convention): a composition may omit it and the atom guards its absence.
+    ///
     /// Resolve a `ConfigField` (trait config slot) into a structurally-rich
     /// `OirType`. Prefers the new `items` / `properties` carriers populated
     /// by the lolo lowerer for named-type slots (e.g. `metrics : [MetricSpec]`
@@ -876,7 +883,8 @@ impl<'a> Resolver<'a> {
         field: &orbital_core_base::schema::ConfigField,
     ) -> Result<OirType, ResolveError> {
         let shape = self.resolve_config_field_shape_inner(field)?;
-        Ok(if field.nullable == Some(true) {
+        let unset_allowed = field.default.is_none() && field.required != Some(true);
+        Ok(if field.nullable == Some(true) || unset_allowed {
             OirType::optional(shape)
         } else {
             shape
@@ -1867,12 +1875,26 @@ mod tests {
     fn a_key_typed_knob_keeps_its_nominal_type() {
         let schema = empty_schema();
         let knob = |ty: &str| -> orbital_core_base::schema::ConfigField {
-            from_json_value(&serde_json::json!({ "type": ty })).unwrap()
+            from_json_value(&serde_json::json!({ "type": ty, "required": true })).unwrap()
         };
         assert_eq!(config_field_oir_type(&knob("MessageKey"), &schema).unwrap(), OirType::MessageKey);
         assert_eq!(config_field_oir_type(&knob("[MessageKey]"), &schema).unwrap(), OirType::array(OirType::MessageKey));
         assert_eq!(config_field_oir_type(&knob("CallKey"), &schema).unwrap(), OirType::CallKey);
         assert_eq!(config_field_oir_type(&knob("string"), &schema).unwrap(), OirType::String, "control");
+    }
+
+    #[test]
+    fn a_knob_without_bang_or_default_is_optional_and_the_controls_are_not() {
+        let schema = empty_schema();
+        let knob = |extra: serde_json::Value| -> OirType {
+            let mut carrier = serde_json::json!({ "type": "MessageKey" });
+            carrier.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            let field: orbital_core_base::schema::ConfigField = from_json_value(&carrier).unwrap();
+            config_field_oir_type(&field, &schema).unwrap()
+        };
+        assert_eq!(knob(serde_json::json!({})), OirType::optional(OirType::MessageKey), "G-ORBITAL-CORE-210");
+        assert_eq!(knob(serde_json::json!({ "required": true })), OirType::MessageKey, "control: `!`");
+        assert_eq!(knob(serde_json::json!({ "default": "k" })), OirType::MessageKey, "control: a default");
     }
 
     #[test]
@@ -2063,12 +2085,12 @@ mod tests {
             "string": { "name": "string", "type": "string" },
             "Env": { "name": "Env", "type": "object", "properties": { "anchor": { "name": "anchor", "type": "string", "required": true } } }
         });
-        let OirType::Union { variants } = knob(serde_json::json!({ "type": "string", "union": true, "values": ["string", "Env"], "properties": members })) else {
+        let OirType::Union { variants } = knob(serde_json::json!({ "type": "string", "union": true, "values": ["string", "Env"], "properties": members, "required": true })) else {
             panic!("a union knob is a union");
         };
         assert_eq!(variants.iter().map(|v| v.name.as_str()).collect::<Vec<_>>(), ["string", "Env"], "declaration order");
         assert!(variants.iter().all(|v| v.required), "a member is never optional");
-        assert!(matches!(knob(serde_json::json!({ "type": "Env", "properties": { "anchor": { "name": "anchor", "type": "string" } } })), OirType::Struct { .. }), "control: properties alone is a record");
+        assert!(matches!(knob(serde_json::json!({ "type": "Env", "required": true, "properties": { "anchor": { "name": "anchor", "type": "string" } } })), OirType::Struct { .. }), "control: properties alone is a record");
         assert_eq!(knob(serde_json::json!({ "type": "string", "values": ["a", "b"] })), OirType::String, "control: a literal union has no properties and stays a string");
         assert!(
             !matches!(knob(serde_json::json!({ "type": "Env", "values": ["string", "Env"], "properties": members })), OirType::Union { .. }),

@@ -634,12 +634,6 @@ fn binding_base(
             .chain(trait_def.config.iter().flatten())
             .map(|(name, field)| {
                 let declared = declared.config_field(field).unwrap_or_else(|_| orbital_core_base::ir::OirType::erased());
-                // A knob with no default and no `!` reads null where a call site leaves it unset (G-STD-498); a `!` knob
-                // is supplied at every call site (ORB_T_CONFIG_MISSING_REQUIRED_KEY).
-                let declared = match (&field.default, field.required, declared) {
-                    (None, _, ty @ orbital_core_base::ir::OirType::Optional { .. }) | (Some(_), _, ty) | (None, Some(true), ty) => ty,
-                    (None, _, ty) => orbital_core_base::ir::OirType::optional(ty),
-                };
                 (name.clone(), declared)
             })
             .collect(),
