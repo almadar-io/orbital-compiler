@@ -454,6 +454,21 @@ fn batch_op_entities(ops: &mut SExpression, is_list: bool, f: &mut dyn FnMut(&mu
             _ => Vec::new(),
         }
     }
+    fn yields_tuple(e: &mut SExpression) -> bool {
+        let is_tuple = is_op_tuple(e);
+        match e {
+            SExpression::String(_) => true,
+            SExpression::Array(items) => {
+                let list_tuple = head(items) == Some("list")
+                    && matches!(items.get(1), Some(SExpression::String(a)) if BATCH_ACTIONS.contains(&a.as_str()));
+                if list_tuple || is_tuple {
+                    return true;
+                }
+                wrapped(items).into_iter().any(|inner| yields_tuple(inner))
+            }
+            _ => false,
+        }
+    }
     fn binding(s: &str, is_list: bool, uses: &mut Vec<BindingUse>) {
         if let Some(name) = s.strip_prefix('@').filter(|n| !n.is_empty() && !n.contains('.')) {
             uses.push((name.to_string(), is_list));
@@ -510,6 +525,7 @@ fn batch_op_entities(ops: &mut SExpression, is_list: bool, f: &mut dyn FnMut(&mu
             Some("list") if matches!(items.get(1), Some(SExpression::String(a)) if BATCH_ACTIONS.contains(&a.as_str())) => {}
             Some("list") => items[1..].iter_mut().for_each(|e| tuple(e, f, uses)),
             Some("array/concat") | Some("array/flatten") => items[1..].iter_mut().for_each(|e| list(e, f, uses)),
+            Some("array/filter") | Some("array/take") if items.len() == 3 => list(&mut items[1], f, uses),
             Some("array/prepend") | Some("array/append") if items.len() == 3 => {
                 list(&mut items[1], f, uses);
                 tuple(&mut items[2], f, uses);
@@ -521,8 +537,7 @@ fn batch_op_entities(ops: &mut SExpression, is_list: bool, f: &mut dyn FnMut(&mu
             }
             Some(_) => {}
             None => items.iter_mut().for_each(|e| {
-                let list_tuple = matches!(e, SExpression::Array(inner) if head(inner) == Some("list") && matches!(inner.get(1), Some(SExpression::String(a)) if BATCH_ACTIONS.contains(&a.as_str())));
-                if matches!(e, SExpression::String(_)) || is_op_tuple(e) || list_tuple {
+                if yields_tuple(e) {
                     tuple(e, f, uses);
                 } else {
                     list(e, f, uses);
@@ -5676,6 +5691,50 @@ mod entity_slot_tests {
             &mut out,
         );
         assert!(out.contains("Other"));
+    }
+
+    /// A tuple an `if`/`let` yields as an element of a list literal (also nested in concat, or via a binding) is renamed.
+    #[test]
+    fn persist_batch_if_and_let_elements_of_list_literals_are_entity_slots() {
+        let mut subs = orbital_core_base::collections::IndexMap::new();
+        subs.insert("Other".to_string(), "Renamed".to_string());
+        subs.insert("Edge".to_string(), "RenamedEdge".to_string());
+        let none = orbital_core_base::collections::IndexMap::new();
+        let mut literal_if = sexpr(json!(["persist", "batch", ["array/concat",
+            [["if", "@entity.c", ["update", "Other", "a", {}], ["create", "Other", {}]]],
+            [["delete", "Edge", "x"]]]]));
+        rewrite_identifiers(&mut literal_if, &subs, &none);
+        let text = format!("{literal_if:?}");
+        assert!(!text.contains("\"Other\"") && !text.contains("\"Edge\""), "{text}");
+        assert_eq!(text.matches("\"Renamed\"").count(), 2, "{text}");
+        assert_eq!(text.matches("\"RenamedEdge\"").count(), 1, "{text}");
+        let mut nested = sexpr(json!(["persist", "batch", ["array/concat",
+            ["array/concat", [["let", [["k", "@entity.k"]], ["update", "Other", "@k", {}]]], []],
+            ["array/filter", [["if", "@entity.c", ["create", "Edge", {}], ["delete", "Edge", "y"]]], ["fn", "o", true]]]]));
+        rewrite_identifiers(&mut nested, &subs, &none);
+        let text = format!("{nested:?}");
+        assert!(!text.contains("\"Other\"") && !text.contains("\"Edge\""), "{text}");
+        let mut bound = sexpr(json!(["let", [["a", ["create", "Other", {}]], ["b", ["delete", "Other", "z"]]],
+            ["persist", "batch", [["if", "@entity.c", "@a", "@b"]]]]));
+        rewrite_identifiers(&mut bound, &subs, &none);
+        assert_eq!(format!("{bound:?}").matches("\"Renamed\"").count(), 2);
+        let mut flat = sexpr(json!(["persist", "batch", ["array/flatten", [["if", "@entity.c", [["create", "Other", {}]], []]]]]));
+        rewrite_identifiers(&mut flat, &subs, &none);
+        assert_eq!(format!("{flat:?}").matches("\"Renamed\"").count(), 1);
+    }
+
+    /// Control: non-tuple strings in an `if` element, and an unread let binding, keep their spelling.
+    #[test]
+    fn control_if_element_without_tuple_and_unread_binding_keep_their_names() {
+        let mut subs = orbital_core_base::collections::IndexMap::new();
+        subs.insert("Other".to_string(), "Renamed".to_string());
+        let none = orbital_core_base::collections::IndexMap::new();
+        let mut expr = sexpr(json!(["let", [["unused", ["create", "Other", {}]]],
+            ["persist", "batch", [["if", "@entity.c", ["str/concat", "Other", "x"], "Other"], ["create", "Other", {}]]]]));
+        rewrite_identifiers(&mut expr, &subs, &none);
+        let text = format!("{expr:?}");
+        assert_eq!(text.matches("\"Renamed\"").count(), 1, "only the real tuple renames: {text}");
+        assert_eq!(text.matches("\"Other\"").count(), 3, "unused binding, concat literal, bare branch string stay: {text}");
     }
 
     /// Control: a `let` binding the batch does not read keeps its tuples' spelling, as does a binding a batch reads
