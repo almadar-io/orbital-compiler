@@ -349,16 +349,31 @@ pub(crate) fn effective_page_remap(
     upstream: &Orbital,
     obj: &OrbitalRefObject,
 ) -> orbital_core_base::collections::IndexMap<String, String> {
+    let paths: Vec<String> = upstream
+        .pages
+        .iter()
+        .flatten()
+        .filter_map(|p| match p {
+            PageRef::Inline(pd) => Some(pd.path.clone()),
+            _ => None,
+        })
+        .collect();
+    page_remap_over(&paths, obj)
+}
+
+/// The moves `obj.pages` makes over these upstream page paths (identity entries dropped).
+pub(crate) fn page_remap_over(
+    paths: &[String],
+    obj: &OrbitalRefObject,
+) -> orbital_core_base::collections::IndexMap<String, String> {
     let mut out = orbital_core_base::collections::IndexMap::new();
-    let (Some(pages), Some(map)) = (&upstream.pages, obj.pages.as_ref()) else {
+    let Some(map) = obj.pages.as_ref() else {
         return out;
     };
-    for p in pages {
-        if let PageRef::Inline(pd) = p {
-            if let Some(to) = map.get(&pd.path) {
-                if to != &pd.path {
-                    out.insert(pd.path.clone(), to.clone());
-                }
+    for path in paths {
+        if let Some(to) = map.get(path) {
+            if to != path {
+                out.insert(path.clone(), to.clone());
             }
         }
     }
@@ -1562,6 +1577,19 @@ pub(crate) fn resolve_orbital_reference(
             // Which upstream page this is: kept through nested imports, so the
             // per-locale imports of one page share it (their hreflang alternates).
             pd.source_page = page_def.source_page.clone().or_else(|| page_def.id.clone());
+            // The import's `roles {}` carries the upstream's nav roles into the consumer's
+            // vocabulary; a modifier the import writes below is already the consumer's own.
+            if let Some(nav_roles) = pd.roles.as_mut().filter(|_| !roles.is_empty()) {
+                let mut mapped: Vec<String> = Vec::new();
+                for role in nav_roles.iter() {
+                    for target in roles.get(role).cloned().unwrap_or_else(|| vec![role.clone()]) {
+                        if !mapped.contains(&target) {
+                            mapped.push(target);
+                        }
+                    }
+                }
+                *nav_roles = mapped;
+            }
             if let Some(mods) = obj
                 .page_modifiers
                 .as_ref()

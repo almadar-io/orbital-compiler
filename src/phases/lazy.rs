@@ -165,7 +165,8 @@ fn lazy_program(importer: &OrbitalSchema, orbital: Orbital, ledger: Option<orbit
 }
 
 /// Whether the resolved `schema` can give up the orbitals `plan` names: each is still there with a page, and no page
-/// of an orbital that stays mounts one of their traits, since nothing would load it.
+/// of an orbital that stays mounts one of their traits, since nothing would load it, and no orbital uses an entity
+/// only another lazy orbital declares, since its definition and policies load only with that orbital.
 pub fn check_lazy_split(schema: &OrbitalSchema, plan: &[LazyPlan]) -> Result<(), InlineError> {
     let mut moved: std::collections::HashMap<&str, &str> = std::collections::HashMap::new();
     for entry in plan {
@@ -191,7 +192,8 @@ pub fn check_lazy_split(schema: &OrbitalSchema, plan: &[LazyPlan]) -> Result<(),
             lazy_entities.entry(name).or_insert(orbital.name.as_str());
         }
     }
-    for orbital in schema.orbitals.iter().filter(|o| !is_lazy(o)) {
+    for orbital in &schema.orbitals {
+        let own = declared(orbital);
         let traits = orbital.traits.iter().flat_map(|t| match t {
             TraitReference::Inline(def) => def.linked_entity.iter().cloned().chain(def.entity_ref_ids.iter().flat_map(|m| m.keys().cloned())).collect::<Vec<_>>(),
             TraitReference::Reference { linked_entity, .. } => linked_entity.iter().cloned().collect(),
@@ -200,7 +202,7 @@ pub fn check_lazy_split(schema: &OrbitalSchema, plan: &[LazyPlan]) -> Result<(),
             .chain(orbital.auxiliary_entities.iter().flatten())
             .filter_map(|e| e.as_inline())
             .flat_map(|d| d.fields.iter().filter_map(|f| f.relation.as_ref().map(|r| r.entity.clone())).collect::<Vec<_>>());
-        for entity in traits.chain(relations) {
+        for entity in traits.chain(relations).filter(|e| !own.contains(e)) {
             if let Some(lazy_orbital) = lazy_entities.get(&entity) {
                 return Err(InlineError::LazyEagerRef {
                     alias: (*lazy_orbital).to_string(),

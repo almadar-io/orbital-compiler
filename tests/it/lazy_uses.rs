@@ -763,3 +763,43 @@ fn g_cross_732_an_eager_trait_reading_an_entity_only_a_lazy_orbital_declares_is_
         "ORB_LAZY_EAGER_REF"
     );
 }
+
+fn blog_again_binding(uses: &str, author: &str) -> String {
+    format!(
+        r#"{{
+      "name": "BlogAgain",
+      "uses": [ {uses} ],
+      "entity": "Why.orbitals.Post.entity",
+      "traits": [],
+      "reference": {{ "ref": "Why.orbitals.Post", "pages": {{ "/post": "/blog/again" }}, "entities": {{ "Author": "{author}" }} }}
+    }}"#
+    )
+}
+
+fn post_expecting_any_author() -> String {
+    let post = POST_EXPECTING_AUTHOR.replace(r#", { "name": "name", "type": "string" }"#, "").replace("@entity.name", "Post");
+    assert!(!post.contains("@entity.name") && !post.contains(r#""name": "name""#), "the fixture edit applied");
+    post
+}
+
+#[test]
+fn g_cross_732_a_lazy_trait_reading_an_entity_only_another_lazy_orbital_declares_is_refused() {
+    let s = site_with(
+        &[home_with_person(LAZY_USE), blog_binding_author(LAZY_USE), blog_again_binding(LAZY_USE, "BlogWhyPostState")],
+        Some(&post_expecting_any_author()),
+    );
+    assert_eq!(
+        inline_code(split(&s).map(|_| ()).expect_err("the entity's definition would load only with the other lazy page")),
+        "ORB_LAZY_EAGER_REF"
+    );
+}
+
+#[test]
+fn control_g_cross_732_a_lazy_trait_reading_an_entity_an_eager_orbital_declares_splits() {
+    let s = site_with(
+        &[home_with_person(LAZY_USE), blog_binding_author(LAZY_USE), blog_again_binding(LAZY_USE, "Person")],
+        Some(&post_expecting_any_author()),
+    );
+    let (_, lazy) = split(&s).expect("an eager orbital's entity loads with the program");
+    assert_eq!(lazy.len(), 2);
+}

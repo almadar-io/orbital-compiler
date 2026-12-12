@@ -448,3 +448,58 @@ fn control_a_page_address_knob_no_config_supplies_stays_a_live_read() {
     let schema = inline_app(&app_with_address("", "", "@config.port"));
     assert_eq!(address_of(page_named(&schema, "Api"))["port"], serde_json::json!("@config.port"));
 }
+
+fn inline_over_roled_upstream(reference: &str) -> OrbitalSchema {
+    let upstream = UPSTREAM.replace(
+        r#""access": "authenticated", "indexing": "noindex","#,
+        r#""access": "authenticated", "indexing": "noindex", "label": "Account", "roles": ["approver", "viewer"],"#,
+    );
+    assert_ne!(upstream, UPSTREAM, "the upstream page carries nav roles");
+    let dir = tempfile::TempDir::new().expect("temp dir");
+    std::fs::write(dir.path().join("upstream.orb"), upstream).expect("write upstream");
+    let path = dir.path().join("consumer.orb");
+    std::fs::write(
+        &path,
+        format!(
+            r#"{{ "name": "modifiers-consumer", "version": "1.0.0", "site": {{ "origin": "https://example.org", "signIn": "/login" }}, "orbitals": [ {{
+      "name": "AccountImport",
+      "uses": [ {{ "from": "./upstream.orb", "as": "Up" }} ],
+      "entity": "Up.orbitals.AccountOrbital.entity",
+      "traits": [],
+      "reference": {reference}
+    }} ] }}"#
+        ),
+    )
+    .expect("write consumer");
+    let mut schema = parse_file(&path).expect("consumer parses");
+    inline_schema(&mut schema, &InlineConfig::default(), Some(&path)).expect("inline");
+    schema
+}
+
+#[test]
+fn an_imports_roles_remap_carries_an_upstream_pages_nav_roles() {
+    let schema = inline_over_roled_upstream(
+        r#"{ "ref": "Up.orbitals.AccountOrbital", "roles": { "approver": ["owner", "manager"] } }"#,
+    );
+    assert_eq!(
+        page(&schema, "/account").roles,
+        Some(vec!["owner".to_string(), "manager".to_string(), "viewer".to_string()])
+    );
+}
+
+#[test]
+fn control_without_a_roles_remap_the_nav_roles_stay_the_upstreams() {
+    let schema = inline_over_roled_upstream(r#"{ "ref": "Up.orbitals.AccountOrbital" }"#);
+    assert_eq!(
+        page(&schema, "/account").roles,
+        Some(vec!["approver".to_string(), "viewer".to_string()])
+    );
+}
+
+#[test]
+fn control_nav_roles_the_import_declares_itself_are_never_remapped() {
+    let schema = inline_over_roled_upstream(
+        r#"{ "ref": "Up.orbitals.AccountOrbital", "pages": { "/account": "/me" }, "roles": { "staff": ["owner"] }, "pageModifiers": { "/account": { "label": "Me", "roles": ["staff"] } } }"#,
+    );
+    assert_eq!(page(&schema, "/me").roles, Some(vec!["staff".to_string()]));
+}
