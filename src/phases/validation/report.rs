@@ -451,7 +451,29 @@ fn finish_core(parts: CoreParts, program_findings: &[ProgramFinding], locator: O
             warnings.extend(compile_warnings);
         }
     }
+    if let Some(schema) = inlined.as_ref() {
+        for f in errors.iter_mut().chain(warnings.iter_mut()).filter(|f| f.entity.is_none()) {
+            f.entity = trait_entity_at(&f.path, schema);
+        }
+    }
     Core { errors, warnings, inlined }
+}
+
+/// The entity a finding sits on when it lies inside a trait (`orbitals[i …].traits[j …]…`) and its phase named
+/// none: that trait's bound entity, so a finding downstream of an import root carries the entity it follows from.
+fn trait_entity_at(path: &str, schema: &OrbitalSchema) -> Option<String> {
+    let index = |s: &str| -> Option<(usize, usize)> {
+        let close = s.find(']')?;
+        Some((s[..close].split(' ').next()?.parse().ok()?, close))
+    };
+    let rest = path.strip_prefix("orbitals[")?;
+    let (orbital, close) = index(rest)?;
+    let rest = rest[close + 1..].strip_prefix(".traits[")?;
+    let (trait_index, _) = index(rest)?;
+    match schema.orbitals.get(orbital)?.traits.get(trait_index)? {
+        TraitReference::Inline(td) => td.linked_entity.clone(),
+        _ => None,
+    }
 }
 
 /// [`validate_core`] up to the lint's findings; `compile` runs the compile when nothing before it was an error.
@@ -771,6 +793,29 @@ mod tests {
             },
             &CompilerOptions::from_env(),
         )
+    }
+
+    #[test]
+    fn a_finding_inside_a_trait_sits_on_that_traits_entity() {
+        let follow_on = ProgramFinding { path: "orbitals[0 (Probe)].traits[0 (Counter)].stateMachine.transitions[0]".into(), ..lint() };
+        let reported = report(orb("idle"), None, &[follow_on]);
+        let f = reported.warnings.iter().find(|f| f.code == "LINT_X").expect("the lint finding");
+        assert_eq!(f.entity.as_deref(), Some("Item"));
+    }
+
+    #[test]
+    fn control_a_finding_outside_any_trait_names_no_entity_it_did_not_raise() {
+        let reported = report(orb("idle"), None, &[lint()]);
+        let f = reported.warnings.iter().find(|f| f.code == "LINT_X").expect("the lint finding");
+        assert_eq!(f.entity, None);
+    }
+
+    #[test]
+    fn control_a_finding_that_names_its_entity_keeps_it() {
+        let own = ProgramFinding { path: "orbitals[0].traits[0].stateMachine".into(), entity: Some("Other".into()), ..lint() };
+        let reported = report(orb("idle"), None, &[own]);
+        let f = reported.warnings.iter().find(|f| f.code == "LINT_X").expect("the lint finding");
+        assert_eq!(f.entity.as_deref(), Some("Other"));
     }
 
     #[test]
