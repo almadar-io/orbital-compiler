@@ -2156,7 +2156,7 @@ impl<'c> Inferer<'c> {
             let element_missing = match arg_types.first() {
                 Some(Some(ty)) => matches!(self.unfold(ty.clone()), OirType::Array { ref inner } if matches!(self.unfold((**inner).clone()), OirType::Optional { .. })),
                 _ => false,
-            };
+            } && !args.first().is_some_and(|list| filter_keeps_present(list));
             if element_missing {
                 self.diagnostics.borrow_mut().push(Diagnostic {
                     function: name_fn.to_string(),
@@ -3102,6 +3102,22 @@ fn facts_of_elements(source: &OirExpr, param: &str) -> Vec<CallFact> {
         },
         _ => Vec::new(),
     }
+}
+
+/// Whether `list` is `(array/filter s (fn k test))` whose test shows `k` itself present: no element it keeps is missing.
+fn filter_keeps_present(list: &OirExpr) -> bool {
+    let Some(("array/filter", args)) = as_call(list) else {
+        return false;
+    };
+    let [_, OirExpr::Lambda { params, body }] = args.as_slice() else {
+        return false;
+    };
+    let Some(param) = params.first() else {
+        return false;
+    };
+    presence(body, true)
+        .iter()
+        .any(|shown| shown.path.is_empty() && matches!(&shown.root, OirBindingRoot::Local(name) if name == param))
 }
 
 fn mentions_local(expr: &OirExpr, name: &str) -> bool {
@@ -5254,6 +5270,11 @@ mod tests {
         let refused = |expr: OirExpr| !check_oir_expr(&expr, &row).is_empty();
         assert!(refused(flattened(child_of("sh"))), "a variant without children puts null into the list");
         assert!(!refused(flattened(call("default", vec![child_of("sh"), list_of(vec![])]))), "control: `default` answers the missing list");
+        let mapped = call("array/map", vec![entity(&["shapes"]), OirExpr::Lambda { params: vec!["sh".into()], body: Box::new(child_of("sh")) }]);
+        let kept = |test: OirExpr| call("array/flatten", vec![call("array/filter", vec![mapped.clone(), OirExpr::Lambda { params: vec!["r".into()], body: Box::new(test) }])]);
+        assert!(!refused(kept(call("validate/array", vec![local("r")]))), "a filter whose test shows the element present keeps no null");
+        assert!(!refused(kept(call("validate/required", vec![local("r")]))), "a presence test keeps no null either");
+        assert!(refused(kept(OirExpr::Bool { value: true })), "control: a test that shows nothing keeps the nulls");
     }
 
     #[test]
