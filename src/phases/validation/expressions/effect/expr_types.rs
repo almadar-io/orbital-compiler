@@ -194,7 +194,7 @@ fn call(
                 let OirExpr::BinaryOp { left, right, .. } = node else {
                     return;
                 };
-                operands.push(right.as_ref());
+                operands.push(&**right);
                 node = left;
             }
             operands.push(node);
@@ -253,7 +253,7 @@ fn call(
                 }
             }
         }
-        OirExpr::Effect { effect } => match effect.as_ref() {
+        OirExpr::Effect { effect } => match &**effect {
             OirEffect::Set { value, .. } if args.len() >= 2 => arg(2, value, out),
             OirEffect::Emit {
                 payload: Some(payload),
