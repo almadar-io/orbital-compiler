@@ -2005,6 +2005,8 @@ pub(crate) fn resolve_orbital_reference(
         Some(final_pages)
     };
     orbital.config = folded_config;
+    // The reference form cannot declare a theme, so the upstream orbital's own one travels with the import.
+    orbital.theme = upstream.theme.clone();
     // The imported traits read the aliases the upstream declares (a `json/parse x Name` shape), so the composing
     // orbital knows the same names; one it declares itself wins.
     if let Some(upstream_types) = upstream.types.as_ref() {
