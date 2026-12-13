@@ -543,7 +543,6 @@ fn validate_leaf_effect(
                             ),
                         );
                     }
-                    "send-server" => {}
                     "program/eval" => {}
                     os_op
                         if orbital_core_base::language::registry::os_host_effects()

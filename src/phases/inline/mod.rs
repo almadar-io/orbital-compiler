@@ -587,6 +587,11 @@ impl InlineSession {
         self.0.borrow_mut().references.enabled = true;
     }
 
+    /// Leaves every trait's `@config` reads as written, for the prover only: the resolved program is not the one codegen or the run time gets.
+    pub fn keep_config_reads(&self) {
+        self.0.borrow_mut().references.keep_config_reads = true;
+    }
+
     /// The binding knobs each composed trait's effects read in the last inline run, as (orbital, trait, read).
     pub(crate) fn take_knob_reads(&self) -> Vec<(String, String, rewrite::EffectKnobRead)> {
         std::mem::take(&mut self.0.borrow_mut().references.knob_reads)
@@ -637,6 +642,7 @@ fn drain_knob_reads(ctx: &InlineContext, orbital: &str, sink: &mut ReferenceSink
 #[derive(Default)]
 struct ReferenceSink {
     enabled: bool,
+    keep_config_reads: bool,
     pairs: Vec<ReferencePair>,
     /// (orbital, trait, read) for each composed trait's effects that read a binding knob, this schema run.
     knob_reads: Vec<(String, String, rewrite::EffectKnobRead)>,
@@ -2374,7 +2380,7 @@ fn inline_orbital(
     // consumer can still override those bindings. Substituting here with this
     // import's own defaults would bake the value in and clobber the consumer's
     // override surface (the variation → base → consumer config-override path).
-    ctx.defer_config_subst = !is_top_level;
+    ctx.defer_config_subst = !is_top_level || references.keep_config_reads;
     // Only the compiled file's own references are answered; an import's are the import's business.
     ctx.collect_references = references.enabled && is_top_level;
 

@@ -43,7 +43,7 @@ fn call_site_entity(op_name: &str, args: &[SExpression]) -> Option<String> {
             }
             _ => 1,
         },
-        "fetch" | "fetch-stream" => 1,
+        "fetch" => 1,
         _ => return None,
     };
     match args.get(idx) {

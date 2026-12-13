@@ -2306,7 +2306,7 @@ pub(crate) fn check_primitive_shape(
     if is_deferred_computed(value) {
         return result;
     }
-    let actual = sexpr_kind(value);
+    let actual = if orbital_core_base::os_grants::is_env_value(value).is_some() { "string" } else { sexpr_kind(value) };
     let ok = match type_tag {
         "string" => actual == "string",
         "number" => actual == "number",

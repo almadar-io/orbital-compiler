@@ -112,7 +112,6 @@ fn an_entity_argument_change_is_reported() {
 fn a_forwarded_fact_change_is_reported() {
     let mut registry = operators().clone();
     registry.get_mut("render-ui").unwrap().forwarded_to_client = false;
-    registry.get_mut("send-server").unwrap().forwarded_to_client = true;
     registry.get_mut("persist").unwrap().forwarded_to_client = true;
     assert_eq!(
         drift(&registry),
@@ -120,7 +119,6 @@ fn a_forwarded_fact_change_is_reported() {
             "persist: forwardedToClient on an effect that does not run on the client".to_string(),
             "persist: registry forwardedToClient true, orbital-core false".to_string(),
             "render-ui: registry forwardedToClient false, orbital-core true".to_string(),
-            "send-server: registry forwardedToClient true, orbital-core false".to_string(),
         ]
     );
 }

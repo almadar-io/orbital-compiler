@@ -165,7 +165,7 @@ mod tests {
 
     #[test]
     fn test_call_service_emit_on_message_is_a_valid_envelope_key() {
-        // A running call's live messages (`emit: { onMessage }`), as on fetch-stream.
+        // A running call's live messages (`emit: { onMessage }`).
         let effect = call_service_with_emit(&[("onMessage", "STEP"), ("success", "SENT")]);
         let result = run_effect(&effect, &email_registry());
         assert!(

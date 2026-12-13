@@ -1837,3 +1837,43 @@ fn control_a_relation_path_knob_needs_the_fetch_to_include_it_and_a_real_tail() 
         vec![ErrorCode::ConfigFieldRefUnknown]
     );
 }
+
+#[test]
+fn an_env_value_is_a_string_where_a_string_knob_is_declared() {
+    let knob = |default: SExpression| {
+        let mut config = IndexMap::new();
+        config.insert(
+            "host".to_string(),
+            ConfigField {
+                nullable: None,
+                additional_properties: None,
+                field_type: "string".to_string(),
+                default: Some(default),
+                label: None,
+                description: None,
+                synonyms: None,
+                tier: None,
+                values: None,
+                union: None,
+                items: None,
+                properties: None,
+                required: None,
+                ref_id: None,
+                forwarded_from: None,
+                nested_forwarded_from: Vec::new(),
+                forward_source: None,
+                wired: false,
+                payload_for: None,
+                projected_from: None,
+                record: None,
+            },
+        );
+        shape_errors(&schema_with_config(config))
+    };
+    let mut env = orbital_core_base::schema::SObject::new();
+    env.insert("$env".into(), SExpression::String("HOST".to_string().into()));
+    assert!(knob(SExpression::object(env)).is_empty());
+    let mut other = orbital_core_base::schema::SObject::new();
+    other.insert("x".into(), SExpression::String("HOST".to_string().into()));
+    assert_eq!(knob(SExpression::object(other)).len(), 1);
+}
