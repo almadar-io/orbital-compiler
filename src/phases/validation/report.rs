@@ -1036,7 +1036,7 @@ mod tests {
     /// G-ORB-707: an unmapped cross-orbital entity is the root cause, so it is read before the findings that follow from it.
     #[test]
     fn an_unmapped_entity_is_listed_before_the_findings_that_follow_from_it() {
-        let parts = CoreParts { errors: vec![Finding::new("ORB_OBJECT_PATH_UNDECLARED".into(), "p".into(), "c".into(), None)], warnings: vec![], compiled: None, inlined: None, stopped: false, unbound_traits: Vec::new() };
+        let parts = CoreParts { errors: vec![Finding::new("ORB_OBJECT_PATH_UNDECLARED".into(), "p".into(), "c".into(), None)], warnings: vec![], compiled: None, shape: None, stopped: false, unbound_traits: Vec::new() };
         let unmapped = ProgramFinding { code: "ORB_O_ENTITY_UNMAPPED".into(), severity: FindingSeverity::Error, ..lint() };
         let core = finish_core(parts.clone(), &[unmapped], None);
         assert_eq!(core.errors.iter().map(|f| f.code.as_str()).collect::<Vec<_>>(), ["ORB_O_ENTITY_UNMAPPED", "ORB_OBJECT_PATH_UNDECLARED"]);

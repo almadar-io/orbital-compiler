@@ -5265,13 +5265,13 @@ mod tests {
             binding: OirBinding { root: OirBindingRoot::Local(shape.into()), path: vec!["children".to_string()] },
         };
         let flattened = |body: OirExpr| {
-            call("array/flatten", vec![call("array/map", vec![entity(&["shapes"]), OirExpr::Lambda { params: vec!["sh".into()], body: Box::new(body) }])])
+            call("array/flatten", vec![call("array/map", vec![entity(&["shapes"]), OirExpr::Lambda { params: vec!["sh".into()], body: orbital_core_base::value::Shared::new(body) }])])
         };
         let refused = |expr: OirExpr| !check_oir_expr(&expr, &row).is_empty();
         assert!(refused(flattened(child_of("sh"))), "a variant without children puts null into the list");
         assert!(!refused(flattened(call("default", vec![child_of("sh"), list_of(vec![])]))), "control: `default` answers the missing list");
-        let mapped = call("array/map", vec![entity(&["shapes"]), OirExpr::Lambda { params: vec!["sh".into()], body: Box::new(child_of("sh")) }]);
-        let kept = |test: OirExpr| call("array/flatten", vec![call("array/filter", vec![mapped.clone(), OirExpr::Lambda { params: vec!["r".into()], body: Box::new(test) }])]);
+        let mapped = call("array/map", vec![entity(&["shapes"]), OirExpr::Lambda { params: vec!["sh".into()], body: orbital_core_base::value::Shared::new(child_of("sh")) }]);
+        let kept = |test: OirExpr| call("array/flatten", vec![call("array/filter", vec![mapped.clone(), OirExpr::Lambda { params: vec!["r".into()], body: orbital_core_base::value::Shared::new(test) }])]);
         assert!(!refused(kept(call("validate/array", vec![local("r")]))), "a filter whose test shows the element present keeps no null");
         assert!(!refused(kept(call("validate/required", vec![local("r")]))), "a presence test keeps no null either");
         assert!(refused(kept(OirExpr::Bool { value: true })), "control: a test that shows nothing keeps the nulls");

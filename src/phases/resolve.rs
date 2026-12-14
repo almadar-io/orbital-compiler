@@ -2103,7 +2103,7 @@ mod tests {
         assert_eq!(variants.iter().map(|v| v.name.as_str()).collect::<Vec<_>>(), ["string", "Env"], "declaration order");
         assert!(variants.iter().all(|v| v.required), "a member is never optional");
         assert!(matches!(knob(serde_json::json!({ "type": "Env", "required": true, "properties": { "anchor": { "name": "anchor", "type": "string" } } })), OirType::Struct { .. }), "control: properties alone is a record");
-        assert_eq!(knob(serde_json::json!({ "type": "string", "values": ["a", "b"] })), OirType::String, "control: a literal union has no properties and stays a string");
+        assert_eq!(knob(serde_json::json!({ "type": "string", "values": ["a", "b"], "required": true })), OirType::String, "control: a literal union has no properties and stays a string");
         assert!(
             !matches!(knob(serde_json::json!({ "type": "Env", "values": ["string", "Env"], "properties": members })), OirType::Union { .. }),
             "an untagged knob is never read as a union from its field combination"
@@ -2842,7 +2842,7 @@ mod tests {
         let member: FieldDefinition = from_json_value(&serde_json::json!({ "name": "position", "type": "tuple", "properties": slots }))
         .unwrap();
         assert_eq!(resolver.resolve_field_shape(&member).expect("resolves"), n3);
-        let knob: orbital_core_base::schema::ConfigField = from_json_value(&serde_json::json!({ "type": "[number, number, number]", "properties": slots }))
+        let knob: orbital_core_base::schema::ConfigField = from_json_value(&serde_json::json!({ "type": "[number, number, number]", "properties": slots, "required": true }))
         .unwrap();
         assert_eq!(resolver.resolve_config_field_shape(&knob).unwrap(), n3);
     }
@@ -2884,7 +2884,7 @@ mod tests {
         let schema = empty_schema();
         let resolver = Resolver::new(&schema);
         let field = |ty: &str| -> orbital_core_base::schema::ConfigField {
-            from_json_value(&serde_json::json!({ "type": ty })).unwrap()
+            from_json_value(&serde_json::json!({ "type": ty, "required": true })).unwrap()
         };
         for generic in ["array", "list", "json"] {
             let error = resolver.resolve_config_field_shape(&field(generic)).unwrap_err();

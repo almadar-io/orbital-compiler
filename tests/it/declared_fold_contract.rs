@@ -167,7 +167,7 @@ fn fold_node_guards_refine_the_declared_child_result_parameter() {
     let path = dir.path().join("fold-child-results.lolo");
     std::fs::write(&path, r#"
 app fold-child-results [version: "1.0.0"]
-type V = string | number | boolean | [V?]
+type V = string | number | boolean | [V]
 orbital Probe {
  entity Cell [runtime] {
   id : string!
@@ -212,8 +212,8 @@ orbital Probe {
     let aliased_source = std::fs::read_to_string(&path)
         .unwrap()
         .replace(
-            "type V = string | number | boolean | [V?]",
-            "type V = string | number | boolean | [V?]\ntype Alias = V",
+            "type V = string | number | boolean | [V]",
+            "type V = string | number | boolean | [V]\ntype Alias = V",
         )
         .replace(" V))", " Alias))");
     std::fs::write(&path, aliased_source).unwrap();
