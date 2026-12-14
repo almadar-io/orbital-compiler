@@ -284,6 +284,27 @@ fn own_secret_findings(schema: &OrbitalSchema) -> Vec<Finding> {
 
 /// The secret-flow rules over every behavior file `uses` loaded: an atom types its own knobs, so it is walked as
 /// parsed, not as inlined.
+/// What a program's resolution told its inline session that validation reports: the secret findings of every file it
+/// loaded and the knobs each composed effect read. Taken where the program is resolved, so validation reads that
+/// resolution instead of inlining the program a second time.
+#[derive(Debug, Clone, Default)]
+pub struct ResolveDiagnostics {
+    secret_findings: Vec<Finding>,
+    knob_reads: Vec<(String, String, crate::phases::inline::rewrite::EffectKnobRead)>,
+}
+
+impl ResolveDiagnostics {
+    pub fn take(session: &InlineSession) -> Self {
+        ResolveDiagnostics { secret_findings: used_secret_findings(session), knob_reads: session.take_knob_reads() }
+    }
+}
+
+/// A program already resolved where it was read, and what its resolution reported.
+pub struct HeldResolution<'a> {
+    pub program: OrbitalSchema,
+    pub diagnostics: &'a ResolveDiagnostics,
+}
+
 fn used_secret_findings(session: &InlineSession) -> Vec<Finding> {
     let mut findings = Vec::new();
     session.each_loaded_schema(&mut |loaded| {
@@ -434,10 +455,10 @@ fn inline_failure(e: &InlineError, options: &CompilerOptions, locator: Option<&d
     }
 }
 
-fn validate_core(input: ValidationInput<'_>, options: &CompilerOptions, shared: Option<&InlineSession>) -> Core {
+fn validate_core(input: ValidationInput<'_>, options: &CompilerOptions, shared: Option<&InlineSession>, held: Option<HeldResolution<'_>>) -> Core {
     let (locator, program_findings) = (input.locator, input.program_findings);
     let compile = !program_findings.iter().any(|pf| matches!(pf.severity, FindingSeverity::Error));
-    finish_core(core_parts(input, options, shared, compile), program_findings, locator)
+    finish_core(core_parts(input, options, shared, held, compile), program_findings, locator)
 }
 
 /// A program's findings before the lint's are placed: what [`validate_core`] found up to them, and the compile's own
@@ -507,7 +528,7 @@ fn trait_entity_at(path: &str, shape: &ProgramShape) -> Option<String> {
 }
 
 /// [`validate_core`] up to the lint's findings; `compile` runs the compile when nothing before it was an error.
-fn core_parts(input: ValidationInput<'_>, options: &CompilerOptions, shared: Option<&InlineSession>, compile: bool) -> CoreParts {
+fn core_parts(input: ValidationInput<'_>, options: &CompilerOptions, shared: Option<&InlineSession>, held: Option<HeldResolution<'_>>, compile: bool) -> CoreParts {
     let ValidationInput {
         mut schema,
         resources_beside,
@@ -532,33 +553,42 @@ fn core_parts(input: ValidationInput<'_>, options: &CompilerOptions, shared: Opt
 
     // An inline failure is fatal for this run: validators index inline traits only, so validating a half-inlined
     // schema manufactures spurious findings that bury the real cause.
-    let session = shared.cloned().unwrap_or_default();
-    let mut inline_opts = options.inline.clone();
-    inline_opts.session = Some(session.clone());
-    let resolved_input = match crate::phases::already_resolved(&schema, Some(path)) {
-        Ok(resolved) => resolved,
-        Err(e) => {
-            errors.push(Finding::new("ORB_RESOLVED_CONTRACT".to_string(), String::new(), e.to_string(), None));
-            return CoreParts { errors, warnings, compiled: None, shape: None, stopped: true, unbound_traits: Vec::new() };
+    let (secret_findings, knob_reads) = match held {
+        Some(held) => {
+            schema = held.program;
+            (held.diagnostics.secret_findings.clone(), held.diagnostics.knob_reads.clone())
+        }
+        None => {
+            let session = shared.cloned().unwrap_or_default();
+            let mut inline_opts = options.inline.clone();
+            inline_opts.session = Some(session.clone());
+            let resolved_input = match crate::phases::already_resolved(&schema, Some(path)) {
+                Ok(resolved) => resolved,
+                Err(e) => {
+                    errors.push(Finding::new("ORB_RESOLVED_CONTRACT".to_string(), String::new(), e.to_string(), None));
+                    return CoreParts { errors, warnings, compiled: None, shape: None, stopped: true, unbound_traits: Vec::new() };
+                }
+            };
+            if !resolved_input {
+                let (mut orbital_refs, mut uses_configs) = (Vec::new(), Vec::new());
+                let inlined = tracing::info_span!(target: ns::COMPILER, "inline").in_scope(|| {
+                    inline_schema_with_orbital_diagnostics(&mut schema, &inline_opts, Some(path), &mut orbital_refs, &mut uses_configs)
+                });
+                if let Err(e) = inlined {
+                    errors.push(inline_failure(&e, options, locator));
+                    return CoreParts { errors, warnings, compiled: None, shape: None, stopped: true, unbound_traits: Vec::new() };
+                }
+                tracing::info_span!(target: ns::COMPILER, "enrich").in_scope(|| enrich_schema(&mut schema, &options.enrichment));
+                if let Err(e) = crate::phases::lazy::check_lazy_split(&schema, &lazy_plan) {
+                    errors.push(Finding::new(e.structured_code().to_string(), e.structured_path().to_string(), e.to_string(), None));
+                }
+            }
+
+            (used_secret_findings(&session), session.take_knob_reads())
         }
     };
-    if !resolved_input {
-        let (mut orbital_refs, mut uses_configs) = (Vec::new(), Vec::new());
-        let inlined = tracing::info_span!(target: ns::COMPILER, "inline").in_scope(|| {
-            inline_schema_with_orbital_diagnostics(&mut schema, &inline_opts, Some(path), &mut orbital_refs, &mut uses_configs)
-        });
-        if let Err(e) = inlined {
-            errors.push(inline_failure(&e, options, locator));
-            return CoreParts { errors, warnings, compiled: None, shape: None, stopped: true, unbound_traits: Vec::new() };
-        }
-        tracing::info_span!(target: ns::COMPILER, "enrich").in_scope(|| enrich_schema(&mut schema, &options.enrichment));
-        if let Err(e) = crate::phases::lazy::check_lazy_split(&schema, &lazy_plan) {
-            errors.push(Finding::new(e.structured_code().to_string(), e.structured_path().to_string(), e.to_string(), None));
-        }
-    }
-
-    errors.extend(used_secret_findings(&session));
-    let knob_notes = effect_knob_notes(&schema, session.take_knob_reads());
+    errors.extend(secret_findings);
+    let knob_notes = effect_knob_notes(&schema, knob_reads);
 
     for path in orbital_core_base::messages::render_only_violations(&schema) {
         errors.push(Finding::new(
@@ -752,7 +782,16 @@ pub fn validate_parsed(input: ValidationInput<'_>, options: &CompilerOptions) ->
     if let Some(refused) = discovery_refusal(options) {
         return Report::refused(refused);
     }
-    report_of(validate_core(input, options, None))
+    report_of(validate_core(input, options, None, None))
+}
+
+/// [`validate_parsed`] reading `held`, the program's resolution where it was read: the parsed program in `input` is
+/// checked only for what its own source declares (its secrets, catalogs and public dir).
+pub fn validate_held(input: ValidationInput<'_>, held: HeldResolution<'_>, options: &CompilerOptions) -> Report {
+    if let Some(refused) = discovery_refusal(options) {
+        return Report::refused(refused);
+    }
+    report_of(validate_core(input, options, None, Some(held)))
 }
 
 /// [`validate_parsed`] before the lint's findings are known (its `program_findings` are not read): what
@@ -761,7 +800,15 @@ pub fn prepare_parsed(input: ValidationInput<'_>, options: &CompilerOptions) -> 
     if let Some(refused) = discovery_refusal(options) {
         return Err(Report::refused(refused));
     }
-    Ok(core_parts(input, options, None, true))
+    Ok(core_parts(input, options, None, None, true))
+}
+
+/// [`prepare_parsed`] reading `held`, as [`validate_held`] reads it.
+pub fn prepare_held(input: ValidationInput<'_>, held: HeldResolution<'_>, options: &CompilerOptions) -> Result<CoreParts, Report> {
+    if let Some(refused) = discovery_refusal(options) {
+        return Err(Report::refused(refused));
+    }
+    Ok(core_parts(input, options, None, Some(held), true))
 }
 
 /// The report [`validate_parsed`] answers for the prepared program with the lint's `program_findings` placed.

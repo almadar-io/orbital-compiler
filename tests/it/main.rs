@@ -25,6 +25,7 @@ mod http_validation;
 mod identity_flag_lowering;
 mod import_config_event_address_effects;
 mod import_event_rename_carry;
+mod import_sharing;
 mod imported_trait_addressing;
 mod input_number_narrowing;
 mod intrinsic_rebind_merge;
