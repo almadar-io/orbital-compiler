@@ -849,6 +849,58 @@ pub fn inline_schema_with_orbital_diagnostics(
     orbital_ref_diagnostics: &mut Vec<orbital::OrbitalRefDiagnostic>,
     uses_config_sites: &mut Vec<orbital::UsesConfigSite>,
 ) -> Result<(), InlineError> {
+    orbital_core_base::intern::scope(|| {
+        inline_in_scope(schema, config, source_path, orbital_ref_diagnostics, uses_config_sites)?;
+        share_orbitals(&mut schema.orbitals);
+        Ok(())
+    })
+}
+
+/// Every expression of `orbitals`' traits interned in the active scope: an import's traits specialized for two importers
+/// alike, or built apart by two rewrites, are held once.
+fn share_orbitals(orbitals: &mut [Orbital]) {
+    for orbital in orbitals.iter_mut() {
+        for tref in orbital.traits.iter_mut() {
+            if let TraitReference::Inline(td) = tref {
+                let td = std::sync::Arc::make_mut(td);
+                share_trait_expressions(td);
+                for field in td.config.iter_mut().flat_map(|config| config.values_mut()) {
+                    if let Some(default) = field.default.as_mut() {
+                        orbital_core_base::intern::share(default);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Interning changes allocations, never content, so it writes through `make_mut`: a content-compared `edit` would
+/// keep the unshared original.
+fn share_trait_expressions(td: &mut TraitDefinition) {
+    use orbital_core_base::intern::share;
+    let machine = &mut *td.state_machine;
+    machine.propositions_mut().for_each(share);
+    for transition in machine.transitions.iter_mut() {
+        transition.guard.iter_mut().for_each(share);
+        transition.effects.iter_mut().flatten().for_each(share);
+    }
+    for tick in td.ticks.iter_mut().flatten() {
+        tick.guard.iter_mut().for_each(share);
+        tick.effects.iter_mut().for_each(share);
+    }
+    for listen in td.listens.iter_mut().flat_map(|listens| listens.iter_mut()) {
+        listen.guard.iter_mut().for_each(share);
+        listen.key.iter_mut().for_each(share);
+    }
+}
+
+fn inline_in_scope(
+    schema: &mut OrbitalSchema,
+    config: &InlineConfig,
+    source_path: Option<&Path>,
+    orbital_ref_diagnostics: &mut Vec<orbital::OrbitalRefDiagnostic>,
+    uses_config_sites: &mut Vec<orbital::UsesConfigSite>,
+) -> Result<(), InlineError> {
     if config.skip_inline {
         return Ok(());
     }
@@ -2609,6 +2661,7 @@ fn inline_orbital(
                 deferred_merges.extend(unlanded);
                 move_copy_merges_to_owners(&mut inlined_orbitals);
                 drop_shadowed_auxiliaries(&mut inlined_orbitals);
+                share_orbitals(&mut inlined_orbitals);
                 let inlined_orbitals = std::rc::Rc::new(inlined_orbitals);
                 imports.insert(
                     import_key,

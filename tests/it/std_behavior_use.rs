@@ -592,6 +592,7 @@ fn cart_extends_lowered_output_has_inherited_and_extra_fields() {
         "description",
         "status",
         "seedRow",
+        "formRow",
         "pendingRow",
         "saveError",
         "saveInFlight",

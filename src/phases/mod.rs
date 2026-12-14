@@ -430,9 +430,7 @@ pub fn compile_schema_with_path(
     // Phase 5: Resolve to OIR
     let mut oir = tracing::info_span!(target: ns::COMPILER, "resolve").in_scope(|| resolve_to_oir(&schema))?;
     oir.egress = schema.egress.clone().unwrap_or_default();
-    oir.program_credentials = orbital_core_base::secrets::program_credentials(
-        &serde_json::to_value(&schema).map_err(std::io::Error::from)?,
-    );
+    oir.program_credentials = orbital_core_base::secrets::schema_credentials(&schema);
     oir.inbound = orbital_core_base::inbound::inbound_routes_of(&schema);
     oir.os_grants = schema.program_os_grants();
     let runtimes = options

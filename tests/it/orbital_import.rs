@@ -39,6 +39,7 @@ const UPSTREAM: &str = r#"{
     {
       "name": "ThingOrbital",
       "id": "orb_UPSTREAMORBITALID00000000",
+      "theme": "prism-dark",
       "config": { "pageSize": { "type": "number", "default": 10 } },
       "entity": {
         "name": "Thing",
@@ -210,6 +211,13 @@ fn find_trait<'a>(
             _ => None,
         })
         .unwrap_or_else(|| panic!("trait {name} not found in orbital {orbital_idx}"))
+}
+
+#[test]
+fn imported_orbital_keeps_its_own_theme() {
+    let schema = inline_consumer();
+    let theme = schema.orbitals[0].theme.as_ref().map(|t| serde_json::to_value(t).expect("theme serializes"));
+    assert_eq!(theme, Some(serde_json::json!("prism-dark")));
 }
 
 #[test]

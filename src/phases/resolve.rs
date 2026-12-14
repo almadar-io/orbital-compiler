@@ -121,6 +121,8 @@ pub struct Resolver<'a> {
     /// into `OirModule.entities` (`get_entity_from_ref` on `orbital.entity` +
     /// `orbital.auxiliary_entities`), so the two never disagree.
     entity_names: HashSet<String>,
+    /// Every shared block of the program lowered once for the whole resolve.
+    lowering: orbital_core_eval::lower::LowerSession,
 }
 
 impl<'a> Resolver<'a> {
@@ -130,6 +132,7 @@ impl<'a> Resolver<'a> {
             named_types: RefCell::new(BTreeMap::new()),
             named_types_in_progress: RefCell::new(HashSet::new()),
             entity_names: declared_entity_names(schema),
+            lowering: orbital_core_eval::lower::LowerSession::default(),
         }
     }
 
@@ -361,8 +364,7 @@ impl<'a> Resolver<'a> {
             );
             for trans in &mut oir_trait.transitions {
                 for effect in &mut trans.effects {
-                    let old = std::mem::replace(effect, OirExpr::Null);
-                    *effect = substitute_schema_sigils(old, &page_entries, &theme_key);
+                    substitute_schema_sigils(effect, &page_entries, &theme_key);
                 }
             }
         }
@@ -411,116 +413,126 @@ fn resolve_theme_key(orbital_theme: Option<&ThemeRef>, app_theme: Option<&ThemeR
         .unwrap_or_else(|| DEFAULT_THEME_KEY.to_string())
 }
 
-/// Recursively substitute render-resolved schema sigils with their concrete
-/// values. `@pages` → a `NavItem[]` array; `@currentTheme` → the `data-theme`
-/// key string. Every other expression form is rebuilt with substituted
-/// children so the sigils resolve anywhere they appear (including inside
-/// conditional/computed overrides like `(if @user.prefersDark "x" @currentTheme)`).
-fn substitute_schema_sigils(expr: OirExpr, pages: &[NavEntry], theme_key: &str) -> OirExpr {
-    let sub = |e: OirExpr| substitute_schema_sigils(e, pages, theme_key);
+/// Substitute render-resolved schema sigils with their concrete values, in place. `@pages` → a `NavItem[]` array;
+/// `@currentTheme` → the `data-theme` key string, anywhere they appear (including inside conditional/computed
+/// overrides like `(if @user.prefersDark "x" @currentTheme)`). Only the path to a sigil is copied: a shared block
+/// without one stays shared.
+fn substitute_schema_sigils(expr: &mut OirExpr, pages: &[NavEntry], theme_key: &str) {
+    if !has_schema_sigil(expr) {
+        return;
+    }
+    let child = |c: &mut orbital_core_base::value::Shared<OirExpr>| {
+        if has_schema_sigil(c) {
+            substitute_schema_sigils(&mut **c, pages, theme_key);
+        }
+    };
+    let children = |items: &mut orbital_core_base::value::Shared<Vec<OirExpr>>| {
+        for item in items.iter_mut() {
+            substitute_schema_sigils(item, pages, theme_key);
+        }
+    };
     match expr {
         OirExpr::Binding { binding } => match binding.root {
-            OirBindingRoot::Pages => OirExpr::array(
-                pages
-                    .iter()
-                    .map(|entry| {
-                        let mut fields = orbital_core_base::ir::OirFields::new();
-                        fields.insert("href".to_string(), OirExpr::string(entry.href.clone()));
-                        fields.insert("label".to_string(), OirExpr::string(entry.label.clone()));
-                        if let Some(ic) = &entry.icon {
-                            fields.insert("icon".to_string(), OirExpr::string(ic.clone()));
-                        }
-                        if let Some(roles) = &entry.roles {
-                            fields.insert(
-                                "roles".to_string(),
-                                OirExpr::array(
-                                    roles.iter().cloned().map(OirExpr::string).collect(),
-                                ),
-                            );
-                        }
-                        OirExpr::object(fields)
-                    })
-                    .collect(),
-            ),
-            OirBindingRoot::CurrentTheme => OirExpr::string(theme_key.to_string()),
-            _ => OirExpr::binding(binding),
+            OirBindingRoot::Pages => *expr = pages_expr(pages),
+            OirBindingRoot::CurrentTheme => *expr = OirExpr::string(theme_key.to_string()),
+            _ => {}
         },
-        OirExpr::Array { items } => OirExpr::array(items.into_iter().map(sub).collect()),
+        OirExpr::Array { items } => children(items),
+        OirExpr::Call { args, .. } => children(args),
         OirExpr::Object { fields } => {
-            OirExpr::object(fields.into_iter().map(|(k, v)| (k, sub(v))).collect())
+            for value in fields.values_mut() {
+                substitute_schema_sigils(value, pages, theme_key);
+            }
         }
-        OirExpr::BinaryOp { op, left, right } => OirExpr::BinaryOp {
-            op,
-            left: Box::new(sub(*left)),
-            right: Box::new(sub(*right)),
-        },
-        OirExpr::UnaryOp { op, operand } => OirExpr::UnaryOp {
-            op,
-            operand: Box::new(sub(*operand)),
-        },
-        OirExpr::Conditional {
-            condition,
-            then_branch,
-            else_branch,
-        } => OirExpr::Conditional {
-            condition: Box::new(sub(*condition)),
-            then_branch: Box::new(sub(*then_branch)),
-            else_branch: Box::new(sub(*else_branch)),
-        },
-        OirExpr::Call { function, args } => OirExpr::Call {
-            function,
-            args: args.into_iter().map(sub).collect(),
-        },
-        OirExpr::Map {
-            source,
-            variable,
-            body,
-        } => OirExpr::Map {
-            source: Box::new(sub(*source)),
-            variable,
-            body: Box::new(sub(*body)),
-        },
-        OirExpr::Filter {
-            source,
-            variable,
-            predicate,
-        } => OirExpr::Filter {
-            source: Box::new(sub(*source)),
-            variable,
-            predicate: Box::new(sub(*predicate)),
-        },
-        OirExpr::Reduce {
-            source,
-            variable,
-            accumulator,
-            initial,
-            body,
-        } => OirExpr::Reduce {
-            source: Box::new(sub(*source)),
-            variable,
-            accumulator,
-            initial: Box::new(sub(*initial)),
-            body: Box::new(sub(*body)),
-        },
-        OirExpr::Lambda { params, body } => OirExpr::Lambda {
-            params,
-            body: Box::new(sub(*body)),
-        },
+        OirExpr::BinaryOp { left, right, .. } => {
+            child(left);
+            child(right);
+        }
+        OirExpr::UnaryOp { operand, .. } => child(operand),
+        OirExpr::Conditional { condition, then_branch, else_branch } => {
+            child(condition);
+            child(then_branch);
+            child(else_branch);
+        }
+        OirExpr::Map { source, body, .. } => {
+            child(source);
+            child(body);
+        }
+        OirExpr::Filter { source, predicate, .. } => {
+            child(source);
+            child(predicate);
+        }
+        OirExpr::Reduce { source, initial, body, .. } => {
+            child(source);
+            child(initial);
+            child(body);
+        }
+        OirExpr::Lambda { body, .. } => child(body),
+        // render-ui carries its props (navItems, data-theme, …) as `OirValue`s inside `OirPattern.config`.
         OirExpr::Effect { effect } => {
-            // render-ui carries its props (navItems, data-theme, …) as
-            // `OirValue`s inside `OirPattern.config`; substitute there.
-            let mut eff = *effect;
-            if let OirEffect::RenderUi { pattern, .. } = &mut eff {
+            if let OirEffect::RenderUi { pattern, .. } = &mut **effect {
                 for v in pattern.config.values_mut() {
-                    *v = substitute_value_sigils(v.clone(), pages, theme_key);
+                    if value_has_schema_sigil(v) {
+                        *v = substitute_value_sigils(v.clone(), pages, theme_key);
+                    }
                 }
             }
-            OirExpr::Effect {
-                effect: Box::new(eff),
-            }
         }
-        // Literals — pass through.
-        other => other,
+        _ => {}
+    }
+}
+
+fn pages_expr(pages: &[NavEntry]) -> OirExpr {
+    OirExpr::array(
+        pages
+            .iter()
+            .map(|entry| {
+                let mut fields = orbital_core_base::ir::OirFields::new();
+                fields.insert("href".to_string(), OirExpr::string(entry.href.clone()));
+                fields.insert("label".to_string(), OirExpr::string(entry.label.clone()));
+                if let Some(ic) = &entry.icon {
+                    fields.insert("icon".to_string(), OirExpr::string(ic.clone()));
+                }
+                if let Some(roles) = &entry.roles {
+                    fields.insert("roles".to_string(), OirExpr::array(roles.iter().cloned().map(OirExpr::string).collect()));
+                }
+                OirExpr::object(fields)
+            })
+            .collect(),
+    )
+}
+
+fn has_schema_sigil(expr: &OirExpr) -> bool {
+    match expr {
+        OirExpr::Binding { binding } => matches!(binding.root, OirBindingRoot::Pages | OirBindingRoot::CurrentTheme),
+        OirExpr::Array { items } => items.iter().any(has_schema_sigil),
+        OirExpr::Call { args, .. } => args.iter().any(has_schema_sigil),
+        OirExpr::Object { fields } => fields.values().any(has_schema_sigil),
+        OirExpr::BinaryOp { left, right, .. } => has_schema_sigil(left) || has_schema_sigil(right),
+        OirExpr::UnaryOp { operand, .. } => has_schema_sigil(operand),
+        OirExpr::Conditional { condition, then_branch, else_branch } => {
+            has_schema_sigil(condition) || has_schema_sigil(then_branch) || has_schema_sigil(else_branch)
+        }
+        OirExpr::Map { source, body, .. } => has_schema_sigil(source) || has_schema_sigil(body),
+        OirExpr::Filter { source, predicate, .. } => has_schema_sigil(source) || has_schema_sigil(predicate),
+        OirExpr::Reduce { source, initial, body, .. } => {
+            has_schema_sigil(source) || has_schema_sigil(initial) || has_schema_sigil(body)
+        }
+        OirExpr::Lambda { body, .. } => has_schema_sigil(body),
+        OirExpr::Effect { effect } => match &**effect {
+            OirEffect::RenderUi { pattern, .. } => pattern.config.values().any(value_has_schema_sigil),
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+fn value_has_schema_sigil(value: &OirValue) -> bool {
+    match value {
+        OirValue::String(s) => s == "@pages" || s == "@currentTheme",
+        OirValue::Array(items) => items.iter().any(value_has_schema_sigil),
+        OirValue::Object(fields) => fields.values().any(value_has_schema_sigil),
+        _ => false,
     }
 }
 
@@ -1520,7 +1532,7 @@ impl<'a> Resolver<'a> {
     }
 
     pub fn resolve_sexpr(&self, sexpr: &SExpression) -> Result<OirExpr, ResolveError> {
-        Ok(ExprLowerer.resolve_sexpr(sexpr)?)
+        Ok(ExprLowerer.resolve_sexpr_in(sexpr, &self.lowering)?)
     }
 
     fn sexpr_to_value(&self, sexpr: &SExpression) -> OirValue {
@@ -1558,7 +1570,7 @@ impl<'a> Resolver<'a> {
     ) -> Result<(), ResolveError> {
         match effect {
             OirExpr::Effect { effect } => {
-                if let OirEffect::RenderUi { pattern, .. } = effect.as_mut() {
+                if let OirEffect::RenderUi { pattern, .. } = &mut **effect {
                     stamps.stamp_pattern(pattern)?;
                 }
             }
@@ -1592,7 +1604,7 @@ impl<'a> Resolver<'a> {
     fn collect_slots_from_effect(effect: &OirExpr, out: &mut std::collections::HashSet<String>) {
         match effect {
             OirExpr::Effect { effect } => {
-                if let OirEffect::RenderUi { slot, .. } = effect.as_ref() {
+                if let OirEffect::RenderUi { slot, .. } = &**effect {
                     out.insert(slot.clone());
                 }
             }
@@ -1928,23 +1940,23 @@ mod tests {
     #[test]
     fn collect_slots_from_effect_reaches_a_render_ui_nested_inside_a_conditional() {
         let effect = OirExpr::Conditional {
-            condition: Box::new(OirExpr::BinaryOp {
+            condition: orbital_core_base::value::Shared::new(OirExpr::BinaryOp {
                 op: OirBinaryOp::Eq,
-                left: Box::new(OirExpr::Binding {
+                left: orbital_core_base::value::Shared::new(OirExpr::Binding {
                     binding: OirBinding::new(OirBindingRoot::Config, vec!["look".to_string()]),
                 }),
-                right: Box::new(OirExpr::String {
+                right: orbital_core_base::value::Shared::new(OirExpr::String {
                     value: "compact".to_string(),
                 }),
             }),
-            then_branch: Box::new(OirExpr::Effect {
-                effect: Box::new(OirEffect::RenderUi {
+            then_branch: orbital_core_base::value::Shared::new(OirExpr::Effect {
+                effect: orbital_core_base::value::Shared::new(OirEffect::RenderUi {
                     slot: "modal".to_string(),
                     pattern: OirPattern::new("form-section"),
                 }),
             }),
-            else_branch: Box::new(OirExpr::Effect {
-                effect: Box::new(OirEffect::RenderUi {
+            else_branch: orbital_core_base::value::Shared::new(OirExpr::Effect {
+                effect: orbital_core_base::value::Shared::new(OirEffect::RenderUi {
                     slot: "modal".to_string(),
                     pattern: OirPattern::new("form-section-wide"),
                 }),
@@ -1962,7 +1974,7 @@ mod tests {
     fn resolved_call_service(json: &str) -> OirEffect {
         let sexpr: SExpression = from_json_str(json).expect("sexpr");
         match resolve_sexpr_standalone(&sexpr).expect("resolve") {
-            OirExpr::Effect { effect } => *effect,
+            OirExpr::Effect { effect } => orbital_core_base::value::Shared::into_inner(effect),
             other => panic!("expected an effect, got {other:?}"),
         }
     }
@@ -3228,7 +3240,7 @@ mod tests {
         let oir = resolve_to_oir(&schema).expect("resolves");
         let effect = oir.traits[0].transitions[0].effects[0].clone();
         let OirExpr::Effect { effect } = effect else { panic!("render-ui effect expected") };
-        let OirEffect::RenderUi { pattern, .. } = *effect else { panic!("render-ui expected") };
+        let OirEffect::RenderUi { pattern, .. } = orbital_core_base::value::Shared::into_inner(effect) else { panic!("render-ui expected") };
         let fields = serde_json::to_value(&pattern.config["fields"]).expect("serializes");
         assert_eq!(
             fields,
@@ -4013,7 +4025,7 @@ mod tests {
         let OirExpr::Lambda { body, .. } = callback_arg(&map, "array/map", 1) else {
             unreachable!()
         };
-        let OirExpr::Call { args: len_args, .. } = *body else {
+        let OirExpr::Call { args: len_args, .. } = orbital_core_base::value::Shared::into_inner(body) else {
             panic!("array/len call expected")
         };
         assert_eq!(

@@ -327,7 +327,7 @@ impl<'c> Inferer<'c> {
             OirExpr::Array { items } if items.is_empty() => Some(Known::EmptyList),
             OirExpr::Effect { effect } => {
                 // An `os/` effect's arguments are checked against the operation's declared parameters.
-                if let orbital_core_base::ir::OirEffect::Os { op, args, key, .. } = effect.as_ref()
+                if let orbital_core_base::ir::OirEffect::Os { op, args, key, .. } = &**effect
                 {
                     if let Some(meta) = get_operator(op.name()) {
                         let refs: Vec<&OirExpr> = args.iter().collect();
@@ -338,11 +338,11 @@ impl<'c> Inferer<'c> {
                         return Some(Known::Void);
                     }
                 }
-                if let orbital_core_base::ir::OirEffect::Set { target, value, .. } = effect.as_ref() {
+                if let orbital_core_base::ir::OirEffect::Set { target, value, .. } = &**effect {
                     self.infer_set_value(target, value);
                     return Some(Known::Void);
                 }
-                if let orbital_core_base::ir::OirEffect::RenderUi { pattern, .. } = effect.as_ref() {
+                if let orbital_core_base::ir::OirEffect::RenderUi { pattern, .. } = &**effect {
                     for value in pattern.config.values() {
                         self.check_pattern_value(value);
                     }
@@ -733,12 +733,12 @@ impl<'c> Inferer<'c> {
             // A `set` value is a value expression: its reads are checked exactly as they are in a guard.
             OirExpr::Effect { effect }
                 if matches!(
-                    effect.as_ref(),
+                    &**effect,
                     orbital_core_base::ir::OirEffect::Set { .. }
                         | orbital_core_base::ir::OirEffect::SetDynamic { .. }
                 ) =>
             {
-                if let orbital_core_base::ir::OirEffect::Set { target, value, .. } = effect.as_ref() {
+                if let orbital_core_base::ir::OirEffect::Set { target, value, .. } = &**effect {
                     self.infer_set_value(target, value);
                     return None;
                 }
@@ -2672,12 +2672,12 @@ fn as_call(expr: &OirExpr) -> Option<(&str, Vec<&OirExpr>)> {
     match expr {
         OirExpr::Call { function, args } => Some((function.as_str(), args.iter().collect())),
         OirExpr::BinaryOp { op, left, right } => {
-            Some((binary_name(op), vec![left.as_ref(), right.as_ref()]))
+            Some((binary_name(op), vec![&**left, &**right]))
         }
         OirExpr::UnaryOp {
             op: OirUnaryOp::Not,
             operand,
-        } => Some(("not", vec![operand.as_ref()])),
+        } => Some(("not", vec![&**operand])),
         OirExpr::Conditional {
             condition,
             then_branch,
@@ -2685,9 +2685,9 @@ fn as_call(expr: &OirExpr) -> Option<(&str, Vec<&OirExpr>)> {
         } => Some((
             "if",
             vec![
-                condition.as_ref(),
-                then_branch.as_ref(),
-                else_branch.as_ref(),
+                &**condition,
+                &**then_branch,
+                &**else_branch,
             ],
         )),
         _ => None,
@@ -2826,7 +2826,7 @@ fn present_calls(expr: &OirExpr, truth: bool) -> Vec<CallFact> {
         match as_call(value) {
             Some(("array/len", args)) if args.len() == 1 => ["array/first", "array/last"]
                 .into_iter()
-                .map(|end| CallFact::Present(OirExpr::Call { function: end.to_string(), args: vec![args[0].clone()] }))
+                .map(|end| CallFact::Present(OirExpr::Call { function: end.to_string(), args: vec![args[0].clone()].into() }))
                 .collect(),
             _ => Vec::new(),
         }
@@ -2846,7 +2846,7 @@ fn present_calls(expr: &OirExpr, truth: bool) -> Vec<CallFact> {
         match as_call(length) {
             Some(("array/len", list)) if list.len() == 1 => Some(CallFact::Below(OirExpr::Call {
                 function: "array/nth".to_string(),
-                args: vec![list[0].clone(), index.clone()],
+                args: vec![list[0].clone(), index.clone()].into(),
             })),
             _ => None,
         }
@@ -2869,7 +2869,7 @@ fn present_calls(expr: &OirExpr, truth: bool) -> Vec<CallFact> {
         "object/has" if truth => match args.as_slice() {
             [record, key] => vec![CallFact::Present(OirExpr::Call {
                 function: "object/get".to_string(),
-                args: vec![(*record).clone(), (*key).clone()],
+                args: vec![(*record).clone(), (*key).clone()].into(),
             })],
             _ => Vec::new(),
         },
@@ -3023,13 +3023,13 @@ fn write_out(expr: &OirExpr, inits: &[(String, OirExpr)]) -> OirExpr {
             OirExpr::Call { function: function.clone(), args: args.iter().map(each).collect() }
         }
         OirExpr::BinaryOp { op, left, right } => {
-            OirExpr::BinaryOp { op: op.clone(), left: Box::new(each(left)), right: Box::new(each(right)) }
+            OirExpr::BinaryOp { op: op.clone(), left: orbital_core_base::value::Shared::new(each(left)), right: orbital_core_base::value::Shared::new(each(right)) }
         }
-        OirExpr::UnaryOp { op, operand } => OirExpr::UnaryOp { op: op.clone(), operand: Box::new(each(operand)) },
+        OirExpr::UnaryOp { op, operand } => OirExpr::UnaryOp { op: op.clone(), operand: orbital_core_base::value::Shared::new(each(operand)) },
         OirExpr::Conditional { condition, then_branch, else_branch } => OirExpr::Conditional {
-            condition: Box::new(each(condition)),
-            then_branch: Box::new(each(then_branch)),
-            else_branch: Box::new(each(else_branch)),
+            condition: orbital_core_base::value::Shared::new(each(condition)),
+            then_branch: orbital_core_base::value::Shared::new(each(then_branch)),
+            else_branch: orbital_core_base::value::Shared::new(each(else_branch)),
         },
         OirExpr::Array { items } => OirExpr::Array { items: items.iter().map(each).collect() },
         OirExpr::Object { fields } => OirExpr::Object { fields: fields.iter().map(|(k, v)| (k.clone(), each(v))).collect() },
@@ -3068,7 +3068,7 @@ fn facts_of_elements(source: &OirExpr, param: &str) -> Vec<CallFact> {
         Some(("object/keys", args)) => match args.as_slice() {
             [record] => vec![CallFact::Present(OirExpr::Call {
                 function: "object/get".to_string(),
-                args: vec![(*record).clone(), element],
+                args: vec![(*record).clone(), element].into(),
             })],
             _ => Vec::new(),
         },
@@ -3087,7 +3087,7 @@ fn facts_of_elements(source: &OirExpr, param: &str) -> Vec<CallFact> {
             }
             vec![
                 CallFact::Signed(element.clone(), Sign::NonNegative),
-                CallFact::Below(OirExpr::Call { function: "array/nth".to_string(), args: vec![(*list).clone(), element] }),
+                CallFact::Below(OirExpr::Call { function: "array/nth".to_string(), args: vec![(*list).clone(), element].into() }),
             ]
         }
         Some(("array/filter", args)) => match args.as_slice() {
@@ -3899,7 +3899,7 @@ mod tests {
     fn call(name: &str, args: Vec<OirExpr>) -> OirExpr {
         OirExpr::Call {
             function: name.to_string(),
-            args,
+            args: args.into(),
         }
     }
 
@@ -3912,7 +3912,7 @@ mod tests {
     }
 
     fn list_of(items: Vec<OirExpr>) -> OirExpr {
-        OirExpr::Array { items }
+        OirExpr::array(items)
     }
 
     fn checked_local(value: OirExpr, ty: OirType) -> OirExpr {
@@ -4368,8 +4368,8 @@ mod tests {
             infer_oir_expr_type(
                 &OirExpr::BinaryOp {
                     op: OirBinaryOp::Concat,
-                    left: Box::new(text("a")),
-                    right: Box::new(text("b")),
+                    left: orbital_core_base::value::Shared::new(text("a")),
+                    right: orbital_core_base::value::Shared::new(text("b")),
                 },
                 &NoCtx
             ),
@@ -4669,7 +4669,7 @@ mod tests {
         let row = tags_row();
         let lambda = OirExpr::Lambda {
             params: vec!["t".into()],
-            body: Box::new(call(
+            body: orbital_core_base::value::Shared::new(call(
                 "str/len",
                 vec![OirExpr::Binding {
                     binding: OirBinding::new(OirBindingRoot::Local("t".into()), vec![]),
@@ -4688,12 +4688,12 @@ mod tests {
         let row = tags_row();
         let lambda = OirExpr::Lambda {
             params: vec!["t".into()],
-            body: Box::new(OirExpr::BinaryOp {
+            body: orbital_core_base::value::Shared::new(OirExpr::BinaryOp {
                 op: OirBinaryOp::Add,
-                left: Box::new(OirExpr::Binding {
+                left: orbital_core_base::value::Shared::new(OirExpr::Binding {
                     binding: OirBinding::new(OirBindingRoot::Local("t".into()), vec![]),
                 }),
-                right: Box::new(num(1.0)),
+                right: orbital_core_base::value::Shared::new(num(1.0)),
             }),
         };
         let found = check_oir_expr(&call("array/map", vec![entity(&["tags"]), lambda]), &row);
@@ -4946,7 +4946,7 @@ mod tests {
         let gone = list_of(vec![text("name")]);
         let keep = OirExpr::Lambda {
             params: vec!["k".into(), "v".into()],
-            body: Box::new(call("not", vec![call("array/includes", vec![gone, local("k")])])),
+            body: orbital_core_base::value::Shared::new(call("not", vec![call("array/includes", vec![gone, local("k")])])),
         };
         let filtered = call("object/filter", vec![entity(&["r"]), keep]);
         assert!(check_oir_expr(&filtered, &row).is_empty(), "{:?}", check_oir_expr(&filtered, &row).len());
@@ -4968,7 +4968,7 @@ mod tests {
         let null_operands = |expr: OirExpr| check_oir_expr(&expr, &row).iter().filter(|d| matches!(d.mismatch, Mismatch::NullOperand { .. })).count();
         let over = |range: OirExpr, xs: OirExpr, params: &[&str]| {
             let body = call("object/get", vec![call("array/nth", vec![xs, local("i")]), text("k"), text("")]);
-            null_operands(call("array/map", vec![range, OirExpr::Lambda { params: params.iter().map(|p| p.to_string()).collect(), body: Box::new(body) }]))
+            null_operands(call("array/map", vec![range, OirExpr::Lambda { params: params.iter().map(|p| p.to_string()).collect(), body: orbital_core_base::value::Shared::new(body) }]))
         };
         assert_eq!(over(call("array/range", vec![num(0.0), len(rows())]), rows(), &["i"]), 0, "range 0 len over the same list");
         assert_eq!(over(call("array/range", vec![len(rows())]), rows(), &["i"]), 0, "range len");
@@ -4985,7 +4985,7 @@ mod tests {
     fn g_cross_418_an_nth_index_not_proved_non_negative_is_refused() {
         test_rejects::declare("array/nth", &[1]);
         let xs = || checked_local(list_of(vec![num(1.0), num(2.0)]), OirType::array(OirType::Number));
-        let miss = || OirExpr::Lambda { params: vec!["x".to_string()], body: Box::new(call("=", vec![local("x"), num(1.0)])) };
+        let miss = || OirExpr::Lambda { params: vec!["x".to_string()], body: orbital_core_base::value::Shared::new(call("=", vec![local("x"), num(1.0)])) };
         let found = || checked_local(call("array/findIndex", vec![xs(), miss()]), OirType::Integer);
         let nth = |index: OirExpr| call("array/nth", vec![xs(), index]);
         let refused = |expr: OirExpr| !check_oir_expr(&expr, &NoCtx).is_empty();
@@ -5001,9 +5001,9 @@ mod tests {
     fn g_cross_190_a_non_boolean_if_condition_is_refused() {
         let refused = |expr: OirExpr| !check_oir_expr(&expr, &NoCtx).is_empty();
         let branching = |condition: OirExpr| OirExpr::Conditional {
-            condition: Box::new(condition),
-            then_branch: Box::new(num(1.0)),
-            else_branch: Box::new(num(2.0)),
+            condition: orbital_core_base::value::Shared::new(condition),
+            then_branch: orbital_core_base::value::Shared::new(num(1.0)),
+            else_branch: orbital_core_base::value::Shared::new(num(2.0)),
         };
         assert!(refused(branching(num(1.0))), "a literal number decides the branch by truthiness, which the kernel refuses");
         assert!(refused(branching(text("yes"))), "a literal string decides the branch by truthiness, which the kernel refuses");
@@ -5282,9 +5282,9 @@ mod tests {
         let m = || checked_local(OirExpr::Object { fields: Default::default() }, OirType::map(OirType::String, OirType::Number));
         let keys = || checked_local(list_of(vec![]), OirType::array(OirType::String));
         let read = || call("object/get", vec![m(), local("k")]);
-        let over = |source: OirExpr| infer_oir_expr_type(&call("array/map", vec![source, OirExpr::Lambda { params: vec!["k".into()], body: Box::new(read()) }]), &NoCtx);
+        let over = |source: OirExpr| infer_oir_expr_type(&call("array/map", vec![source, OirExpr::Lambda { params: vec!["k".into()], body: orbital_core_base::value::Shared::new(read()) }]), &NoCtx);
         assert_eq!(over(call("object/keys", vec![m()])), Some(OirType::array(OirType::Number)), "a key of the map itself");
-        let held = call("array/filter", vec![keys(), OirExpr::Lambda { params: vec!["j".into()], body: Box::new(call("object/has", vec![m(), local("j")])) }]);
+        let held = call("array/filter", vec![keys(), OirExpr::Lambda { params: vec!["j".into()], body: orbital_core_base::value::Shared::new(call("object/has", vec![m(), local("j")])) }]);
         assert_eq!(over(held), Some(OirType::array(OirType::Number)), "a key a filter kept because the map has it");
         assert_eq!(
             infer_oir_expr_type(&call("if", vec![call("object/has", vec![m(), local("k")]), read(), num(0.0)]), &NoCtx).map(|t| t.is_optional()),
@@ -5637,8 +5637,8 @@ mod tests {
                 list_of(vec![list_of(vec![text("n"), num(2.0)])]),
                 OirExpr::BinaryOp {
                     op: OirBinaryOp::Add,
-                    left: Box::new(local("n")),
-                    right: Box::new(num(1.0)),
+                    left: orbital_core_base::value::Shared::new(local("n")),
+                    right: orbital_core_base::value::Shared::new(num(1.0)),
                 },
             ],
         );
@@ -5650,8 +5650,8 @@ mod tests {
                 list_of(vec![list_of(vec![text("s"), text("a")])]),
                 OirExpr::BinaryOp {
                     op: OirBinaryOp::Add,
-                    left: Box::new(local("s")),
-                    right: Box::new(num(1.0)),
+                    left: orbital_core_base::value::Shared::new(local("s")),
+                    right: orbital_core_base::value::Shared::new(num(1.0)),
                 },
             ],
         );
@@ -6978,20 +6978,20 @@ mod tests {
     fn and_or_take_booleans_and_are_not_a_coalesce() {
         let strings = OirExpr::BinaryOp {
             op: OirBinaryOp::Or,
-            left: Box::new(entity(&["name"])),
-            right: Box::new(text("anon")),
+            left: orbital_core_base::value::Shared::new(entity(&["name"])),
+            right: orbital_core_base::value::Shared::new(text("anon")),
         };
         assert_eq!(check_oir_expr(&strings, &tags_row()).len(), 2, "both string operands are refused");
         let mixed = OirExpr::BinaryOp {
             op: OirBinaryOp::Or,
-            left: Box::new(entity(&["name"])),
-            right: Box::new(OirExpr::Bool { value: true }),
+            left: orbital_core_base::value::Shared::new(entity(&["name"])),
+            right: orbital_core_base::value::Shared::new(OirExpr::Bool { value: true }),
         };
         assert_eq!(check_oir_expr(&mixed, &tags_row()).len(), 1);
         let booleans = OirExpr::BinaryOp {
             op: OirBinaryOp::Or,
-            left: Box::new(OirExpr::Bool { value: false }),
-            right: Box::new(OirExpr::Bool { value: true }),
+            left: orbital_core_base::value::Shared::new(OirExpr::Bool { value: false }),
+            right: orbital_core_base::value::Shared::new(OirExpr::Bool { value: true }),
         };
         assert!(check_oir_expr(&booleans, &tags_row()).is_empty());
         assert_eq!(
@@ -7009,8 +7009,8 @@ mod tests {
     fn binop(op: OirBinaryOp, l: OirExpr, r: OirExpr) -> OirExpr {
         OirExpr::BinaryOp {
             op,
-            left: Box::new(l),
-            right: Box::new(r),
+            left: orbital_core_base::value::Shared::new(l),
+            right: orbital_core_base::value::Shared::new(r),
         }
     }
 
@@ -7148,9 +7148,9 @@ mod tests {
 
     fn two_shapes() -> OirExpr {
         OirExpr::Conditional {
-            condition: Box::new(entity(&["flag"])),
-            then_branch: Box::new(list_of(vec![record(vec![("name", text("a")), ("entity", text("x"))])])),
-            else_branch: Box::new(list_of(vec![record(vec![("name", text("b")), ("address", text("y"))])])),
+            condition: orbital_core_base::value::Shared::new(entity(&["flag"])),
+            then_branch: orbital_core_base::value::Shared::new(list_of(vec![record(vec![("name", text("a")), ("entity", text("x"))])])),
+            else_branch: orbital_core_base::value::Shared::new(list_of(vec![record(vec![("name", text("b")), ("address", text("y"))])])),
         }
     }
 
@@ -7159,9 +7159,9 @@ mod tests {
         let ctx = ExactRow(Row(vec![("flag", OirType::Boolean), ("rows", OirType::array(shape_row()))]));
         assert!(check_oir_expr(&set_rows(two_shapes()), &ctx).is_empty());
         let nested = OirExpr::Conditional {
-            condition: Box::new(entity(&["flag"])),
-            then_branch: Box::new(two_shapes()),
-            else_branch: Box::new(list_of(vec![])),
+            condition: orbital_core_base::value::Shared::new(entity(&["flag"])),
+            then_branch: orbital_core_base::value::Shared::new(two_shapes()),
+            else_branch: orbital_core_base::value::Shared::new(list_of(vec![])),
         };
         assert!(check_oir_expr(&set_rows(nested), &ctx).is_empty());
     }
@@ -7170,9 +7170,9 @@ mod tests {
     fn control_set_branches_the_declared_type_does_not_admit_still_conflict() {
         let ctx = ExactRow(Row(vec![("flag", OirType::Boolean), ("rows", OirType::array(shape_row()))]));
         let wrong = OirExpr::Conditional {
-            condition: Box::new(entity(&["flag"])),
-            then_branch: Box::new(list_of(vec![record(vec![("name", text("a")), ("entity", text("x"))])])),
-            else_branch: Box::new(list_of(vec![record(vec![("name", num(1.0))])])),
+            condition: orbital_core_base::value::Shared::new(entity(&["flag"])),
+            then_branch: orbital_core_base::value::Shared::new(list_of(vec![record(vec![("name", text("a")), ("entity", text("x"))])])),
+            else_branch: orbital_core_base::value::Shared::new(list_of(vec![record(vec![("name", num(1.0))])])),
         };
         assert!(!check_oir_expr(&set_rows(wrong), &ctx).is_empty());
         let undeclared = ExactRow(Row(vec![("flag", OirType::Boolean)]));
@@ -7249,7 +7249,7 @@ mod tests {
     fn a_lambda_with_more_parameters_than_its_position_supplies_is_refused() {
         let lambda = |params: &[&str]| OirExpr::Lambda {
             params: params.iter().map(|p| p.to_string()).collect(),
-            body: Box::new(num(1.0)),
+            body: orbital_core_base::value::Shared::new(num(1.0)),
         };
         let row = tags_row();
         let found = check_oir_expr(&call("array/map", vec![entity(&["tags"]), lambda(&["a", "b", "c", "d"])]), &row);
@@ -7328,7 +7328,7 @@ mod tests {
     fn a_fold_whose_step_sets_a_key_on_its_accumulator_answers_the_object_type() {
         let step = OirExpr::Lambda {
             params: vec!["acc".into(), "e".into()],
-            body: Box::new(call("object/set", vec![local_ref("acc"), local_ref("e"), num(1.0)])),
+            body: orbital_core_base::value::Shared::new(call("object/set", vec![local_ref("acc"), local_ref("e"), num(1.0)])),
         };
         let init = checked_local(OirExpr::Object { fields: Default::default() }, counts());
         let fold = call("array/reduce", vec![entity(&["tags"]), init, step]);
