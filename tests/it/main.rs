@@ -57,6 +57,7 @@ mod payload_entity_marker_rebind;
 mod persist_batch_validation;
 mod phase_f;
 mod pulled_sibling_keeps_own_entity;
+mod aux_entity_follows_alias_rebind;
 mod rebind_target_not_shadowed;
 mod relation_rebind_merge;
 mod resolve_sharing;
