@@ -618,12 +618,12 @@ fn cart_extends_lowered_output_has_inherited_and_extra_fields() {
         );
     }
 
-    // Total field count == 12 inherited + 2 extras (no collisions in this
+    // Total field count == 13 inherited + 2 extras (no collisions in this
     // fixture, so no dedup happens).
     assert_eq!(
         cart.fields.len(),
-        14,
-        "CartItem must have exactly 14 fields (12 inherited + 2 extras), got {}: {:?}",
+        15,
+        "CartItem must have exactly 15 fields (13 inherited + 2 extras), got {}: {:?}",
         cart.fields.len(),
         field_names
     );
