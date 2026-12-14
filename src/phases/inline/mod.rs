@@ -1370,6 +1370,81 @@ fn differing_members(first: &[PayloadField], second: &[PayloadField]) -> String 
     differences.join("; ")
 }
 
+/// Retype every entity name `subs` maps in a payload shape (a pulled type alias): the field type token
+/// (`E`, `[E]`, `E?`), its `entity` marker, its projection, and the nested items and properties. Answers the
+/// targets it wrote, sorted, so the caller can name the retyped alias after them.
+fn rename_entity_types_in_payload_fields(
+    fields: &mut [orbital_core_base::schema::PayloadField],
+    subs: &orbital_core_base::collections::IndexMap<String, String>,
+) -> Vec<String> {
+    let mut used: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    rename_payload_field_tokens(fields, subs, true, &mut used);
+    used.into_iter().collect()
+}
+
+/// Retype a payload of a trait pulled from an import by the names this orbital renames for that import: the
+/// entities a same-alias rebind targets and the type aliases retyped under this orbital's own key, whether the
+/// payload names the alias or carries it expanded (its projection and nested fields).
+fn rename_imported_types_in_payload_fields(
+    fields: &mut [orbital_core_base::schema::PayloadField],
+    renames: &orbital_core_base::collections::IndexMap<String, String>,
+) {
+    rename_payload_field_tokens(fields, renames, true, &mut std::collections::BTreeSet::new());
+}
+
+fn rename_payload_field_tokens(
+    fields: &mut [orbital_core_base::schema::PayloadField],
+    subs: &orbital_core_base::collections::IndexMap<String, String>,
+    entities: bool,
+    used: &mut std::collections::BTreeSet<String>,
+) {
+    for f in fields.iter_mut() {
+        if let Some((renamed, to)) = rename_type_token(&f.field_type, subs) {
+            f.field_type = renamed;
+            used.insert(to);
+        }
+        if entities {
+            if let Some(to) = f.entity.as_deref().and_then(|e| subs.get(e)) {
+                used.insert(to.clone());
+                f.entity = Some(to.clone());
+            }
+            if let Some(projection) = f.projected_from.as_mut() {
+                if let Some(to) = subs.get(&projection.type_name) {
+                    used.insert(to.clone());
+                    projection.type_name = to.clone();
+                }
+            }
+        }
+        if let Some(items) = f.items.as_mut() {
+            items.edit(|item| rename_payload_field_tokens(std::slice::from_mut(item), subs, entities, used));
+        }
+        if let Some(props) = f.properties.as_mut() {
+            props.edit(|nested| rename_payload_field_tokens(nested, subs, entities, used));
+        }
+        if let Some(extra) = f.additional_properties.as_mut() {
+            extra.edit(|item| rename_payload_field_tokens(std::slice::from_mut(item), subs, entities, used));
+        }
+    }
+}
+
+/// `E`, `[E]`, `E?` or `[E?]` with `E` renamed through `subs`, and the name it was renamed to.
+fn rename_type_token(
+    token: &str,
+    subs: &orbital_core_base::collections::IndexMap<String, String>,
+) -> Option<(String, String)> {
+    let (list, inner) = match token.strip_prefix('[').and_then(|t| t.strip_suffix(']')) {
+        Some(inner) => (true, inner),
+        None => (false, token),
+    };
+    let (name, optional) = match inner.strip_suffix('?') {
+        Some(name) => (name, "?"),
+        None => (inner, ""),
+    };
+    let to = subs.get(name)?;
+    let renamed = if list { format!("[{to}{optional}]") } else { format!("{to}{optional}") };
+    Some((renamed, to.clone()))
+}
+
 /// Drop an imported auxiliary entity when its name collides with a PRIMARY
 /// entity the consumer declares AND nothing in the importing orbital references
 /// it.
@@ -2970,6 +3045,10 @@ fn inline_orbital(
         }
     }
 
+    // `(alias, type alias key) -> this orbital's own key` for a type alias a same-alias rebind retypes; the
+    // traits pulled from that alias name the renamed alias once they are inlined (below `inline_traits`).
+    let mut alias_type_renames: HashMap<String, orbital_core_base::collections::IndexMap<String, String>> =
+        HashMap::new();
     // ----------------------------------------------------------------
     // Auxiliary entities (Gap #22): when a trait reference imports an
     // atom WITHOUT rebinding linkedEntity (no `-> Entity` at the call
@@ -3029,6 +3108,42 @@ fn inline_orbital(
         let mut travel_by_name: HashMap<String, TravelCandidate> = HashMap::new();
         let mut pulled_types: std::collections::BTreeMap<String, Vec<orbital_core_base::schema::PayloadField>> =
             Default::default();
+        // Every rebind this orbital authors, per `uses` alias: `(alias, atom
+        // entity) -> rebind target`. A traveled entity of that alias (a view
+        // entity whose scene names the atom's domain entity) follows the
+        // rebind a SIBLING ref of the same alias declared, as trait bodies do
+        // through `alias_entity_renames` in `inline_traits`.
+        let mut alias_rebinds: HashMap<String, orbital_core_base::collections::IndexMap<String, String>> =
+            HashMap::new();
+        for trait_ref in &orbital.traits {
+            let TraitReference::Reference {
+                reference: Some(ref_str),
+                linked_entity: Some(to),
+                ref_id,
+                ..
+            } = trait_ref
+            else {
+                continue;
+            };
+            let Ok(ParsedReference::Trait { alias, name }) = parse_reference(ref_str) else {
+                continue;
+            };
+            if let Some(natural) = ctx.get_bound_entity_for_trait_orbital(&alias, &name, ref_id.as_deref()) {
+                if &natural.name != to {
+                    alias_rebinds
+                        .entry(alias)
+                        .or_default()
+                        .entry(natural.name)
+                        .or_insert_with(|| to.clone());
+                }
+            }
+        }
+        for (alias, subs) in &alias_rebinds {
+            let renames = alias_type_renames.entry(alias.clone()).or_default();
+            for (from, to) in subs {
+                renames.entry(from.clone()).or_insert_with(|| to.clone());
+            }
+        }
         for trait_ref in &orbital.traits {
             if let TraitReference::Reference {
                 reference: Some(ref ref_str),
@@ -3050,6 +3165,21 @@ fn inline_orbital(
                     for (type_name, fields) in source_types {
                         if let Some(file) = &declaring_file {
                             loader.record_type_origin(&orbital.name, &type_name, file.clone());
+                        }
+                        if let Some(subs) = alias_rebinds.get(&alias) {
+                            let mut retyped = fields.clone();
+                            let used = rename_entity_types_in_payload_fields(&mut retyped, subs);
+                            if !used.is_empty() {
+                                let own = format!("{type_name}__{}", used.join("__"));
+                                if let Some(file) = &declaring_file {
+                                    loader.record_type_origin(&orbital.name, &own, file.clone());
+                                }
+                                alias_type_renames
+                                    .entry(alias.clone())
+                                    .or_default()
+                                    .insert(type_name.clone(), own.clone());
+                                pulled_types.entry(own).or_insert(retyped);
+                            }
                         }
                         pulled_types.entry(type_name).or_insert(fields);
                     }
@@ -3088,7 +3218,10 @@ fn inline_orbital(
                         };
 
                     if linked_entity.is_none() {
-                        if let Some(imported_entity) = natural_bound_entity.clone() {
+                        if let Some(mut imported_entity) = natural_bound_entity.clone() {
+                            if let Some(subs) = alias_rebinds.get(&alias) {
+                                rename_relation_targets_in_fields(&mut imported_entity.fields, subs, consumer_entity_ids);
+                            }
                             let referenced = resolved_trait_def
                                 .as_ref()
                                 .map(|td| {
@@ -3115,13 +3248,16 @@ fn inline_orbital(
                     // same-named entity wins (`seen_aux_names`).
                     let source_primary =
                         ctx.get_entity_for_trait_orbital(&alias, &name, ref_id.as_deref());
-                    let rebind_subs: orbital_core_base::collections::IndexMap<String, String> =
+                    let mut rebind_subs: orbital_core_base::collections::IndexMap<String, String> =
                         match (natural_bound_entity.as_ref(), linked_entity.as_deref()) {
                             (Some(natural), Some(to)) if natural.name != to => {
                                 std::iter::once((natural.name.clone(), to.to_string())).collect()
                             }
                             _ => Default::default(),
                         };
+                    for (from, to) in alias_rebinds.get(&alias).into_iter().flatten() {
+                        rebind_subs.entry(from.clone()).or_insert_with(|| to.clone());
+                    }
                     for mut aux_entity in ctx
                         .get_aux_entities_for_trait_orbital(&alias, &name, ref_id.as_deref())
                         .into_iter()
@@ -3517,6 +3653,35 @@ fn inline_orbital(
         &alias_schema_configs,
     )?;
     orbital.traits = inlined_traits;
+    if !alias_type_renames.is_empty() {
+        for entry in orbital.traits.iter_mut() {
+            let TraitReference::Inline(td) = entry else { continue };
+            let Some(renames) = td
+                .source_behavior
+                .as_ref()
+                .and_then(|source| alias_type_renames.get(&source.alias))
+            else {
+                continue;
+            };
+            let td = Arc::make_mut(td);
+            td.state_machine.edit(|machine| {
+                for event in machine.events.iter_mut().flatten() {
+                    if let Some(payload) = event.payload_schema.as_mut() {
+                        payload.edit(|fields| rename_imported_types_in_payload_fields(fields, renames));
+                    }
+                }
+            });
+            if let Some(emits) = td.emits.as_mut() {
+                emits.edit(|emits| {
+                    for emit in emits.iter_mut() {
+                        if let Some(payload) = emit.payload_schema.as_mut() {
+                            payload.edit(|fields| rename_imported_types_in_payload_fields(fields, renames));
+                        }
+                    }
+                });
+            }
+        }
+    }
     references.pairs.append(ctx.reference_pairs.get_mut());
     drain_knob_reads(&ctx, &orbital.name, references);
     if let Some(sink) = pulled_names_sink {
