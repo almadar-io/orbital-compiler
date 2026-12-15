@@ -191,6 +191,8 @@ struct Inferer<'c> {
     trace: RefCell<Option<std::collections::HashMap<*const OirExpr, OirType>>>,
     /// The nodes whose declared optional type a refinement narrowed to present; on only for [`trace_narrowed_under`].
     narrowed: RefCell<Option<std::collections::HashSet<*const OirExpr>>>,
+    /// The parameter types each lambda was last checked with, by its body's address; on with [`Self::trace`].
+    lambda_params: RefCell<Option<std::collections::HashMap<*const OirExpr, Vec<Option<OirType>>>>>,
 }
 
 struct ScopeState {
@@ -227,6 +229,7 @@ impl<'c> Inferer<'c> {
             null_slot: RefCell::new(None),
             trace: RefCell::new(None),
             narrowed: RefCell::new(None),
+            lambda_params: RefCell::new(None),
         }
     }
 
@@ -2168,6 +2171,9 @@ impl<'c> Inferer<'c> {
         names_the_element: bool,
         dependencies: &[(usize, usize)],
     ) -> Option<OirType> {
+        if let Some(traced) = self.lambda_params.borrow_mut().as_mut() {
+            traced.insert(body as *const OirExpr, params.iter().enumerate().map(|(i, _)| types.get(i).cloned().flatten()).collect());
+        }
         let mut names: Vec<(String, Option<OirType>)> = Vec::new();
         if names_the_element {
             names.push(("item".to_string(), types.first().cloned().flatten()));
@@ -3496,6 +3502,33 @@ pub fn trace_types_under<C: TypeCtx>(
     *inferer.trace.borrow_mut() = Some(std::collections::HashMap::new());
     inferer.known(expr);
     inferer.trace.into_inner().unwrap_or_default()
+}
+
+/// The types of [`trace_types_under`] with each lambda's parameter types, as the step lowering reads them.
+pub struct StepTrace {
+    pub nodes: std::collections::HashMap<*const OirExpr, OirType>,
+    pub params: std::collections::HashMap<*const OirExpr, Vec<Option<OirType>>>,
+}
+
+impl orbital_core_base::ir::step::StepTypes for StepTrace {
+    fn of(&self, node: &OirExpr) -> Option<OirType> {
+        self.nodes.get(&(node as *const OirExpr)).cloned()
+    }
+    fn params(&self, body: &OirExpr) -> Option<Vec<Option<OirType>>> {
+        self.params.get(&(body as *const OirExpr)).cloned()
+    }
+}
+
+pub fn trace_step_types_under<C: TypeCtx>(expr: &OirExpr, condition: Option<&OirExpr>, ctx: &C) -> StepTrace {
+    let inferer = Inferer::new(ctx);
+    inferer.assume(condition);
+    *inferer.trace.borrow_mut() = Some(std::collections::HashMap::new());
+    *inferer.lambda_params.borrow_mut() = Some(std::collections::HashMap::new());
+    inferer.known(expr);
+    StepTrace {
+        nodes: inferer.trace.into_inner().unwrap_or_default(),
+        params: inferer.lambda_params.into_inner().unwrap_or_default(),
+    }
 }
 
 /// The nodes of `expr` (an effect where `condition` holds) whose declared optional type a refinement narrowed to a

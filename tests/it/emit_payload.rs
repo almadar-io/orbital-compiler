@@ -146,6 +146,7 @@ fn schema_with_emit(emit: SExpression, declared: EmitDefinition) -> OrbitalSchem
                 effects: Some(vec![emit]),
                 ensures: None,
                 await_render: None,
+                hot: false,
             }],
         }.into(),
         emits: Some(vec![declared].into()),

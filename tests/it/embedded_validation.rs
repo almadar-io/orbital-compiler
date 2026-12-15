@@ -53,6 +53,7 @@ fn make_trait_with_transition(
                 effects: Some(effects),
                 ensures: None,
                 await_render: None,
+                hot: false,
             }],
         }.into(),
         emits: None,
@@ -82,6 +83,7 @@ fn make_trait_with_tick(effects: Vec<SExpression>) -> TraitDefinition {
         description: None,
         background: false,
         while_visible: false,
+        hot: false,
         after_entry_ms: None,
     }]);
     t

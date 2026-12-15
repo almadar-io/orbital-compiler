@@ -777,6 +777,7 @@ mod render_ui_pattern_contract_reference_tests {
                     effects: Some(vec![render_effect]),
                     ensures: None,
                     await_render: None,
+                    hot: false,
                 }],
             }.into(),
             ticks: None,

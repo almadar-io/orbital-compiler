@@ -633,6 +633,7 @@ mod tests {
                     effects: Some(vec![arr(vec![s("render-ui"), s("main"), pattern])]),
                     ensures: None,
                     await_render: None,
+                    hot: false,
                 }],
             }.into(),
             ticks: None,

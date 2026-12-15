@@ -857,6 +857,7 @@ mod tests {
             effects: effects_json.map(|json| vec![from_json_str(json).unwrap()]),
             ensures: None,
             await_render: None,
+            hot: false,
         }
     }
 
@@ -908,6 +909,7 @@ mod tests {
             description: None,
             background: true,
             while_visible: false,
+            hot: false,
             after_entry_ms: None,
         };
         let check = |states: &[&str]| {

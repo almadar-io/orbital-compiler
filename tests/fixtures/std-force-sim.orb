@@ -1,0 +1,2766 @@
+{
+ "typeContractVersion": 1,
+ "types": {
+  "SimBody": [
+   {
+    "nullable": false,
+    "name": "id",
+    "type": "string",
+    "required": true
+   },
+   {
+    "nullable": false,
+    "name": "x",
+    "type": "number",
+    "required": true
+   },
+   {
+    "nullable": false,
+    "name": "y",
+    "type": "number",
+    "required": true
+   },
+   {
+    "nullable": false,
+    "name": "mass",
+    "type": "number",
+    "required": true
+   },
+   {
+    "nullable": false,
+    "name": "radius",
+    "type": "number",
+    "required": true
+   },
+   {
+    "nullable": false,
+    "name": "fixed",
+    "type": "boolean",
+    "required": true
+   },
+   {
+    "nullable": false,
+    "name": "vx",
+    "type": "number"
+   },
+   {
+    "nullable": false,
+    "name": "vy",
+    "type": "number"
+   }
+  ],
+  "SimBounds": [
+   {
+    "nullable": false,
+    "name": "members",
+    "type": "[string]",
+    "required": true,
+    "items": {
+     "nullable": false,
+     "name": "",
+     "type": "string"
+    }
+   },
+   {
+    "nullable": false,
+    "name": "x",
+    "type": "number",
+    "required": true
+   },
+   {
+    "nullable": false,
+    "name": "y",
+    "type": "number",
+    "required": true
+   },
+   {
+    "nullable": false,
+    "name": "w",
+    "type": "number",
+    "required": true
+   },
+   {
+    "nullable": false,
+    "name": "h",
+    "type": "number",
+    "required": true
+   },
+   {
+    "nullable": false,
+    "name": "anchor",
+    "type": "string"
+   }
+  ],
+  "SimBox": [
+   {
+    "nullable": false,
+    "name": "x",
+    "type": "number",
+    "required": true
+   },
+   {
+    "nullable": false,
+    "name": "y",
+    "type": "number",
+    "required": true
+   },
+   {
+    "nullable": false,
+    "name": "w",
+    "type": "number",
+    "required": true
+   },
+   {
+    "nullable": false,
+    "name": "h",
+    "type": "number",
+    "required": true
+   },
+   {
+    "nullable": false,
+    "name": "anchor",
+    "type": "number",
+    "required": true
+   }
+  ],
+  "SimCharges": [
+   {
+    "nullable": false,
+    "name": "strength",
+    "type": "number",
+    "required": true
+   },
+   {
+    "nullable": false,
+    "name": "scope",
+    "type": "[[string]]",
+    "required": true,
+    "items": {
+     "nullable": false,
+     "name": "",
+     "type": "[string]",
+     "items": {
+      "nullable": false,
+      "name": "",
+      "type": "string"
+     }
+    }
+   }
+  ],
+  "SimLink": [
+   {
+    "nullable": false,
+    "name": "i",
+    "type": "number",
+    "required": true
+   },
+   {
+    "nullable": false,
+    "name": "o",
+    "type": "number",
+    "required": true
+   },
+   {
+    "nullable": false,
+    "name": "d",
+    "type": "number",
+    "required": true
+   },
+   {
+    "nullable": false,
+    "name": "s",
+    "type": "number",
+    "required": true
+   }
+  ],
+  "SimMotion": [
+   {
+    "nullable": false,
+    "name": "x",
+    "type": "number",
+    "required": true
+   },
+   {
+    "nullable": false,
+    "name": "y",
+    "type": "number",
+    "required": true
+   },
+   {
+    "nullable": false,
+    "name": "vx",
+    "type": "number",
+    "required": true
+   },
+   {
+    "nullable": false,
+    "name": "vy",
+    "type": "number",
+    "required": true
+   }
+  ],
+  "SimPlaced": [
+   {
+    "nullable": false,
+    "name": "id",
+    "type": "string",
+    "required": true
+   },
+   {
+    "nullable": false,
+    "name": "x",
+    "type": "number",
+    "required": true
+   },
+   {
+    "nullable": false,
+    "name": "y",
+    "type": "number",
+    "required": true
+   }
+  ],
+  "SimPull": [
+   {
+    "nullable": false,
+    "name": "x",
+    "type": "number",
+    "required": true
+   },
+   {
+    "nullable": false,
+    "name": "y",
+    "type": "number",
+    "required": true
+   },
+   {
+    "nullable": false,
+    "name": "k",
+    "type": "number",
+    "required": true
+   },
+   {
+    "nullable": false,
+    "name": "anchor",
+    "type": "number",
+    "required": true
+   }
+  ],
+  "SimRig": [
+   {
+    "nullable": false,
+    "name": "fixed",
+    "type": "boolean",
+    "required": true
+   },
+   {
+    "nullable": false,
+    "name": "r",
+    "type": "number",
+    "required": true
+   },
+   {
+    "nullable": false,
+    "name": "adj",
+    "type": "[object]",
+    "required": true,
+    "properties": [
+     {
+      "nullable": false,
+      "name": "i",
+      "type": "number",
+      "required": true
+     },
+     {
+      "nullable": false,
+      "name": "o",
+      "type": "number",
+      "required": true
+     },
+     {
+      "nullable": false,
+      "name": "d",
+      "type": "number",
+      "required": true
+     },
+     {
+      "nullable": false,
+      "name": "s",
+      "type": "number",
+      "required": true
+     }
+    ],
+    "items": {
+     "nullable": false,
+     "name": "",
+     "type": "SimLink",
+     "projectedFrom": {
+      "type": "SimLink"
+     }
+    }
+   },
+   {
+    "nullable": false,
+    "name": "peers",
+    "type": "[number]",
+    "required": true,
+    "items": {
+     "nullable": false,
+     "name": "",
+     "type": "number"
+    }
+   },
+   {
+    "nullable": false,
+    "name": "pulls",
+    "type": "[object]",
+    "required": true,
+    "properties": [
+     {
+      "nullable": false,
+      "name": "x",
+      "type": "number",
+      "required": true
+     },
+     {
+      "nullable": false,
+      "name": "y",
+      "type": "number",
+      "required": true
+     },
+     {
+      "nullable": false,
+      "name": "k",
+      "type": "number",
+      "required": true
+     },
+     {
+      "nullable": false,
+      "name": "anchor",
+      "type": "number",
+      "required": true
+     }
+    ],
+    "items": {
+     "nullable": false,
+     "name": "",
+     "type": "SimPull",
+     "projectedFrom": {
+      "type": "SimPull"
+     }
+    }
+   },
+   {
+    "nullable": false,
+    "name": "boxes",
+    "type": "[object]",
+    "required": true,
+    "properties": [
+     {
+      "nullable": false,
+      "name": "x",
+      "type": "number",
+      "required": true
+     },
+     {
+      "nullable": false,
+      "name": "y",
+      "type": "number",
+      "required": true
+     },
+     {
+      "nullable": false,
+      "name": "w",
+      "type": "number",
+      "required": true
+     },
+     {
+      "nullable": false,
+      "name": "h",
+      "type": "number",
+      "required": true
+     },
+     {
+      "nullable": false,
+      "name": "anchor",
+      "type": "number",
+      "required": true
+     }
+    ],
+    "items": {
+     "nullable": false,
+     "name": "",
+     "type": "SimBox",
+     "projectedFrom": {
+      "type": "SimBox"
+     }
+    }
+   }
+  ],
+  "SimSpring": [
+   {
+    "nullable": false,
+    "name": "a",
+    "type": "string",
+    "required": true
+   },
+   {
+    "nullable": false,
+    "name": "b",
+    "type": "string",
+    "required": true
+   },
+   {
+    "nullable": false,
+    "name": "length",
+    "type": "number",
+    "required": true
+   },
+   {
+    "nullable": false,
+    "name": "strength",
+    "type": "number",
+    "required": true
+   }
+  ],
+  "SimVec": [
+   {
+    "nullable": false,
+    "name": "x",
+    "type": "number",
+    "required": true
+   },
+   {
+    "nullable": false,
+    "name": "y",
+    "type": "number",
+    "required": true
+   }
+  ],
+  "SimWell": [
+   {
+    "nullable": false,
+    "name": "x",
+    "type": "number",
+    "required": true
+   },
+   {
+    "nullable": false,
+    "name": "y",
+    "type": "number",
+    "required": true
+   },
+   {
+    "nullable": false,
+    "name": "strength",
+    "type": "number",
+    "required": true
+   },
+   {
+    "nullable": false,
+    "name": "members",
+    "type": "[string]",
+    "required": true,
+    "items": {
+     "nullable": false,
+     "name": "",
+     "type": "string"
+    }
+   },
+   {
+    "nullable": false,
+    "name": "anchor",
+    "type": "string"
+   }
+  ]
+ },
+ "name": "std-force-sim",
+ "version": "1.0.0",
+ "description": "A deterministic 2D particle-physics step solver, headless and subject-free. FORCE_SIM_REQUEST { key, bodies, springs, charges, wells, bounds, collide, damping, iterations, alphaDecay, seed } answers FORCE_SIM_DONE { key, bodies } with each body's settled { id, x, y }. A body has a position, a mass, a radius and a fixed flag; a fixed body never moves and still acts on the others. A spring between two bodies pulls or pushes them toward its rest length, the lighter end moving further. Charges push the bodies listed together in each scope list apart by an inverse-square force; with collide on, bodies of one scope whose radii overlap are also pushed out of each other. A well pulls its members toward a point (or toward a body when anchor names one, the point then an offset from it). A bounds rect keeps its members inside it (or an offset rect around the anchor body). Each iteration t sums every force on every body from the previous positions (in parallel, with a fixed grouping), adds it to the body's velocity, multiplies the velocity by damping (the share kept each tick) and moves the body; forces scale by alpha, which starts at the alpha of the request (1 when absent) and shrinks by the factor (1 - alphaDecay) every tick. A body that carries vx and vy starts exactly there with that velocity (a warm start: a request with a low alpha and few iterations settles from the given positions without scrambling them); only a body without vx gets the tiny seeded nudge that separates bodies placed on the same point. Same request, same answer.",
+ "orbitals": [
+  {
+   "name": "ForceSimOrbital",
+   "id": "orb_DR76XNRZX4FYJ5423N5657KRZG",
+   "entity": {
+    "name": "ForceSimRun",
+    "id": "ent_CBNPH2P3DX1PYPZ7YSPP7KTR7V",
+    "persistence": "runtime",
+    "fields": [
+     {
+      "nullable": false,
+      "name": "id",
+      "type": "string",
+      "required": true
+     },
+     {
+      "nullable": false,
+      "name": "count",
+      "type": "number",
+      "default": 0,
+      "description": "How many bodies the last request moved."
+     }
+    ]
+   },
+   "traits": [
+    {
+     "name": "ForceSim",
+     "id": "trt_6Z4EHYAEVC7DPBWDRXNE1GPT2G",
+     "effectRow": [
+      {
+       "kind": "emit",
+       "resource": "FORCE_SIM_DONE"
+      },
+      {
+       "kind": "set",
+       "resource": "@entity.count"
+      }
+     ],
+     "linkedEntity": "ForceSimRun",
+     "linkedEntityId": "ent_CBNPH2P3DX1PYPZ7YSPP7KTR7V",
+     "entityRefIds": {
+      "ForceSimRun": "ent_CBNPH2P3DX1PYPZ7YSPP7KTR7V"
+     },
+     "emits": [
+      {
+       "event": "FORCE_SIM_DONE",
+       "eventId": "evt_DB1SC19BMKNT9YQ0ZTE49CC93T",
+       "description": "Each body's settled position, in request order.",
+       "scope": "external",
+       "payloadSchema": [
+        {
+         "nullable": false,
+         "name": "key",
+         "type": "CallKey",
+         "required": true
+        },
+        {
+         "nullable": false,
+         "name": "bodies",
+         "type": "[object]",
+         "required": true,
+         "properties": [
+          {
+           "nullable": false,
+           "name": "id",
+           "type": "string",
+           "required": true
+          },
+          {
+           "nullable": false,
+           "name": "x",
+           "type": "number",
+           "required": true
+          },
+          {
+           "nullable": false,
+           "name": "y",
+           "type": "number",
+           "required": true
+          }
+         ],
+         "items": {
+          "nullable": false,
+          "name": "",
+          "type": "SimPlaced",
+          "projectedFrom": {
+           "type": "SimPlaced"
+          }
+         }
+        }
+       ]
+      }
+     ],
+     "stateMachine": {
+      "states": [
+       {
+        "name": "ready",
+        "isInitial": true
+       }
+      ],
+      "events": [
+       {
+        "key": "INIT",
+        "id": "evt_Z72H4SS45TJ2X8MN4XVTM76VZB",
+        "name": "Initialize"
+       },
+       {
+        "key": "FORCE_SIM_REQUEST",
+        "id": "evt_AWZ98TBP54V2J02MXRXFQ746RA",
+        "name": "Force Sim Request",
+        "description": "Settle the bodies under the springs, charges, wells and bounds for the given number of iterations.",
+        "synonyms": "physics step, particle simulation, relax bodies",
+        "payloadSchema": [
+         {
+          "nullable": false,
+          "name": "key",
+          "type": "CallKey",
+          "required": true
+         },
+         {
+          "nullable": false,
+          "name": "bodies",
+          "type": "[object]",
+          "required": true,
+          "properties": [
+           {
+            "nullable": false,
+            "name": "id",
+            "type": "string",
+            "required": true
+           },
+           {
+            "nullable": false,
+            "name": "x",
+            "type": "number",
+            "required": true
+           },
+           {
+            "nullable": false,
+            "name": "y",
+            "type": "number",
+            "required": true
+           },
+           {
+            "nullable": false,
+            "name": "mass",
+            "type": "number",
+            "required": true
+           },
+           {
+            "nullable": false,
+            "name": "radius",
+            "type": "number",
+            "required": true
+           },
+           {
+            "nullable": false,
+            "name": "fixed",
+            "type": "boolean",
+            "required": true
+           },
+           {
+            "nullable": false,
+            "name": "vx",
+            "type": "number"
+           },
+           {
+            "nullable": false,
+            "name": "vy",
+            "type": "number"
+           }
+          ],
+          "items": {
+           "nullable": false,
+           "name": "",
+           "type": "SimBody",
+           "projectedFrom": {
+            "type": "SimBody"
+           }
+          }
+         },
+         {
+          "nullable": false,
+          "name": "springs",
+          "type": "[object]",
+          "required": true,
+          "properties": [
+           {
+            "nullable": false,
+            "name": "a",
+            "type": "string",
+            "required": true
+           },
+           {
+            "nullable": false,
+            "name": "b",
+            "type": "string",
+            "required": true
+           },
+           {
+            "nullable": false,
+            "name": "length",
+            "type": "number",
+            "required": true
+           },
+           {
+            "nullable": false,
+            "name": "strength",
+            "type": "number",
+            "required": true
+           }
+          ],
+          "items": {
+           "nullable": false,
+           "name": "",
+           "type": "SimSpring",
+           "projectedFrom": {
+            "type": "SimSpring"
+           }
+          }
+         },
+         {
+          "nullable": false,
+          "name": "charges",
+          "type": "object",
+          "required": true,
+          "properties": [
+           {
+            "nullable": false,
+            "name": "strength",
+            "type": "number",
+            "required": true
+           },
+           {
+            "nullable": false,
+            "name": "scope",
+            "type": "[[string]]",
+            "required": true,
+            "items": {
+             "nullable": false,
+             "name": "",
+             "type": "[string]",
+             "items": {
+              "nullable": false,
+              "name": "",
+              "type": "string"
+             }
+            }
+           }
+          ],
+          "projectedFrom": {
+           "type": "SimCharges"
+          }
+         },
+         {
+          "nullable": false,
+          "name": "wells",
+          "type": "[object]",
+          "required": true,
+          "properties": [
+           {
+            "nullable": false,
+            "name": "x",
+            "type": "number",
+            "required": true
+           },
+           {
+            "nullable": false,
+            "name": "y",
+            "type": "number",
+            "required": true
+           },
+           {
+            "nullable": false,
+            "name": "strength",
+            "type": "number",
+            "required": true
+           },
+           {
+            "nullable": false,
+            "name": "members",
+            "type": "[string]",
+            "required": true,
+            "items": {
+             "nullable": false,
+             "name": "",
+             "type": "string"
+            }
+           },
+           {
+            "nullable": false,
+            "name": "anchor",
+            "type": "string"
+           }
+          ],
+          "items": {
+           "nullable": false,
+           "name": "",
+           "type": "SimWell",
+           "projectedFrom": {
+            "type": "SimWell"
+           }
+          }
+         },
+         {
+          "nullable": false,
+          "name": "bounds",
+          "type": "[object]",
+          "required": true,
+          "properties": [
+           {
+            "nullable": false,
+            "name": "members",
+            "type": "[string]",
+            "required": true,
+            "items": {
+             "nullable": false,
+             "name": "",
+             "type": "string"
+            }
+           },
+           {
+            "nullable": false,
+            "name": "x",
+            "type": "number",
+            "required": true
+           },
+           {
+            "nullable": false,
+            "name": "y",
+            "type": "number",
+            "required": true
+           },
+           {
+            "nullable": false,
+            "name": "w",
+            "type": "number",
+            "required": true
+           },
+           {
+            "nullable": false,
+            "name": "h",
+            "type": "number",
+            "required": true
+           },
+           {
+            "nullable": false,
+            "name": "anchor",
+            "type": "string"
+           }
+          ],
+          "items": {
+           "nullable": false,
+           "name": "",
+           "type": "SimBounds",
+           "projectedFrom": {
+            "type": "SimBounds"
+           }
+          }
+         },
+         {
+          "nullable": false,
+          "name": "collide",
+          "type": "boolean",
+          "required": true
+         },
+         {
+          "nullable": false,
+          "name": "damping",
+          "type": "number",
+          "required": true
+         },
+         {
+          "nullable": false,
+          "name": "iterations",
+          "type": "number",
+          "required": true
+         },
+         {
+          "nullable": false,
+          "name": "alphaDecay",
+          "type": "number",
+          "required": true
+         },
+         {
+          "nullable": false,
+          "name": "seed",
+          "type": "number",
+          "required": true
+         },
+         {
+          "nullable": false,
+          "name": "alpha",
+          "type": "number"
+         }
+        ],
+        "listened": true
+       },
+       {
+        "key": "FORCE_SIM_DONE",
+        "id": "evt_DB1SC19BMKNT9YQ0ZTE49CC93T",
+        "name": "Force Sim Done",
+        "description": "Each body's settled position, in request order.",
+        "payloadSchema": [
+         {
+          "nullable": false,
+          "name": "key",
+          "type": "CallKey",
+          "required": true
+         },
+         {
+          "nullable": false,
+          "name": "bodies",
+          "type": "[object]",
+          "required": true,
+          "properties": [
+           {
+            "nullable": false,
+            "name": "id",
+            "type": "string",
+            "required": true
+           },
+           {
+            "nullable": false,
+            "name": "x",
+            "type": "number",
+            "required": true
+           },
+           {
+            "nullable": false,
+            "name": "y",
+            "type": "number",
+            "required": true
+           }
+          ],
+          "items": {
+           "nullable": false,
+           "name": "",
+           "type": "SimPlaced",
+           "projectedFrom": {
+            "type": "SimPlaced"
+           }
+          }
+         }
+        ]
+       }
+      ],
+      "transitions": [
+       {
+        "from": "ready",
+        "to": "ready",
+        "event": "INIT",
+        "eventId": "evt_Z72H4SS45TJ2X8MN4XVTM76VZB"
+       },
+       {
+        "from": "ready",
+        "to": "ready",
+        "event": "FORCE_SIM_REQUEST",
+        "eventId": "evt_AWZ98TBP54V2J02MXRXFQ746RA",
+        "effects": [
+         [
+          "let",
+          [
+           [
+            "n",
+            [
+             "array/len",
+             "@payload.bodies"
+            ]
+           ],
+           [
+            "ids",
+            [
+             "array/map",
+             "@payload.bodies",
+             [
+              "fn",
+              "b",
+              "@b.id"
+             ]
+            ],
+            "{\"version\":1,\"type\":{\"kind\":\"array\",\"inner\":{\"kind\":\"string\"}}}"
+           ],
+           [
+            "zb",
+            {
+             "id": "",
+             "x": 0,
+             "y": 0,
+             "mass": 0,
+             "radius": 0,
+             "fixed": false
+            },
+            "{\"version\":1,\"name\":\"SimBody\",\"type\":{\"kind\":\"struct\",\"fields\":[{\"name\":\"id\",\"fieldType\":{\"kind\":\"string\"},\"required\":true,\"constraints\":[]},{\"name\":\"x\",\"fieldType\":{\"kind\":\"number\"},\"required\":true,\"constraints\":[]},{\"name\":\"y\",\"fieldType\":{\"kind\":\"number\"},\"required\":true,\"constraints\":[]},{\"name\":\"mass\",\"fieldType\":{\"kind\":\"number\"},\"required\":true,\"constraints\":[]},{\"name\":\"radius\",\"fieldType\":{\"kind\":\"number\"},\"required\":true,\"constraints\":[]},{\"name\":\"fixed\",\"fieldType\":{\"kind\":\"boolean\"},\"required\":true,\"constraints\":[]},{\"name\":\"vx\",\"fieldType\":{\"kind\":\"number\"},\"required\":false,\"constraints\":[]},{\"name\":\"vy\",\"fieldType\":{\"kind\":\"number\"},\"required\":false,\"constraints\":[]}]}}"
+           ],
+           [
+            "zr",
+            {
+             "fixed": false,
+             "r": 0,
+             "adj": [],
+             "peers": [],
+             "pulls": [],
+             "boxes": []
+            },
+            "{\"version\":1,\"name\":\"SimRig\",\"type\":{\"kind\":\"struct\",\"fields\":[{\"name\":\"fixed\",\"fieldType\":{\"kind\":\"boolean\"},\"required\":true,\"constraints\":[]},{\"name\":\"r\",\"fieldType\":{\"kind\":\"number\"},\"required\":true,\"constraints\":[]},{\"name\":\"adj\",\"fieldType\":{\"kind\":\"array\",\"inner\":{\"kind\":\"typeref\",\"name\":\"SimLink\"}},\"required\":true,\"constraints\":[]},{\"name\":\"peers\",\"fieldType\":{\"kind\":\"array\",\"inner\":{\"kind\":\"number\"}},\"required\":true,\"constraints\":[]},{\"name\":\"pulls\",\"fieldType\":{\"kind\":\"array\",\"inner\":{\"kind\":\"typeref\",\"name\":\"SimPull\"}},\"required\":true,\"constraints\":[]},{\"name\":\"boxes\",\"fieldType\":{\"kind\":\"array\",\"inner\":{\"kind\":\"typeref\",\"name\":\"SimBox\"}},\"required\":true,\"constraints\":[]}]},\"named\":{\"SimBox\":{\"kind\":\"struct\",\"fields\":[{\"name\":\"x\",\"fieldType\":{\"kind\":\"number\"},\"required\":true,\"constraints\":[]},{\"name\":\"y\",\"fieldType\":{\"kind\":\"number\"},\"required\":true,\"constraints\":[]},{\"name\":\"w\",\"fieldType\":{\"kind\":\"number\"},\"required\":true,\"constraints\":[]},{\"name\":\"h\",\"fieldType\":{\"kind\":\"number\"},\"required\":true,\"constraints\":[]},{\"name\":\"anchor\",\"fieldType\":{\"kind\":\"number\"},\"required\":true,\"constraints\":[]}]},\"SimLink\":{\"kind\":\"struct\",\"fields\":[{\"name\":\"i\",\"fieldType\":{\"kind\":\"number\"},\"required\":true,\"constraints\":[]},{\"name\":\"o\",\"fieldType\":{\"kind\":\"number\"},\"required\":true,\"constraints\":[]},{\"name\":\"d\",\"fieldType\":{\"kind\":\"number\"},\"required\":true,\"constraints\":[]},{\"name\":\"s\",\"fieldType\":{\"kind\":\"number\"},\"required\":true,\"constraints\":[]}]},\"SimPull\":{\"kind\":\"struct\",\"fields\":[{\"name\":\"x\",\"fieldType\":{\"kind\":\"number\"},\"required\":true,\"constraints\":[]},{\"name\":\"y\",\"fieldType\":{\"kind\":\"number\"},\"required\":true,\"constraints\":[]},{\"name\":\"k\",\"fieldType\":{\"kind\":\"number\"},\"required\":true,\"constraints\":[]},{\"name\":\"anchor\",\"fieldType\":{\"kind\":\"number\"},\"required\":true,\"constraints\":[]}]}}}"
+           ],
+           [
+            "zm",
+            {
+             "x": 0,
+             "y": 0,
+             "vx": 0,
+             "vy": 0
+            },
+            "{\"version\":1,\"name\":\"SimMotion\",\"type\":{\"kind\":\"struct\",\"fields\":[{\"name\":\"x\",\"fieldType\":{\"kind\":\"number\"},\"required\":true,\"constraints\":[]},{\"name\":\"y\",\"fieldType\":{\"kind\":\"number\"},\"required\":true,\"constraints\":[]},{\"name\":\"vx\",\"fieldType\":{\"kind\":\"number\"},\"required\":true,\"constraints\":[]},{\"name\":\"vy\",\"fieldType\":{\"kind\":\"number\"},\"required\":true,\"constraints\":[]}]}}"
+           ],
+           [
+            "z0",
+            {
+             "x": 0,
+             "y": 0
+            }
+           ],
+           [
+            "damp",
+            "@payload.damping"
+           ],
+           [
+            "strength",
+            "@payload.charges.strength"
+           ],
+           [
+            "collide",
+            "@payload.collide"
+           ],
+           [
+            "decay",
+            "@payload.alphaDecay"
+           ],
+           [
+            "alpha0",
+            [
+             "default",
+             "@payload.alpha",
+             1
+            ]
+           ]
+          ],
+          [
+           "let",
+           [
+            [
+             "links",
+             [
+              "array/flatten",
+              [
+               "array/map",
+               "@payload.springs",
+               [
+                "fn",
+                "sp",
+                [
+                 "let",
+                 [
+                  [
+                   "ia",
+                   [
+                    "array/indexOf",
+                    "@ids",
+                    "@sp.a"
+                   ]
+                  ],
+                  [
+                   "ib",
+                   [
+                    "array/indexOf",
+                    "@ids",
+                    "@sp.b"
+                   ]
+                  ]
+                 ],
+                 [
+                  "if",
+                  [
+                   "or",
+                   [
+                    "<",
+                    "@ia",
+                    0
+                   ],
+                   [
+                    "<",
+                    "@ib",
+                    0
+                   ],
+                   [
+                    "=",
+                    "@ia",
+                    "@ib"
+                   ]
+                  ],
+                  [],
+                  [
+                   "let",
+                   [
+                    [
+                     "ma",
+                     [
+                      "object/get",
+                      [
+                       "default",
+                       [
+                        "array/nth",
+                        "@payload.bodies",
+                        "@ia"
+                       ],
+                       "@zb"
+                      ],
+                      "mass"
+                     ]
+                    ],
+                    [
+                     "mb",
+                     [
+                      "object/get",
+                      [
+                       "default",
+                       [
+                        "array/nth",
+                        "@payload.bodies",
+                        "@ib"
+                       ],
+                       "@zb"
+                      ],
+                      "mass"
+                     ]
+                    ]
+                   ],
+                   [
+                    "let",
+                    [
+                     [
+                      "share",
+                      [
+                       "default",
+                       [
+                        "/",
+                        "@mb",
+                        [
+                         "+",
+                         "@ma",
+                         "@mb"
+                        ]
+                       ],
+                       0.5
+                      ]
+                     ]
+                    ],
+                    [
+                     {
+                      "i": "@ia",
+                      "o": "@ib",
+                      "d": "@sp.length",
+                      "s": [
+                       "*",
+                       "@sp.strength",
+                       "@share"
+                      ]
+                     },
+                     {
+                      "i": "@ib",
+                      "o": "@ia",
+                      "d": "@sp.length",
+                      "s": [
+                       "*",
+                       "@sp.strength",
+                       [
+                        "-",
+                        1,
+                        "@share"
+                       ]
+                      ]
+                     }
+                    ]
+                   ]
+                  ]
+                 ]
+                ]
+               ]
+              ]
+             ],
+             "{\"version\":1,\"type\":{\"kind\":\"array\",\"inner\":{\"kind\":\"typeref\",\"name\":\"SimLink\"}},\"named\":{\"SimLink\":{\"kind\":\"struct\",\"fields\":[{\"name\":\"i\",\"fieldType\":{\"kind\":\"number\"},\"required\":true,\"constraints\":[]},{\"name\":\"o\",\"fieldType\":{\"kind\":\"number\"},\"required\":true,\"constraints\":[]},{\"name\":\"d\",\"fieldType\":{\"kind\":\"number\"},\"required\":true,\"constraints\":[]},{\"name\":\"s\",\"fieldType\":{\"kind\":\"number\"},\"required\":true,\"constraints\":[]}]}}}"
+            ],
+            [
+             "scopes",
+             [
+              "array/map",
+              "@payload.charges.scope",
+              [
+               "fn",
+               "sc",
+               [
+                "array/filter",
+                [
+                 "array/map",
+                 "@sc",
+                 [
+                  "fn",
+                  "id",
+                  [
+                   "array/indexOf",
+                   "@ids",
+                   "@id"
+                  ]
+                 ]
+                ],
+                [
+                 "fn",
+                 "j",
+                 [
+                  ">=",
+                  "@j",
+                  0
+                 ]
+                ]
+               ]
+              ]
+             ],
+             "{\"version\":1,\"type\":{\"kind\":\"array\",\"inner\":{\"kind\":\"array\",\"inner\":{\"kind\":\"number\"}}}}"
+            ]
+           ],
+           [
+            "let",
+            [
+             [
+              "rigs",
+              [
+               "array/pmap",
+               [
+                "array/range",
+                0,
+                "@n"
+               ],
+               [
+                "fn",
+                "i",
+                [
+                 "let",
+                 [
+                  [
+                   "b",
+                   [
+                    "default",
+                    [
+                     "array/nth",
+                     "@payload.bodies",
+                     "@i"
+                    ],
+                    "@zb"
+                   ]
+                  ]
+                 ],
+                 {
+                  "fixed": "@b.fixed",
+                  "r": "@b.radius",
+                  "adj": [
+                   "array/filter",
+                   "@links",
+                   [
+                    "fn",
+                    "l",
+                    [
+                     "=",
+                     "@l.i",
+                     "@i"
+                    ]
+                   ]
+                  ],
+                  "peers": [
+                   "array/filter",
+                   [
+                    "array/unique",
+                    [
+                     "array/flatten",
+                     [
+                      "array/filter",
+                      "@scopes",
+                      [
+                       "fn",
+                       "sc",
+                       [
+                        "array/includes",
+                        "@sc",
+                        "@i"
+                       ]
+                      ]
+                     ]
+                    ]
+                   ],
+                   [
+                    "fn",
+                    "j",
+                    [
+                     "!=",
+                     "@j",
+                     "@i"
+                    ]
+                   ]
+                  ],
+                  "pulls": [
+                   "array/map",
+                   [
+                    "array/filter",
+                    "@payload.wells",
+                    [
+                     "fn",
+                     "w",
+                     [
+                      "array/includes",
+                      "@w.members",
+                      "@b.id"
+                     ]
+                    ]
+                   ],
+                   [
+                    "fn",
+                    "w",
+                    {
+                     "x": "@w.x",
+                     "y": "@w.y",
+                     "k": "@w.strength",
+                     "anchor": [
+                      "array/indexOf",
+                      "@ids",
+                      [
+                       "default",
+                       "@w.anchor",
+                       ""
+                      ]
+                     ]
+                    }
+                   ]
+                  ],
+                  "boxes": [
+                   "array/map",
+                   [
+                    "array/filter",
+                    "@payload.bounds",
+                    [
+                     "fn",
+                     "w",
+                     [
+                      "array/includes",
+                      "@w.members",
+                      "@b.id"
+                     ]
+                    ]
+                   ],
+                   [
+                    "fn",
+                    "w",
+                    {
+                     "x": "@w.x",
+                     "y": "@w.y",
+                     "w": "@w.w",
+                     "h": "@w.h",
+                     "anchor": [
+                      "array/indexOf",
+                      "@ids",
+                      [
+                       "default",
+                       "@w.anchor",
+                       ""
+                      ]
+                     ]
+                    }
+                   ]
+                  ]
+                 }
+                ]
+               ]
+              ],
+              "{\"version\":1,\"type\":{\"kind\":\"array\",\"inner\":{\"kind\":\"typeref\",\"name\":\"SimRig\"}},\"named\":{\"SimBox\":{\"kind\":\"struct\",\"fields\":[{\"name\":\"x\",\"fieldType\":{\"kind\":\"number\"},\"required\":true,\"constraints\":[]},{\"name\":\"y\",\"fieldType\":{\"kind\":\"number\"},\"required\":true,\"constraints\":[]},{\"name\":\"w\",\"fieldType\":{\"kind\":\"number\"},\"required\":true,\"constraints\":[]},{\"name\":\"h\",\"fieldType\":{\"kind\":\"number\"},\"required\":true,\"constraints\":[]},{\"name\":\"anchor\",\"fieldType\":{\"kind\":\"number\"},\"required\":true,\"constraints\":[]}]},\"SimLink\":{\"kind\":\"struct\",\"fields\":[{\"name\":\"i\",\"fieldType\":{\"kind\":\"number\"},\"required\":true,\"constraints\":[]},{\"name\":\"o\",\"fieldType\":{\"kind\":\"number\"},\"required\":true,\"constraints\":[]},{\"name\":\"d\",\"fieldType\":{\"kind\":\"number\"},\"required\":true,\"constraints\":[]},{\"name\":\"s\",\"fieldType\":{\"kind\":\"number\"},\"required\":true,\"constraints\":[]}]},\"SimPull\":{\"kind\":\"struct\",\"fields\":[{\"name\":\"x\",\"fieldType\":{\"kind\":\"number\"},\"required\":true,\"constraints\":[]},{\"name\":\"y\",\"fieldType\":{\"kind\":\"number\"},\"required\":true,\"constraints\":[]},{\"name\":\"k\",\"fieldType\":{\"kind\":\"number\"},\"required\":true,\"constraints\":[]},{\"name\":\"anchor\",\"fieldType\":{\"kind\":\"number\"},\"required\":true,\"constraints\":[]}]},\"SimRig\":{\"kind\":\"struct\",\"fields\":[{\"name\":\"fixed\",\"fieldType\":{\"kind\":\"boolean\"},\"required\":true,\"constraints\":[]},{\"name\":\"r\",\"fieldType\":{\"kind\":\"number\"},\"required\":true,\"constraints\":[]},{\"name\":\"adj\",\"fieldType\":{\"kind\":\"array\",\"inner\":{\"kind\":\"typeref\",\"name\":\"SimLink\"}},\"required\":true,\"constraints\":[]},{\"name\":\"peers\",\"fieldType\":{\"kind\":\"array\",\"inner\":{\"kind\":\"number\"}},\"required\":true,\"constraints\":[]},{\"name\":\"pulls\",\"fieldType\":{\"kind\":\"array\",\"inner\":{\"kind\":\"typeref\",\"name\":\"SimPull\"}},\"required\":true,\"constraints\":[]},{\"name\":\"boxes\",\"fieldType\":{\"kind\":\"array\",\"inner\":{\"kind\":\"typeref\",\"name\":\"SimBox\"}},\"required\":true,\"constraints\":[]}]}}}"
+             ]
+            ],
+            [
+             "let",
+             [
+              [
+               "starts",
+               [
+                "array/map",
+                [
+                 "array/range",
+                 0,
+                 "@n"
+                ],
+                [
+                 "fn",
+                 "i",
+                 [
+                  "let",
+                  [
+                   [
+                    "b",
+                    [
+                     "default",
+                     [
+                      "array/nth",
+                      "@payload.bodies",
+                      "@i"
+                     ],
+                     "@zb"
+                    ]
+                   ]
+                  ],
+                  [
+                   "if",
+                   "@b.fixed",
+                   {
+                    "x": "@b.x",
+                    "y": "@b.y",
+                    "vx": 0,
+                    "vy": 0
+                   },
+                   [
+                    "if",
+                    [
+                     "!=",
+                     "@b.vx",
+                     null
+                    ],
+                    {
+                     "x": "@b.x",
+                     "y": "@b.y",
+                     "vx": "@b.vx",
+                     "vy": [
+                      "default",
+                      "@b.vy",
+                      0
+                     ]
+                    },
+                    [
+                     "let",
+                     [
+                      [
+                       "ang",
+                       [
+                        "+",
+                        [
+                         "*",
+                         "@payload.seed",
+                         0.7
+                        ],
+                        [
+                         "*",
+                         "@i",
+                         2.399963
+                        ]
+                       ]
+                      ]
+                     ],
+                     {
+                      "x": [
+                       "+",
+                       "@b.x",
+                       [
+                        "*",
+                        0.001,
+                        [
+                         "math/cos",
+                         "@ang"
+                        ]
+                       ]
+                      ],
+                      "y": [
+                       "+",
+                       "@b.y",
+                       [
+                        "*",
+                        0.001,
+                        [
+                         "math/sin",
+                         "@ang"
+                        ]
+                       ]
+                      ],
+                      "vx": 0,
+                      "vy": 0
+                     }
+                    ]
+                   ]
+                  ]
+                 ]
+                ]
+               ],
+               "{\"version\":1,\"type\":{\"kind\":\"array\",\"inner\":{\"kind\":\"typeref\",\"name\":\"SimMotion\"}},\"named\":{\"SimMotion\":{\"kind\":\"struct\",\"fields\":[{\"name\":\"x\",\"fieldType\":{\"kind\":\"number\"},\"required\":true,\"constraints\":[]},{\"name\":\"y\",\"fieldType\":{\"kind\":\"number\"},\"required\":true,\"constraints\":[]},{\"name\":\"vx\",\"fieldType\":{\"kind\":\"number\"},\"required\":true,\"constraints\":[]},{\"name\":\"vy\",\"fieldType\":{\"kind\":\"number\"},\"required\":true,\"constraints\":[]}]}}}"
+              ]
+             ],
+             [
+              "let",
+              [
+               [
+                "settled",
+                [
+                 "array/reduce",
+                 [
+                  "array/range",
+                  0,
+                  "@payload.iterations"
+                 ],
+                 "@starts",
+                 [
+                  "fn",
+                  [
+                   "S",
+                   "t"
+                  ],
+                  [
+                   "let",
+                   [
+                    [
+                     "alpha",
+                     [
+                      "*",
+                      "@alpha0",
+                      [
+                       "default",
+                       [
+                        "math/pow",
+                        [
+                         "-",
+                         1,
+                         "@decay"
+                        ],
+                        [
+                         "+",
+                         "@t",
+                         1
+                        ]
+                       ],
+                       0
+                      ]
+                     ]
+                    ]
+                   ],
+                   [
+                    "let",
+                    [
+                     [
+                      "moved",
+                      [
+                       "array/pmap",
+                       [
+                        "array/range",
+                        0,
+                        "@n"
+                       ],
+                       [
+                        "fn",
+                        "i",
+                        [
+                         "let",
+                         [
+                          [
+                           "r",
+                           [
+                            "default",
+                            [
+                             "array/nth",
+                             "@rigs",
+                             "@i"
+                            ],
+                            "@zr"
+                           ]
+                          ],
+                          [
+                           "s",
+                           [
+                            "default",
+                            [
+                             "array/nth",
+                             "@S",
+                             "@i"
+                            ],
+                            "@zm"
+                           ]
+                          ]
+                         ],
+                         [
+                          "if",
+                          "@r.fixed",
+                          {
+                           "x": "@s.x",
+                           "y": "@s.y",
+                           "vx": 0,
+                           "vy": 0
+                          },
+                          [
+                           "let",
+                           [
+                            [
+                             "spring",
+                             [
+                              "array/preduce",
+                              [
+                               "array/map",
+                               "@r.adj",
+                               [
+                                "fn",
+                                "l",
+                                [
+                                 "let",
+                                 [
+                                  [
+                                   "d",
+                                   [
+                                    "vec/sub",
+                                    [
+                                     "default",
+                                     [
+                                      "array/nth",
+                                      "@S",
+                                      "@l.o"
+                                     ],
+                                     "@zm"
+                                    ],
+                                    "@s"
+                                   ]
+                                  ]
+                                 ],
+                                 [
+                                  "let",
+                                  [
+                                   [
+                                    "len",
+                                    [
+                                     "math/max",
+                                     [
+                                      "vec/length",
+                                      "@d"
+                                     ],
+                                     0.000001
+                                    ]
+                                   ]
+                                  ],
+                                  [
+                                   "vec/scale",
+                                   "@d",
+                                   [
+                                    "*",
+                                    [
+                                     "default",
+                                     [
+                                      "/",
+                                      [
+                                       "-",
+                                       "@len",
+                                       "@l.d"
+                                      ],
+                                      "@len"
+                                     ],
+                                     0
+                                    ],
+                                    "@alpha",
+                                    "@l.s"
+                                   ]
+                                  ]
+                                 ]
+                                ]
+                               ]
+                              ],
+                              "@z0",
+                              [
+                               "fn",
+                               [
+                                "a",
+                                "b"
+                               ],
+                               [
+                                "vec/add",
+                                "@a",
+                                "@b"
+                               ]
+                              ]
+                             ]
+                            ],
+                            [
+                             "push",
+                             [
+                              "array/preduce",
+                              [
+                               "array/map",
+                               "@r.peers",
+                               [
+                                "fn",
+                                "j",
+                                [
+                                 "let",
+                                 [
+                                  [
+                                   "o",
+                                   [
+                                    "default",
+                                    [
+                                     "array/nth",
+                                     "@S",
+                                     "@j"
+                                    ],
+                                    "@zm"
+                                   ]
+                                  ],
+                                  [
+                                   "orr",
+                                   [
+                                    "object/get",
+                                    [
+                                     "default",
+                                     [
+                                      "array/nth",
+                                      "@rigs",
+                                      "@j"
+                                     ],
+                                     "@zr"
+                                    ],
+                                    "r"
+                                   ]
+                                  ]
+                                 ],
+                                 [
+                                  "let",
+                                  [
+                                   [
+                                    "d",
+                                    [
+                                     "vec/sub",
+                                     "@o",
+                                     "@s"
+                                    ]
+                                   ]
+                                  ],
+                                  [
+                                   "let",
+                                   [
+                                    [
+                                     "d2",
+                                     [
+                                      "math/max",
+                                      [
+                                       "vec/length-sq",
+                                       "@d"
+                                      ],
+                                      1
+                                     ]
+                                    ]
+                                   ],
+                                   [
+                                    "let",
+                                    [
+                                     [
+                                      "dist",
+                                      [
+                                       "math/sqrt",
+                                       "@d2"
+                                      ]
+                                     ],
+                                     [
+                                      "rr",
+                                      [
+                                       "+",
+                                       "@r.r",
+                                       "@orr"
+                                      ]
+                                     ]
+                                    ],
+                                    [
+                                     "let",
+                                     [
+                                      [
+                                       "rep",
+                                       [
+                                        "default",
+                                        [
+                                         "/",
+                                         [
+                                          "*",
+                                          "@strength",
+                                          "@alpha"
+                                         ],
+                                         "@d2"
+                                        ],
+                                        0
+                                       ]
+                                      ],
+                                      [
+                                       "hit",
+                                       [
+                                        "if",
+                                        [
+                                         "and",
+                                         "@collide",
+                                         [
+                                          "geo/circle-overlap",
+                                          {
+                                           "x": "@s.x",
+                                           "y": "@s.y",
+                                           "r": "@r.r"
+                                          },
+                                          {
+                                           "x": "@o.x",
+                                           "y": "@o.y",
+                                           "r": "@orr"
+                                          }
+                                         ]
+                                        ],
+                                        [
+                                         "*",
+                                         [
+                                          "default",
+                                          [
+                                           "/",
+                                           [
+                                            "-",
+                                            "@rr",
+                                            "@dist"
+                                           ],
+                                           "@dist"
+                                          ],
+                                          0
+                                         ],
+                                         0.9,
+                                         [
+                                          "default",
+                                          [
+                                           "/",
+                                           [
+                                            "*",
+                                            "@orr",
+                                            "@orr"
+                                           ],
+                                           [
+                                            "+",
+                                            [
+                                             "*",
+                                             "@r.r",
+                                             "@r.r"
+                                            ],
+                                            [
+                                             "*",
+                                             "@orr",
+                                             "@orr"
+                                            ]
+                                           ]
+                                          ],
+                                          0.5
+                                         ]
+                                        ],
+                                        0
+                                       ]
+                                      ]
+                                     ],
+                                     [
+                                      "vec/scale",
+                                      "@d",
+                                      [
+                                       "-",
+                                       0,
+                                       [
+                                        "+",
+                                        "@rep",
+                                        "@hit"
+                                       ]
+                                      ]
+                                     ]
+                                    ]
+                                   ]
+                                  ]
+                                 ]
+                                ]
+                               ]
+                              ],
+                              "@z0",
+                              [
+                               "fn",
+                               [
+                                "a",
+                                "b"
+                               ],
+                               [
+                                "vec/add",
+                                "@a",
+                                "@b"
+                               ]
+                              ]
+                             ]
+                            ],
+                            [
+                             "pull",
+                             [
+                              "array/preduce",
+                              [
+                               "array/map",
+                               "@r.pulls",
+                               [
+                                "fn",
+                                "p",
+                                [
+                                 "let",
+                                 [
+                                  [
+                                   "origin",
+                                   [
+                                    "if",
+                                    [
+                                     ">=",
+                                     "@p.anchor",
+                                     0
+                                    ],
+                                    [
+                                     "default",
+                                     [
+                                      "array/nth",
+                                      "@S",
+                                      "@p.anchor"
+                                     ],
+                                     "@zm"
+                                    ],
+                                    "@z0"
+                                   ]
+                                  ]
+                                 ],
+                                 [
+                                  "vec/scale",
+                                  [
+                                   "vec/sub",
+                                   {
+                                    "x": [
+                                     "+",
+                                     "@origin.x",
+                                     "@p.x"
+                                    ],
+                                    "y": [
+                                     "+",
+                                     "@origin.y",
+                                     "@p.y"
+                                    ]
+                                   },
+                                   "@s"
+                                  ],
+                                  [
+                                   "*",
+                                   "@p.k",
+                                   "@alpha"
+                                  ]
+                                 ]
+                                ]
+                               ]
+                              ],
+                              "@z0",
+                              [
+                               "fn",
+                               [
+                                "a",
+                                "b"
+                               ],
+                               [
+                                "vec/add",
+                                "@a",
+                                "@b"
+                               ]
+                              ]
+                             ]
+                            ]
+                           ],
+                           [
+                            "let",
+                            [
+                             [
+                              "v",
+                              [
+                               "default",
+                               [
+                                "as",
+                                [
+                                 "vec/scale",
+                                 [
+                                  "vec/add",
+                                  [
+                                   "vec/add",
+                                   {
+                                    "x": "@s.vx",
+                                    "y": "@s.vy"
+                                   },
+                                   "@spring"
+                                  ],
+                                  [
+                                   "vec/add",
+                                   "@push",
+                                   "@pull"
+                                  ]
+                                 ],
+                                 "@damp"
+                                ],
+                                "SimVec"
+                               ],
+                               "@z0"
+                              ],
+                              "{\"version\":1,\"name\":\"SimVec\",\"type\":{\"kind\":\"struct\",\"fields\":[{\"name\":\"x\",\"fieldType\":{\"kind\":\"number\"},\"required\":true,\"constraints\":[]},{\"name\":\"y\",\"fieldType\":{\"kind\":\"number\"},\"required\":true,\"constraints\":[]}]}}"
+                             ]
+                            ],
+                            {
+                             "x": [
+                              "+",
+                              "@s.x",
+                              "@v.x"
+                             ],
+                             "y": [
+                              "+",
+                              "@s.y",
+                              "@v.y"
+                             ],
+                             "vx": "@v.x",
+                             "vy": "@v.y"
+                            }
+                           ]
+                          ]
+                         ]
+                        ]
+                       ]
+                      ],
+                      "{\"version\":1,\"type\":{\"kind\":\"array\",\"inner\":{\"kind\":\"typeref\",\"name\":\"SimMotion\"}},\"named\":{\"SimMotion\":{\"kind\":\"struct\",\"fields\":[{\"name\":\"x\",\"fieldType\":{\"kind\":\"number\"},\"required\":true,\"constraints\":[]},{\"name\":\"y\",\"fieldType\":{\"kind\":\"number\"},\"required\":true,\"constraints\":[]},{\"name\":\"vx\",\"fieldType\":{\"kind\":\"number\"},\"required\":true,\"constraints\":[]},{\"name\":\"vy\",\"fieldType\":{\"kind\":\"number\"},\"required\":true,\"constraints\":[]}]}}}"
+                     ]
+                    ],
+                    [
+                     "array/pmap",
+                     [
+                      "array/range",
+                      0,
+                      "@n"
+                     ],
+                     [
+                      "fn",
+                      "i",
+                      [
+                       "let",
+                       [
+                        [
+                         "r",
+                         [
+                          "default",
+                          [
+                           "array/nth",
+                           "@rigs",
+                           "@i"
+                          ],
+                          "@zr"
+                         ]
+                        ],
+                        [
+                         "m",
+                         [
+                          "default",
+                          [
+                           "array/nth",
+                           "@moved",
+                           "@i"
+                          ],
+                          "@zm"
+                         ]
+                        ]
+                       ],
+                       [
+                        "array/reduce",
+                        "@r.boxes",
+                        "@m",
+                        [
+                         "fn",
+                         [
+                          "p",
+                          "bx"
+                         ],
+                         [
+                          "let",
+                          [
+                           [
+                            "origin",
+                            [
+                             "if",
+                             [
+                              ">=",
+                              "@bx.anchor",
+                              0
+                             ],
+                             [
+                              "default",
+                              [
+                               "array/nth",
+                               "@moved",
+                               "@bx.anchor"
+                              ],
+                              "@zm"
+                             ],
+                             "@z0"
+                            ]
+                           ]
+                          ],
+                          [
+                           "let",
+                           [
+                            [
+                             "left",
+                             [
+                              "+",
+                              "@origin.x",
+                              "@bx.x"
+                             ]
+                            ],
+                            [
+                             "top",
+                             [
+                              "+",
+                              "@origin.y",
+                              "@bx.y"
+                             ]
+                            ]
+                           ],
+                           [
+                            "if",
+                            [
+                             "geo/point-in-rect",
+                             {
+                              "x": "@p.x",
+                              "y": "@p.y"
+                             },
+                             {
+                              "x": "@left",
+                              "y": "@top",
+                              "w": "@bx.w",
+                              "h": "@bx.h"
+                             }
+                            ],
+                            "@p",
+                            {
+                             "x": [
+                              "math/clamp",
+                              "@p.x",
+                              "@left",
+                              [
+                               "+",
+                               "@left",
+                               "@bx.w"
+                              ]
+                             ],
+                             "y": [
+                              "math/clamp",
+                              "@p.y",
+                              "@top",
+                              [
+                               "+",
+                               "@top",
+                               "@bx.h"
+                              ]
+                             ],
+                             "vx": "@p.vx",
+                             "vy": "@p.vy"
+                            }
+                           ]
+                          ]
+                         ]
+                        ]
+                       ]
+                      ]
+                     ]
+                    ]
+                   ]
+                  ]
+                 ]
+                ],
+                "{\"version\":1,\"type\":{\"kind\":\"array\",\"inner\":{\"kind\":\"typeref\",\"name\":\"SimMotion\"}},\"named\":{\"SimMotion\":{\"kind\":\"struct\",\"fields\":[{\"name\":\"x\",\"fieldType\":{\"kind\":\"number\"},\"required\":true,\"constraints\":[]},{\"name\":\"y\",\"fieldType\":{\"kind\":\"number\"},\"required\":true,\"constraints\":[]},{\"name\":\"vx\",\"fieldType\":{\"kind\":\"number\"},\"required\":true,\"constraints\":[]},{\"name\":\"vy\",\"fieldType\":{\"kind\":\"number\"},\"required\":true,\"constraints\":[]}]}}}"
+               ]
+              ],
+              [
+               "do",
+               [
+                "set",
+                "@entity.count",
+                "@n"
+               ],
+               [
+                "emit",
+                "FORCE_SIM_DONE",
+                {
+                 "key": "@payload.key",
+                 "bodies": [
+                  "array/map",
+                  [
+                   "array/range",
+                   0,
+                   "@n"
+                  ],
+                  [
+                   "fn",
+                   "i",
+                   [
+                    "let",
+                    [
+                     [
+                      "m",
+                      [
+                       "default",
+                       [
+                        "array/nth",
+                        "@settled",
+                        "@i"
+                       ],
+                       "@zm"
+                      ]
+                     ]
+                    ],
+                    {
+                     "id": [
+                      "default",
+                      [
+                       "array/nth",
+                       "@ids",
+                       "@i"
+                      ],
+                      ""
+                     ],
+                     "x": "@m.x",
+                     "y": "@m.y"
+                    }
+                   ]
+                  ]
+                 ]
+                }
+               ]
+              ]
+             ]
+            ]
+           ]
+          ]
+         ]
+        ]
+       }
+      ]
+     },
+     "dispatch": "client",
+     "sourceDeclaration": {
+      "traitId": "trt_6Z4EHYAEVC7DPBWDRXNE1GPT2G",
+      "fingerprint": "4b67ad8ae0aeea4ad7ef2680f9cd72bcafa91b81534fa633d720bf047f4541a4"
+     }
+    }
+   ],
+   "types": {
+    "SimBody": [
+     {
+      "nullable": false,
+      "name": "id",
+      "type": "string",
+      "required": true
+     },
+     {
+      "nullable": false,
+      "name": "x",
+      "type": "number",
+      "required": true
+     },
+     {
+      "nullable": false,
+      "name": "y",
+      "type": "number",
+      "required": true
+     },
+     {
+      "nullable": false,
+      "name": "mass",
+      "type": "number",
+      "required": true
+     },
+     {
+      "nullable": false,
+      "name": "radius",
+      "type": "number",
+      "required": true
+     },
+     {
+      "nullable": false,
+      "name": "fixed",
+      "type": "boolean",
+      "required": true
+     },
+     {
+      "nullable": false,
+      "name": "vx",
+      "type": "number"
+     },
+     {
+      "nullable": false,
+      "name": "vy",
+      "type": "number"
+     }
+    ],
+    "SimBounds": [
+     {
+      "nullable": false,
+      "name": "members",
+      "type": "[string]",
+      "required": true,
+      "items": {
+       "nullable": false,
+       "name": "",
+       "type": "string"
+      }
+     },
+     {
+      "nullable": false,
+      "name": "x",
+      "type": "number",
+      "required": true
+     },
+     {
+      "nullable": false,
+      "name": "y",
+      "type": "number",
+      "required": true
+     },
+     {
+      "nullable": false,
+      "name": "w",
+      "type": "number",
+      "required": true
+     },
+     {
+      "nullable": false,
+      "name": "h",
+      "type": "number",
+      "required": true
+     },
+     {
+      "nullable": false,
+      "name": "anchor",
+      "type": "string"
+     }
+    ],
+    "SimBox": [
+     {
+      "nullable": false,
+      "name": "x",
+      "type": "number",
+      "required": true
+     },
+     {
+      "nullable": false,
+      "name": "y",
+      "type": "number",
+      "required": true
+     },
+     {
+      "nullable": false,
+      "name": "w",
+      "type": "number",
+      "required": true
+     },
+     {
+      "nullable": false,
+      "name": "h",
+      "type": "number",
+      "required": true
+     },
+     {
+      "nullable": false,
+      "name": "anchor",
+      "type": "number",
+      "required": true
+     }
+    ],
+    "SimCharges": [
+     {
+      "nullable": false,
+      "name": "strength",
+      "type": "number",
+      "required": true
+     },
+     {
+      "nullable": false,
+      "name": "scope",
+      "type": "[[string]]",
+      "required": true,
+      "items": {
+       "nullable": false,
+       "name": "",
+       "type": "[string]",
+       "items": {
+        "nullable": false,
+        "name": "",
+        "type": "string"
+       }
+      }
+     }
+    ],
+    "SimLink": [
+     {
+      "nullable": false,
+      "name": "i",
+      "type": "number",
+      "required": true
+     },
+     {
+      "nullable": false,
+      "name": "o",
+      "type": "number",
+      "required": true
+     },
+     {
+      "nullable": false,
+      "name": "d",
+      "type": "number",
+      "required": true
+     },
+     {
+      "nullable": false,
+      "name": "s",
+      "type": "number",
+      "required": true
+     }
+    ],
+    "SimMotion": [
+     {
+      "nullable": false,
+      "name": "x",
+      "type": "number",
+      "required": true
+     },
+     {
+      "nullable": false,
+      "name": "y",
+      "type": "number",
+      "required": true
+     },
+     {
+      "nullable": false,
+      "name": "vx",
+      "type": "number",
+      "required": true
+     },
+     {
+      "nullable": false,
+      "name": "vy",
+      "type": "number",
+      "required": true
+     }
+    ],
+    "SimPlaced": [
+     {
+      "nullable": false,
+      "name": "id",
+      "type": "string",
+      "required": true
+     },
+     {
+      "nullable": false,
+      "name": "x",
+      "type": "number",
+      "required": true
+     },
+     {
+      "nullable": false,
+      "name": "y",
+      "type": "number",
+      "required": true
+     }
+    ],
+    "SimPull": [
+     {
+      "nullable": false,
+      "name": "x",
+      "type": "number",
+      "required": true
+     },
+     {
+      "nullable": false,
+      "name": "y",
+      "type": "number",
+      "required": true
+     },
+     {
+      "nullable": false,
+      "name": "k",
+      "type": "number",
+      "required": true
+     },
+     {
+      "nullable": false,
+      "name": "anchor",
+      "type": "number",
+      "required": true
+     }
+    ],
+    "SimRig": [
+     {
+      "nullable": false,
+      "name": "fixed",
+      "type": "boolean",
+      "required": true
+     },
+     {
+      "nullable": false,
+      "name": "r",
+      "type": "number",
+      "required": true
+     },
+     {
+      "nullable": false,
+      "name": "adj",
+      "type": "[object]",
+      "required": true,
+      "properties": [
+       {
+        "nullable": false,
+        "name": "i",
+        "type": "number",
+        "required": true
+       },
+       {
+        "nullable": false,
+        "name": "o",
+        "type": "number",
+        "required": true
+       },
+       {
+        "nullable": false,
+        "name": "d",
+        "type": "number",
+        "required": true
+       },
+       {
+        "nullable": false,
+        "name": "s",
+        "type": "number",
+        "required": true
+       }
+      ],
+      "items": {
+       "nullable": false,
+       "name": "",
+       "type": "SimLink",
+       "projectedFrom": {
+        "type": "SimLink"
+       }
+      }
+     },
+     {
+      "nullable": false,
+      "name": "peers",
+      "type": "[number]",
+      "required": true,
+      "items": {
+       "nullable": false,
+       "name": "",
+       "type": "number"
+      }
+     },
+     {
+      "nullable": false,
+      "name": "pulls",
+      "type": "[object]",
+      "required": true,
+      "properties": [
+       {
+        "nullable": false,
+        "name": "x",
+        "type": "number",
+        "required": true
+       },
+       {
+        "nullable": false,
+        "name": "y",
+        "type": "number",
+        "required": true
+       },
+       {
+        "nullable": false,
+        "name": "k",
+        "type": "number",
+        "required": true
+       },
+       {
+        "nullable": false,
+        "name": "anchor",
+        "type": "number",
+        "required": true
+       }
+      ],
+      "items": {
+       "nullable": false,
+       "name": "",
+       "type": "SimPull",
+       "projectedFrom": {
+        "type": "SimPull"
+       }
+      }
+     },
+     {
+      "nullable": false,
+      "name": "boxes",
+      "type": "[object]",
+      "required": true,
+      "properties": [
+       {
+        "nullable": false,
+        "name": "x",
+        "type": "number",
+        "required": true
+       },
+       {
+        "nullable": false,
+        "name": "y",
+        "type": "number",
+        "required": true
+       },
+       {
+        "nullable": false,
+        "name": "w",
+        "type": "number",
+        "required": true
+       },
+       {
+        "nullable": false,
+        "name": "h",
+        "type": "number",
+        "required": true
+       },
+       {
+        "nullable": false,
+        "name": "anchor",
+        "type": "number",
+        "required": true
+       }
+      ],
+      "items": {
+       "nullable": false,
+       "name": "",
+       "type": "SimBox",
+       "projectedFrom": {
+        "type": "SimBox"
+       }
+      }
+     }
+    ],
+    "SimSpring": [
+     {
+      "nullable": false,
+      "name": "a",
+      "type": "string",
+      "required": true
+     },
+     {
+      "nullable": false,
+      "name": "b",
+      "type": "string",
+      "required": true
+     },
+     {
+      "nullable": false,
+      "name": "length",
+      "type": "number",
+      "required": true
+     },
+     {
+      "nullable": false,
+      "name": "strength",
+      "type": "number",
+      "required": true
+     }
+    ],
+    "SimVec": [
+     {
+      "nullable": false,
+      "name": "x",
+      "type": "number",
+      "required": true
+     },
+     {
+      "nullable": false,
+      "name": "y",
+      "type": "number",
+      "required": true
+     }
+    ],
+    "SimWell": [
+     {
+      "nullable": false,
+      "name": "x",
+      "type": "number",
+      "required": true
+     },
+     {
+      "nullable": false,
+      "name": "y",
+      "type": "number",
+      "required": true
+     },
+     {
+      "nullable": false,
+      "name": "strength",
+      "type": "number",
+      "required": true
+     },
+     {
+      "nullable": false,
+      "name": "members",
+      "type": "[string]",
+      "required": true,
+      "items": {
+       "nullable": false,
+       "name": "",
+       "type": "string"
+      }
+     },
+     {
+      "nullable": false,
+      "name": "anchor",
+      "type": "string"
+     }
+    ]
+   }
+  }
+ ],
+ "schemaVersion": 1,
+ "ledger": {
+  "schemaVersion": 1,
+  "entries": {
+   "ent_CBNPH2P3DX1PYPZ7YSPP7KTR7V": {
+    "id": "ent_CBNPH2P3DX1PYPZ7YSPP7KTR7V",
+    "kind": "entity",
+    "bakedName": "ForceSimRun",
+    "curName": "ForceSimRun",
+    "renames": [],
+    "owner": "workspace"
+   },
+   "evt_AWZ98TBP54V2J02MXRXFQ746RA": {
+    "id": "evt_AWZ98TBP54V2J02MXRXFQ746RA",
+    "kind": "event",
+    "bakedName": "FORCE_SIM_REQUEST",
+    "curName": "FORCE_SIM_REQUEST",
+    "renames": [],
+    "owner": "workspace",
+    "parent": "trt_6Z4EHYAEVC7DPBWDRXNE1GPT2G"
+   },
+   "evt_DB1SC19BMKNT9YQ0ZTE49CC93T": {
+    "id": "evt_DB1SC19BMKNT9YQ0ZTE49CC93T",
+    "kind": "event",
+    "bakedName": "FORCE_SIM_DONE",
+    "curName": "FORCE_SIM_DONE",
+    "renames": [],
+    "owner": "workspace",
+    "parent": "trt_6Z4EHYAEVC7DPBWDRXNE1GPT2G"
+   },
+   "evt_Z72H4SS45TJ2X8MN4XVTM76VZB": {
+    "id": "evt_Z72H4SS45TJ2X8MN4XVTM76VZB",
+    "kind": "event",
+    "bakedName": "INIT",
+    "curName": "INIT",
+    "renames": [],
+    "owner": "workspace",
+    "parent": "trt_6Z4EHYAEVC7DPBWDRXNE1GPT2G"
+   },
+   "orb_DR76XNRZX4FYJ5423N5657KRZG": {
+    "id": "orb_DR76XNRZX4FYJ5423N5657KRZG",
+    "kind": "orbital",
+    "bakedName": "ForceSimOrbital",
+    "curName": "ForceSimOrbital",
+    "renames": [],
+    "owner": "workspace"
+   },
+   "trt_6Z4EHYAEVC7DPBWDRXNE1GPT2G": {
+    "id": "trt_6Z4EHYAEVC7DPBWDRXNE1GPT2G",
+    "kind": "trait",
+    "bakedName": "ForceSim",
+    "curName": "ForceSim",
+    "renames": [],
+    "owner": "workspace"
+   }
+  }
+ }
+}
