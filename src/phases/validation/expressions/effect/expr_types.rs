@@ -6,7 +6,7 @@
 
 use super::set::ExprReturnCtx;
 use super::{GuaranteedPayloads, TraitScopes};
-use crate::type_infer::{trace_narrowed_under, trace_types_under};
+use crate::type_infer::{trace_narrowed_under, trace_step_types_under, trace_types_under, StepTrace};
 use orbital_core_base::ir::{OirEffect, OirExpr, OirType};
 use orbital_core_base::schema::{EntityDefinition, OrbitalSchema, SExpression, TraitReference};
 use orbital_core_eval::lower::{lower_sexpr, recognized_call_head};
@@ -26,13 +26,58 @@ pub fn expression_narrowings(schema: &OrbitalSchema) -> Vec<String> {
 }
 
 fn traced(schema: &OrbitalSchema, narrowings: bool) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    each_unit(schema, &mut |at, guard, effects, ctx| unit(guard, effects.iter().copied(), at, ctx, narrowings, &mut out));
+    out
+}
+
+/// Each guard and effect of the program's inline traits lowered, with the check's step types for it (an effect
+/// typed where its guard holds), by path.
+pub fn step_traces(schema: &OrbitalSchema) -> Vec<(String, OirExpr, StepTrace)> {
+    step_units(schema).into_iter().map(|(at, _, lowered, trace)| (at, lowered, trace)).collect()
+}
+
+/// Each guard and effect of `schema` as written, lowered, and the types the check traced through it.
+pub fn step_units(schema: &OrbitalSchema) -> Vec<(String, SExpression, OirExpr, StepTrace)> {
+    step_units_where(schema, &|_| true)
+}
+
+/// [`step_units`] of the transitions and ticks whose path (`orbitals[i].traits[j].ticks[k]`, …) `keep` admits; the
+/// others are not traced.
+pub fn step_units_where(
+    schema: &OrbitalSchema,
+    keep: &dyn Fn(&str) -> bool,
+) -> Vec<(String, SExpression, OirExpr, StepTrace)> {
+    let mut out = Vec::new();
+    each_unit(schema, &mut |at, guard, effects, ctx| {
+        if !keep(at) {
+            return;
+        }
+        let condition = guard.and_then(|guard| lower_sexpr(guard).ok());
+        if let (Some(guard), Some(lowered)) = (guard, &condition) {
+            let trace = trace_step_types_under(lowered, None, ctx);
+            out.push((format!("{at}.guard"), guard.clone(), lowered.clone(), trace));
+        }
+        for (m, effect) in effects.iter().enumerate() {
+            let Ok(lowered) = lower_sexpr(effect) else {
+                continue;
+            };
+            let trace = trace_step_types_under(&lowered, condition.as_ref(), ctx);
+            out.push((format!("{at}.effects[{m}]"), (*effect).clone(), lowered, trace));
+        }
+    });
+    out
+}
+
+type Unit<'f> = dyn FnMut(&str, Option<&SExpression>, &[&SExpression], &ExprReturnCtx<'_>) + 'f;
+
+fn each_unit(schema: &OrbitalSchema, visit: &mut Unit<'_>) {
     let entity_definitions: HashMap<String, EntityDefinition> = schema
         .orbitals
         .iter()
         .flat_map(|o| std::iter::once(&o.entity).chain(o.auxiliary_entities.iter().flatten()))
         .filter_map(|e| e.as_inline().map(|def| (def.name.clone(), def.clone())))
         .collect();
-    let mut out = BTreeMap::new();
     let guaranteed = GuaranteedPayloads::new();
     for (oi, orbital) in schema.orbitals.iter().enumerate() {
         for (ti, trait_ref) in orbital.traits.iter().enumerate() {
@@ -50,15 +95,8 @@ fn traced(schema: &OrbitalSchema, narrowings: bool) -> BTreeMap<String, String> 
                     types: Some(&types),
                     schema: Some(schema),
                 };
-                let at = format!("{base}.stateMachine.transitions[{k}]");
-                unit(
-                    transition.guard.as_ref(),
-                    transition.effects.iter().flatten(),
-                    &at,
-                    &ctx,
-                    narrowings,
-                    &mut out,
-                );
+                let effects: Vec<&SExpression> = transition.effects.iter().flatten().collect();
+                visit(&format!("{base}.stateMachine.transitions[{k}]"), transition.guard.as_ref(), &effects, &ctx);
             }
             for (k, tick) in trait_def.ticks.iter().flatten().enumerate() {
                 let ctx = ExprReturnCtx {
@@ -67,18 +105,11 @@ fn traced(schema: &OrbitalSchema, narrowings: bool) -> BTreeMap<String, String> 
                     types: Some(&scopes.tick_types),
                     schema: Some(schema),
                 };
-                unit(
-                    tick.guard.as_ref(),
-                    tick.effects.iter(),
-                    &format!("{base}.ticks[{k}]"),
-                    &ctx,
-                    narrowings,
-                    &mut out,
-                );
+                let effects: Vec<&SExpression> = tick.effects.iter().collect();
+                visit(&format!("{base}.ticks[{k}]"), tick.guard.as_ref(), &effects, &ctx);
             }
         }
     }
-    out
 }
 
 fn unit<'a>(

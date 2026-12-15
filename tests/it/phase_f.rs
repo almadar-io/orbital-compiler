@@ -162,6 +162,7 @@ fn schema_for_f1(strict_target_event: &str) -> OrbitalSchema {
                 effects: Some(vec![emit]),
                 ensures: None,
                 await_render: None,
+                hot: false,
             }],
         }.into(),
         emits: Some(vec![emit_def(

@@ -612,6 +612,7 @@ mod tests {
             ].into())]),
             ensures: None,
             await_render: None,
+            hot: false,
         }];
         td
     }

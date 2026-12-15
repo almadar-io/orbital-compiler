@@ -3435,6 +3435,7 @@ mod tests {
             description: None,
             background: false,
             while_visible: false,
+            hot: false,
             after_entry_ms: None,
         }
     }

@@ -399,6 +399,7 @@ pub fn write_lazy(
 pub fn resolved_tree(resolved: &OrbitalSchema) -> Result<serde_json::Value, String> {
     let mut tree = serde_json::to_value(resolved).map_err(|e| format!("Failed to serialize resolved schema: {e}"))?;
     super::await_render::attach_await_renders(resolved, &mut tree);
+    crate::island::attach_hot_loops(resolved, &mut tree);
     Ok(orbital_core_eval::util::into_canonical_json(tree))
 }
 
@@ -412,6 +413,7 @@ pub fn resolved_json(resolved: &OrbitalSchema) -> Result<String, String> {
 pub fn resolved_value(resolved: &OrbitalSchema) -> Result<orbital_core_base::value::Value, String> {
     let mut value = orbital_core_base::value_serialize::to_canonical_value(resolved).map_err(|e| format!("Failed to serialize resolved schema: {e}"))?;
     super::await_render::attach_await_renders(resolved, &mut value);
+    crate::island::attach_hot_loops(resolved, &mut value);
     Ok(value)
 }
 
