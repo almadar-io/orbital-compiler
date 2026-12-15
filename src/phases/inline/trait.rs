@@ -1764,6 +1764,36 @@ fn inherit_embedder_dispatch(
     });
 }
 
+/// `(alias, entity)` pairs an explicit ref of the alias stays bound to. A sibling ref that rebinds such an
+/// entity is its own instance, not a rename of the alias's entity: the ref that keeps it still names it.
+pub(crate) fn alias_kept_entities(
+    traits: &[TraitReference],
+    ctx: &InlineContext,
+) -> HashSet<(String, String)> {
+    let mut kept = HashSet::new();
+    for trait_ref in traits {
+        let TraitReference::Reference {
+            reference: Some(ref_str),
+            linked_entity,
+            ref_id,
+            ..
+        } = trait_ref
+        else {
+            continue;
+        };
+        let Ok(ParsedReference::Trait { alias, name }) = parse_reference(ref_str) else {
+            continue;
+        };
+        let Some(natural) = ctx.get_bound_entity_for_trait_orbital(&alias, &name, ref_id.as_deref()) else {
+            continue;
+        };
+        if linked_entity.as_ref().is_none_or(|to| to == &natural.name) {
+            kept.insert((alias, natural.name));
+        }
+    }
+    kept
+}
+
 pub(crate) fn inline_traits(
     traits: &[TraitReference],
     ctx: &InlineContext,
@@ -1910,6 +1940,7 @@ pub(crate) fn inline_traits(
         String,
         orbital_core_base::collections::IndexMap<String, String>,
     > = orbital_core_base::collections::IndexMap::new();
+    let kept_entities = alias_kept_entities(traits, ctx);
     for trait_ref in traits {
         let TraitReference::Reference {
             reference: Some(ref_str),
@@ -1926,7 +1957,7 @@ pub(crate) fn inline_traits(
             continue;
         };
         if let Some(atom_local) = atom_def.linked_entity.clone() {
-            if &atom_local != new_entity {
+            if &atom_local != new_entity && !kept_entities.contains(&(alias.clone(), atom_local.clone())) {
                 alias_entity_renames
                     .entry(alias)
                     .or_default()

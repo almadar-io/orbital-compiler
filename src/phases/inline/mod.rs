@@ -52,7 +52,7 @@ use entity::{
     merge_field_disagreements, merge_into_expected_entity_shape, merge_into_named_entity, trait_referenced_fields_of_entity_recursive,
 };
 use page::inline_pages;
-use r#trait::inline_traits;
+use r#trait::{alias_kept_entities, inline_traits};
 // Re-exported at the `inline` namespace so validation passes (e.g.
 // `validation::entity_mutation`) can reach it as
 // `crate::phases::inline::collect_sibling_trait_refs`. The fn lives in the
@@ -3115,6 +3115,7 @@ fn inline_orbital(
         // through `alias_entity_renames` in `inline_traits`.
         let mut alias_rebinds: HashMap<String, orbital_core_base::collections::IndexMap<String, String>> =
             HashMap::new();
+        let kept_entities = alias_kept_entities(&orbital.traits, &ctx);
         for trait_ref in &orbital.traits {
             let TraitReference::Reference {
                 reference: Some(ref_str),
@@ -3129,7 +3130,7 @@ fn inline_orbital(
                 continue;
             };
             if let Some(natural) = ctx.get_bound_entity_for_trait_orbital(&alias, &name, ref_id.as_deref()) {
-                if &natural.name != to {
+                if &natural.name != to && !kept_entities.contains(&(alias.clone(), natural.name.clone())) {
                     alias_rebinds
                         .entry(alias)
                         .or_default()
@@ -3268,6 +3269,11 @@ fn inline_orbital(
                         // own or a sibling's, resolved by the rebind merge above. A same-named
                         // source copy must not travel: it would shadow that entity by name.
                         if linked_entity.as_deref() == Some(aux_entity.name.as_str()) {
+                            continue;
+                        }
+                        // A sibling's rebind renames this entity in every trait body of the alias, so no body
+                        // names it once inlined: a copy travelling beside its rebind target would only collide.
+                        if alias_rebinds.get(&alias).is_some_and(|subs| subs.contains_key(&aux_entity.name)) {
                             continue;
                         }
                         let is_own_entity =
@@ -10720,12 +10726,12 @@ mod tests {
 
     #[test]
     fn rebound_away_drops_unreferenced_merged_field_keeps_declared_and_cross_referenced() {
-        // The std-wiki shape: `RebindableMergedTrait`'s NATURAL binding is
-        // `RevisionLikeAux` (reads `@entity.mergedFieldA` there), but the
-        // consumer rebinds it to `HostEntity` instead — so `mergedFieldA`
-        // is referenced by nobody once travel is decided. `RevisionLikeAux`
-        // still travels because `CrossPersistTrait` (bound to `MainWidget`)
-        // persists into it, referencing `mergedFieldB` specifically.
+        // The std-wiki shape: `RebindableMergedTrait` rebinds the atom's
+        // `RevisionLikeAux` to `HostEntity`, and no other pull of the alias
+        // stays bound to it, so the rebind renames it in every body of the
+        // alias (`CrossPersistTrait`'s persist included). No inlined body
+        // names `RevisionLikeAux`, so the atom's copy does not travel beside
+        // its rebind target.
         let dir = tempfile::tempdir().expect("tempdir");
         write_refs_atom(dir.path());
         let mut schema = refs_consumer_schema(vec![
@@ -10736,16 +10742,8 @@ mod tests {
 
         let fields = aux_field_names(&schema.orbitals[0], "RevisionLikeAux");
         assert!(
-            fields.contains(&"id".to_string()),
-            "declared field always survives; fields: {fields:?}"
-        );
-        assert!(
-            fields.contains(&"mergedFieldB".to_string()),
-            "CrossPersistTrait's persist target field must survive; fields: {fields:?}"
-        );
-        assert!(
-            !fields.contains(&"mergedFieldA".to_string()),
-            "nothing references mergedFieldA once RebindableMergedTrait rebinds away; fields: {fields:?}"
+            fields.is_empty(),
+            "a rebound-away entity no body names must not travel; fields: {fields:?}"
         );
     }
 

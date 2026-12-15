@@ -60,6 +60,7 @@ mod persist_batch_validation;
 mod phase_f;
 mod pulled_sibling_keeps_own_entity;
 mod aux_entity_follows_alias_rebind;
+mod alias_rebind_keeps_unrebound_view_entity;
 mod rebind_target_not_shadowed;
 mod relation_rebind_merge;
 mod resolve_sharing;

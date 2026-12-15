@@ -19,7 +19,7 @@ const ATOM: &str = r#"{
       "entity": {
         "name": "TimeOff",
         "persistence": "persistent",
-        "fields": [ { "name": "id", "type": "string", "required": true }, { "name": "kind", "type": "string" } ]
+        "fields": [ { "name": "id", "type": "string", "required": true }, { "name": "kind", "type": "string" }, { "name": "data", "type": "array", "items": { "name": "row", "type": "relation", "relation": { "entity": "TimeOff", "cardinality": "many" } } } ]
       },
       "auxiliaryEntities": [
         {
@@ -43,7 +43,7 @@ const ATOM: &str = r#"{
             "events": [ { "key": "INIT" } ],
             "transitions": [
               { "from": "idle", "to": "idle", "event": "INIT",
-                "effects": [ ["fetch", "TimeOff", { "emit": { "success": "INIT" } }] ] }
+                "effects": [ ["fetch", "TimeOff", { "emit": { "success": "INIT" } }], ["set", "@entity.data", []] ] }
             ]
           }
         },
@@ -55,7 +55,7 @@ const ATOM: &str = r#"{
             "events": [ { "key": "INIT" }, { "key": "SCENE_SET", "payloadSchema": [ { "name": "scene", "type": "TimeOffScene", "required": true } ] }, { "key": "SCENE_EXPANDED", "payloadSchema": [ { "name": "scene", "type": "object", "required": true, "projectedFrom": { "type": "TimeOffScene" }, "properties": [ { "name": "rows", "type": "[TimeOff]", "required": true, "items": { "name": "", "type": "TimeOff" } } ] } ] } ],
             "transitions": [
               { "from": "idle", "to": "idle", "event": "INIT",
-                "effects": [ ["render-ui", "main", { "type": "stack", "children": [] }] ] }
+                "effects": [ ["render-ui", "main", { "type": "stack", "children": [] }], ["fetch", "TimeOff", { "emit": { "success": "INIT" } }] ] }
             ]
           }
         }
@@ -197,4 +197,46 @@ fn an_expanded_scene_payload_follows_the_alias_rebind() {
 fn control_an_expanded_scene_payload_keeps_the_atom_entity_with_no_rebind() {
     let schema = inline_consumer(&consumer(None));
     assert_eq!(expanded_scene_rows(&schema).as_deref(), Some("[TimeOff]"));
+}
+
+fn aux_names(schema: &OrbitalSchema) -> Vec<String> {
+    schema.orbitals[0]
+        .auxiliary_entities
+        .iter()
+        .flatten()
+        .filter_map(|e| match e {
+            EntityRef::Inline(def) => Some(def.name.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A sibling's rebind renames the atom's domain entity in every trait body of that alias, so the domain entity itself
+/// must not travel beside its rebind target (trading's `Portfolio` riding into a `ManagedPortfolio` orbital, 2026-12-15).
+#[test]
+fn the_atom_entity_a_sibling_rebinds_does_not_travel_as_an_auxiliary() {
+    let schema = inline_consumer(&consumer(Some("LeaveRequest")));
+    assert!(!aux_names(&schema).iter().any(|n| n == "TimeOff"), "{:?}", aux_names(&schema));
+}
+
+#[test]
+fn control_the_atom_entity_travels_when_no_sibling_rebinds_it() {
+    let schema = inline_consumer(&consumer(None));
+    assert!(aux_names(&schema).iter().any(|n| n == "TimeOff"), "{:?}", aux_names(&schema));
+}
+
+/// The relation target of the consumer's merged `data` field: the atom's self-relation (`data : [TimeOff]`).
+fn merged_data_target(schema: &OrbitalSchema) -> Option<String> {
+    let EntityRef::Inline(primary) = &schema.orbitals[0].entity else { return None };
+    let data = primary.fields.iter().find(|f| f.name.as_deref() == Some("data"))?;
+    data.items.as_ref()?.relation.as_ref().map(|r| r.entity.clone())
+}
+
+/// An atom entity that relates to itself (`data : [Portfolio]`): merged into the rebind target, the self-relation names
+/// the target, so the atom entity is never pulled in beside it (trading's `ManagedPortfolio`, 2026-12-15).
+#[test]
+fn a_merged_self_relation_names_the_rebind_target() {
+    let schema = inline_consumer(&consumer(Some("LeaveRequest")));
+    assert_eq!(merged_data_target(&schema).as_deref(), Some("LeaveRequest"));
+    assert!(!aux_names(&schema).iter().any(|n| n == "TimeOff"), "{:?}", aux_names(&schema));
 }
