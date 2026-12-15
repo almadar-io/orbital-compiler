@@ -6,6 +6,7 @@ license = "FSL-1.1-ALv2"
 description = "Compiler for Orbital schemas to Rust code"
 
 [dependencies]
+wasm-encoder = "0.228"
 orbital-core-base = { git = "https://github.com/almadar-io/orbital-core", branch = "main" }
 orbital-core-eval = { git = "https://github.com/almadar-io/orbital-core", branch = "main" }
 serde = { version = "1.0", features = ["derive", "rc"] }
@@ -19,6 +20,8 @@ regex = "1.10"
 syn = { version = "2", features = ["full"] }
 
 [dev-dependencies]
+wasmi = "0.40"
+libm = "0.2"
 pretty_assertions = "1.4"
 tempfile = "3.10"
 orbital-test-support = { package = "orbital-integration-tests", git = "https://github.com/almadar-io/orbital-integration-tests", branch = "main" }

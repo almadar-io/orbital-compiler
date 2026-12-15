@@ -263,6 +263,7 @@ fn schema_with_config(config: orbital_core_base::collections::IndexMap<String, C
                 effects: Some(vec![]),
                 ensures: None,
                 await_render: None,
+                hot: false,
             }],
         }.into(),
         emits: None,
