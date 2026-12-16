@@ -420,8 +420,7 @@ pub fn resolved_value(resolved: &OrbitalSchema) -> Result<orbital_core_base::val
 /// A compiled program as the bundle downstream tools parse (`resolved.orb` beside a compile's output): its keys sorted and
 /// each repeated list or record written once (`$def`, read by `parse_schema`).
 pub fn program_json(program: &OrbitalSchema) -> Result<String, String> {
-    let value = orbital_core_base::value_serialize::to_canonical_value(program).map_err(|e| format!("Failed to serialize program: {e}"))?;
-    Ok(orbital_core_base::json_value::program_json_string_with_defs(&value))
+    orbital_core_base::json_value::program_document(program).map_err(|e| format!("Failed to serialize program: {e}"))
 }
 
 /// [`write_lazy`] with each child printed by [`resolved_json`].
