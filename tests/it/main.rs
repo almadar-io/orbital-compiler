@@ -51,6 +51,7 @@ mod orbital_import_sibling_page_remap;
 mod orbital_import_twice_self_address;
 mod orbital_import_types;
 mod orbital_import_validation;
+mod orbital_import_aux_merged_fields;
 mod orbital_import_view_swap;
 mod orphan_event_listens_route;
 mod page_modifiers_inherit;

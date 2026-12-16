@@ -947,3 +947,52 @@ mod render_ui_pattern_contract_reference_tests {
         );
     }
 }
+
+/// G-ORBITAL-COMPILER-031: the root program's merged fields (`mergedFrom`) that no trait of the
+/// whole program references leave it, by [`trait_referenced_fields_of_entity`]. Root only: an
+/// upstream inlined for an import keeps them, since its consumer's other orbitals may read them.
+pub(crate) fn drop_unreferenced_merged_fields(orbitals: &mut [Orbital]) {
+    let mut kept: std::collections::HashMap<String, HashSet<String>> = std::collections::HashMap::new();
+    {
+        let entities: Vec<&EntityDefinition> = orbitals
+            .iter()
+            .flat_map(|o| std::iter::once(&o.entity).chain(o.auxiliary_entities.iter().flatten()))
+            .filter_map(|e| match e {
+                EntityRef::Inline(ed) if ed.fields.iter().any(|f| f.merged_from.is_some()) => Some(ed),
+                _ => None,
+            })
+            .collect();
+        if entities.is_empty() {
+            return;
+        }
+        for o in orbitals.iter() {
+            let primary = match &o.entity {
+                EntityRef::Inline(ed) => Some(ed.name.as_str()),
+                _ => None,
+            };
+            for td in o.traits.iter().filter_map(|t| match t {
+                TraitReference::Inline(td) => Some(td.as_ref()),
+                _ => None,
+            }) {
+                let bound = td.linked_entity.as_deref().or(primary);
+                for ed in &entities {
+                    let own = bound == Some(ed.name.as_str());
+                    kept.entry(ed.name.clone())
+                        .or_default()
+                        .extend(trait_referenced_fields_of_entity(td, ed, own));
+                }
+            }
+        }
+    }
+    for o in orbitals.iter_mut() {
+        for e in std::iter::once(&mut o.entity).chain(o.auxiliary_entities.iter_mut().flatten()) {
+            if let EntityRef::Inline(ed) = e {
+                if let Some(used) = kept.get(&ed.name) {
+                    ed.fields.retain(|f| {
+                        f.merged_from.is_none() || f.name.as_deref().is_none_or(|n| used.contains(n))
+                    });
+                }
+            }
+        }
+    }
+}

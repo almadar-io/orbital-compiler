@@ -851,6 +851,9 @@ pub fn inline_schema_with_orbital_diagnostics(
 ) -> Result<(), InlineError> {
     orbital_core_base::intern::scope(|| {
         inline_in_scope(schema, config, source_path, orbital_ref_diagnostics, uses_config_sites)?;
+        if !config.skip_inline {
+            entity::drop_unreferenced_merged_fields(&mut schema.orbitals);
+        }
         share_orbitals(&mut schema.orbitals);
         Ok(())
     })
