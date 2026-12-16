@@ -7,7 +7,13 @@ Every open gap this repo owns lives here. This file is the source of truth; the 
 - **Codes:** new gaps use this repo's prefix `G-ORBITAL-COMPILER-`. Take the "Next code" below, then bump it in the same edit. Codes are never reused or renamed.
 - **Close by deleting.** Remove the entry in the same commit as the fix.
 
-Next code: `G-ORBITAL-COMPILER-033`
+Next code: `G-ORBITAL-COMPILER-034`
+
+- **G-ORBITAL-COMPILER-033** (main's G-ORBITAL-COMPILER-022, renumbered in the 2026-12-16 merge because erlang already used 022) [mechanical] — The inline phase's listen-source rename (`src/phases/inline/trait.rs`, the loop rewriting `ListenSource::Trait.trait_name` from the rename map just before the `listens.retain` at ~2959) keys the map by the std trait's own name, so when an atom composes the same std trait twice and keeps the std name for one alias, every listen on that alias is rewritten to the other alias. Seen in Project Friday's `friday-gantt-schedule.lolo` (2026-12-16): `TaskGanttSchedule = Gantt.traits.TaskGanttSchedule` and `ProjectTimeline = Gantt.traits.TaskGanttSchedule`; the served client program had both `GanttTaskDrawerModel` listens sourced from `ProjectTimeline`, so a bar or row click on /gantt opened nothing (G-BEHAVIORS-321); `orb lower` output was correct. Workaround taken: the /gantt alias renamed to `TaskTimeline`. Other atoms with the same shape (one std trait composed twice, one alias keeping the std name), not yet checked for a dropped listen: kflow-rasm-import (33 traits), kflow-rasm-sharing (9), std-time-tracking (LiveTimerChip, LiveTimerChipClock, LiveTimerChipModel), std-document-text (2), std-task-manager (TaskRules). Reproduce: an atom with `trait A = X.traits.A` and `trait B = X.traits.A`, a third trait listening `A.E`; compile and read the third trait's listen source. Rung: an `orb validate` check comparing compiled listen sources with the lowered ones, or the rename keyed by the call-site alias.
+  Severity: high.
+  Root cause: one-off.
+  Evidence: observed.
+  Validate-preventable: yes (orb validate rule).
 
 - **G-ORBITAL-COMPILER-032** [mechanical] — Since the 2026-12-15 main merge, the step-typing tests main brought (`tests/it/step_typing.rs`: `every_parameter_of_the_settle_loop_functions_has_a_type`, `every_value_the_settle_loop_computes_has_a_type`, `the_settle_loop_answers_a_list_of_motions`) fail on erlang: the settle loop of the committed `tests/fixtures/std-force-sim.orb` lowers with its `array/reduce` callback's parameter `S` untyped (`fn10 param S has no type`), so the compiled island (P-039) of that loop is not built. orbital-compiler `type_infer` with core base `ir::step::lower` [mechanical] — reproduce: `cargo test -p orbital-compiler --test it step_typing`. Prevention rung: (3) verifiers: the compiler suite was not in the merge's gate. Severity: medium. Root cause: one-off. Evidence: finding. Validate-preventable: no.
 
