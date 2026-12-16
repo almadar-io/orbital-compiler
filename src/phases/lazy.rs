@@ -264,8 +264,8 @@ fn keep_catalog_keys(schema: &mut OrbitalSchema, keep: impl Fn(&str) -> bool) {
 fn store_lazy(lazy: &mut [ResolvedLazy], options: &CompilerOptions, source_path: Option<&Path>) {
     let Some(cache) = options.lazy_cache.0.as_ref() else { return };
     for child in lazy {
-        let Ok(text) = serde_json::to_vec(&child.schema) else { continue };
-        let key = hex(&text, 32);
+        let Ok(digest) = orbital_core_base::program_ref::ProgramDigest::of(&child.schema) else { continue };
+        let key = digest.to_hex();
         cache.put(&lazy_cache_slot(&child.orb_ref, source_path), &key, CachedLazy { resolved: child.clone(), reads: Default::default() });
         child.cache_key = Some(key);
     }

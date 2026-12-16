@@ -5693,6 +5693,35 @@ mod entity_slot_tests {
         assert!(out.contains("Other"));
     }
 
+    /// G-ORB-719: std-graph's apply arm with its rows bound by `let` (`(let ((rows (array/concat …))) (persist batch @rows))`)
+    /// renames every tuple's entity, a literal tuple and a mapped one alike.
+    #[test]
+    fn g_orb_719_a_let_bound_concat_of_batch_rows_is_renamed() {
+        let mut subs = orbital_core_base::collections::IndexMap::new();
+        subs.insert("GraphEdge".to_string(), "GraphGraphEdge".to_string());
+        subs.insert("GraphNode".to_string(), "GraphGraphNode".to_string());
+        let none = orbital_core_base::collections::IndexMap::new();
+        let mut arm = sexpr(json!([
+            "let",
+            [["rows", ["array/concat",
+                [["delete", "GraphEdge", "@entity.edgeId"]],
+                ["array/map", "@entity.pendingUpdates", ["fn", "u", ["update", "GraphNode", "@u.rowId", {"depth": 1}]]]]]],
+            ["persist", "batch", "@rows"]
+        ]));
+        rewrite_identifiers(&mut arm, &subs, &none);
+        let text = format!("{arm:?}");
+        assert!(!text.contains("\"GraphEdge\"") && !text.contains("\"GraphNode\""), "{text}");
+        assert_eq!(text.matches("\"GraphGraphEdge\"").count(), 1, "{text}");
+        assert_eq!(text.matches("\"GraphGraphNode\"").count(), 1, "{text}");
+        let mut unread = sexpr(json!([
+            "let",
+            [["rows", ["array/concat", [["delete", "GraphEdge", "@entity.edgeId"]]]]],
+            ["set", "@entity.count", 1]
+        ]));
+        rewrite_identifiers(&mut unread, &subs, &none);
+        assert!(format!("{unread:?}").contains("\"GraphEdge\""), "control: a binding no batch reads keeps its literal");
+    }
+
     /// A tuple an `if`/`let` yields as an element of a list literal (also nested in concat, or via a binding) is renamed.
     #[test]
     fn persist_batch_if_and_let_elements_of_list_literals_are_entity_slots() {
