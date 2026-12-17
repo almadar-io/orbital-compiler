@@ -1108,3 +1108,41 @@ fn control_split_pages_off_keeps_every_page_eager() {
     assert!(lazy.is_empty());
     assert!(schema.lazy_pages.is_none());
 }
+
+fn boot() -> String {
+    r#"{
+  "name": "Boot",
+  "entity": { "name": "BootState", "persistence": "runtime", "fields": [ { "name": "id", "type": "string", "required": true } ] },
+  "traits": [
+    {
+      "name": "BootView",
+      "linkedEntity": "BootState",
+      "stateMachine": { "states": [ { "name": "idle", "isInitial": true } ], "events": [],
+        "transitions": [ { "from": "idle", "to": "idle", "event": "INIT", "effects": [] } ] }
+    }
+  ],
+  "pages": [ { "name": "BootPage", "path": "", "protocol": "boot", "traits": [ { "ref": "BootView" } ] } ]
+}"#.to_string()
+}
+
+#[test]
+fn split_pages_keeps_the_first_route_page_not_a_protocol_page_eager() {
+    let s = site_with(&[boot(), home("", ""), about()], None);
+    let options = CompilerOptions { split_pages: true, ..CompilerOptions::default() };
+    let (schema, lazy) = resolve_program_with_path(parse_file(&s.path).expect("parses"), &options, Some(&s.path)).expect("resolves");
+    assert_eq!(schema.orbitals.iter().map(|o| o.name.as_str()).collect::<Vec<_>>(), vec!["Boot", "Home"]);
+    assert_eq!(lazy.len(), 1);
+    assert_eq!(lazy[0].orbital, "About");
+}
+
+#[test]
+fn split_pages_leaves_a_second_orbital_sharing_the_entry_path_eager() {
+    let mut twin = about();
+    twin = twin.replace("\"name\": \"About\"", "\"name\": \"AboutTwin\"");
+    twin = twin.replace("\"/about\"", "\"/\"");
+    let s = site_with(&[home("", ""), twin], None);
+    let options = CompilerOptions { split_pages: true, ..CompilerOptions::default() };
+    let (schema, lazy) = resolve_program_with_path(parse_file(&s.path).expect("parses"), &options, Some(&s.path)).expect("resolves");
+    assert_eq!(schema.orbitals.len(), 2, "the tied route page stays eager");
+    assert!(lazy.is_empty());
+}
