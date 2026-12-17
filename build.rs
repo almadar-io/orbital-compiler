@@ -24,8 +24,33 @@ fn doc_of(attrs: &[syn::Attribute]) -> String {
         .to_string()
 }
 
+fn hash_code() -> u64 {
+    use std::hash::Hasher;
+    let mut entries: Vec<(String, Vec<u8>)> = Vec::new();
+    fn walk(dir: &std::path::Path, files: &mut Vec<(String, Vec<u8>)>) {
+        for entry in std::fs::read_dir(dir).expect("read source dir").flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(&path, files);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                files.push((path.to_string_lossy().into_owned(), std::fs::read(&path).expect("read source")));
+            }
+        }
+    }
+    walk(std::path::Path::new("src"), &mut entries);
+    entries.sort();
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    for (path, bytes) in entries {
+        hasher.write(path.as_bytes());
+        hasher.write(&bytes);
+    }
+    hasher.finish()
+}
+
 fn main() {
     println!("cargo:rerun-if-changed={SOURCE}");
+    println!("cargo:rerun-if-changed=src");
+    println!("cargo:rustc-env=ORB_COMPILER_CODE_HASH={:016x}", hash_code());
     let source = std::fs::read_to_string(SOURCE).expect("read error.rs");
     let file = syn::parse_file(&source).expect("parse error.rs");
     let codes = file

@@ -27,6 +27,9 @@
 
 //! Directories under `src/` are organizational only: every module keeps its flat public path via `#[path]`.
 
+/// The hash the resolve cache keys on: this crate's sources at build time.
+pub const COMPILER_CODE_HASH: &str = env!("ORB_COMPILER_CODE_HASH");
+
 // phases — the L2 pipeline (inline · compose · enrich · validate · resolve) and the loader that resolves `uses`
 pub mod composition;
 pub mod loader;
