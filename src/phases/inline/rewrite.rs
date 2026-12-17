@@ -2775,8 +2775,9 @@ pub(crate) fn rewrite_payload_entity_refs(
             }
         }
     });
+    let mut memo = RecordedShapeMemo::new();
     rewrite_trait_expressions(trait_def, &mut |expr| {
-        rewrite_recorded_shapes(expr, &mut |shape| {
+        rewrite_recorded_shapes(expr, &mut memo, &mut |shape| {
             let old = shape.clone();
             let mut renamed = BTreeMap::new();
             let referenced = std::cell::RefCell::new(HashSet::new());
@@ -3044,8 +3045,9 @@ pub(crate) fn try_resolve_type_param_sentinels(
             Some((name.clone(), ty))
         })
         .collect();
+    let mut memo = RecordedShapeMemo::new();
     rewrite_trait_expressions(trait_def, &mut |expr| {
-        changed |= rewrite_recorded_shapes(expr, &mut |shape| {
+        changed |= rewrite_recorded_shapes(expr, &mut memo, &mut |shape| {
             let old = shape.clone();
             let root_variable = matches!(&shape.ty, orbital_core_base::ir::OirType::Var { name } if declared_bindings.contains_key(name.as_str()));
             shape.ty.substitute_type_vars(&declared_bindings);
@@ -3198,8 +3200,12 @@ pub(crate) fn try_resolve_type_param_sentinels(
     }
 }
 
+/// Rewritten text per recorded declaration text (`None`: left unchanged), valid for one fixed rewrite closure.
+pub(super) type RecordedShapeMemo = HashMap<String, Option<String>>;
+
 fn rewrite_recorded_shapes(
     expr: &mut SExpression,
+    memo: &mut RecordedShapeMemo,
     rewrite: &mut impl FnMut(&mut orbital_core_base::ir::types::DeclaredShape) -> bool,
 ) -> bool {
     use orbital_core_base::schema::RewriteVisit;
@@ -3221,15 +3227,16 @@ fn rewrite_recorded_shapes(
                                 continue;
                             };
                             if let [_, _, SExpression::String(declaration)] = parts.as_mut_slice() {
-                                if let Some(mut shape) =
-                                    orbital_core_base::ir::types::DeclaredShape::parse(declaration)
-                                {
-                                    if rewrite(&mut shape) {
-                                        *declaration = serde_json::to_string(&shape)
-                                            .expect("declared shape serializes")
-                                            .into();
-                                        changed = true;
-                                    }
+                                let outcome = memo.entry(declaration.to_string()).or_insert_with(|| {
+                                    let mut shape =
+                                        orbital_core_base::ir::types::DeclaredShape::parse(declaration)?;
+                                    rewrite(&mut shape).then(|| {
+                                        serde_json::to_string(&shape).expect("declared shape serializes")
+                                    })
+                                });
+                                if let Some(text) = outcome {
+                                    *declaration = text.as_str().into();
+                                    changed = true;
                                 }
                             }
                         }
@@ -6037,6 +6044,36 @@ mod payload_entity_marker_tests {
         let entities = HashMap::from([("Pref".to_string(), sound)]);
         let mut td = trait_with_typed_let("Pref");
         try_resolve_type_param_sentinels(&mut td, None, &entities, &BTreeMap::new()).expect("control: a closing entity resolves");
+    }
+
+    #[test]
+    fn recorded_shape_rewrite_is_memoised_per_declaration_text() {
+        let declaration = r#"{"version":1,"name":"Item","type":{"kind":"reference","entity":"Item"}}"#;
+        let expr = || serde_json::from_value::<SExpression>(json!(["do", ["let", [["x", "any", declaration]], "x"], ["let", [["y", "any", declaration]], "y"]])).unwrap();
+        let rename = |shape: &mut orbital_core_base::ir::types::DeclaredShape| {
+            shape.name = Some("Renamed".to_string());
+            true
+        };
+        let mut calls = 0;
+        let (mut memo, mut memoised) = (RecordedShapeMemo::new(), expr());
+        assert!(rewrite_recorded_shapes(&mut memoised, &mut memo, &mut |shape| {
+            calls += 1;
+            rename(shape)
+        }));
+        assert_eq!(calls, 1);
+        let mut fresh = expr();
+        let mut unshared = 0;
+        for _ in 0..2 {
+            let mut single = RecordedShapeMemo::new();
+            let mut one = expr();
+            rewrite_recorded_shapes(&mut one, &mut single, &mut |shape| {
+                unshared += 1;
+                rename(shape)
+            });
+        }
+        assert_eq!(unshared, 2);
+        rewrite_recorded_shapes(&mut fresh, &mut RecordedShapeMemo::new(), &mut |shape| rename(shape));
+        assert_eq!(memoised, fresh);
     }
 
     /// B4-V4: `resolve_type_param_sentinels`' `@entity` self-ref arm

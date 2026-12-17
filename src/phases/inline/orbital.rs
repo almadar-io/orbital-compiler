@@ -2043,6 +2043,29 @@ pub(crate) fn resolve_orbital_reference(
             }
         }
     }
+    {
+        let mut final_names: Vec<&str> = kept.iter().map(|td| td.name.as_str()).collect();
+        final_names.extend(sibling_names.iter().map(String::as_str));
+        for sibling in &siblings {
+            let listens: Option<&[orbital_core_base::schema::ListenDefinition]> = match sibling {
+                TraitReference::Inline(td) => td.listens.as_deref().map(Vec::as_slice),
+                TraitReference::Reference { listens, .. } => listens.as_deref(),
+            };
+            for listen in listens.into_iter().flatten() {
+                if let Some(orbital_core_base::schema::ListenSource::Trait { trait_name, .. }) = listen.source.as_ref() {
+                    if !final_names.contains(&trait_name.as_str()) {
+                        let mut candidates = final_names.clone();
+                        candidates.sort_unstable();
+                        return Err(InlineError::OrbitalRefListenSourceUnknown {
+                            from_trait: trait_name.clone(),
+                            candidates: candidates.join(", "),
+                            path: diag_path.clone(),
+                        });
+                    }
+                }
+            }
+        }
+    }
     orbital.traits = kept
         .into_iter()
         .map(|td| TraitReference::Inline(Arc::new(td)))
@@ -6562,6 +6585,60 @@ mod tests {
             None,
         );
         resolve_with(&obj).expect("another orbital's trait is the validator's to resolve");
+    }
+
+    fn sibling_listening(name: &str, source: serde_json::Value) -> TraitReference {
+        from_json_value(&json!({
+            "name": name,
+            "linkedEntity": "Up",
+            "stateMachine": { "states": [ { "name": "idle", "isInitial": true } ], "transitions": [] },
+            "listens": [ { "event": "SCENE", "source": source, "triggers": "PING" } ]
+        }))
+        .expect("sibling fixture")
+    }
+
+    fn resolve_sibling_listening(source: serde_json::Value, extra: &[&str]) -> Result<Orbital, InlineError> {
+        let ctx = ctx_with_upstream(None);
+        let mut orbital = consumer_orbital("Local");
+        orbital.traits = vec![sibling_listening("Host", source)];
+        for name in extra {
+            orbital.traits.push(host_embedding(name, "B"));
+        }
+        let mut diagnostics = Vec::new();
+        resolve_orbital_reference(
+            &mut orbital,
+            &ref_with_listens(json!([]), None),
+            &ctx,
+            &orbital_core_base::collections::IndexMap::new(),
+            &orbital_core_base::collections::IndexMap::new(),
+            &HashMap::new(),
+            None,
+            &mut diagnostics,
+            None,
+            &mut Vec::new(),
+        )?;
+        Ok(orbital)
+    }
+
+    #[test]
+    fn g_cross_1234_a_body_traits_listen_naming_a_trait_of_another_orbital_is_refused() {
+        match resolve_sibling_listening(json!({ "kind": "trait", "trait": "Model" }), &[]) {
+            Err(e @ InlineError::OrbitalRefListenSourceUnknown { .. }) => {
+                assert_eq!(e.structured_code(), "ORB_O_LISTEN_SOURCE_UNKNOWN");
+            }
+            other => panic!("expected OrbitalRefListenSourceUnknown, got {:?}", other.map(|_| ())),
+        }
+    }
+
+    #[test]
+    fn control_a_body_traits_listen_naming_its_own_sibling_resolves() {
+        resolve_sibling_listening(json!({ "kind": "trait", "trait": "Mine" }), &["Mine"]).expect("sibling source resolves");
+    }
+
+    #[test]
+    fn control_a_qualified_cross_orbital_listen_resolves() {
+        resolve_sibling_listening(json!({ "kind": "orbital", "orbital": "OtherOrbital", "trait": "Model" }), &[])
+            .expect("qualified source is the validator's");
     }
 
     #[test]
