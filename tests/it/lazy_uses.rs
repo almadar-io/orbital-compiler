@@ -1069,3 +1069,42 @@ fn control_g_cross_732_a_lazy_trait_reading_an_entity_an_eager_orbital_declares_
     let (_, lazy) = split(&s).expect("an eager orbital's entity loads with the program");
     assert_eq!(lazy.len(), 2);
 }
+
+fn about() -> String {
+    r#"{
+  "name": "About",
+  "entity": { "name": "AboutState", "persistence": "runtime", "fields": [ { "name": "id", "type": "string", "required": true } ] },
+  "traits": [
+    {
+      "name": "AboutView",
+      "linkedEntity": "AboutState",
+      "stateMachine": {
+        "states": [ { "name": "idle", "isInitial": true } ],
+        "events": [],
+        "transitions": [ { "from": "idle", "to": "idle", "event": "INIT", "effects": [ ["render-ui", "main", { "type": "typography", "content": "About" }] ] } ]
+      }
+    }
+  ],
+  "pages": [ { "name": "AboutPage", "path": "/about", "traits": [ { "ref": "AboutView" } ] } ]
+}"#.to_string()
+}
+
+#[test]
+fn split_pages_moves_every_page_after_the_first_into_a_lazy_part() {
+    let s = site_with(&[home("", ""), about()], None);
+    let options = CompilerOptions { split_pages: true, ..CompilerOptions::default() };
+    let (schema, lazy) = resolve_program_with_path(parse_file(&s.path).expect("parses"), &options, Some(&s.path)).expect("resolves");
+    assert_eq!(schema.orbitals.iter().map(|o| o.name.as_str()).collect::<Vec<_>>(), vec!["Home"]);
+    assert_eq!(lazy.len(), 1);
+    assert_eq!(lazy[0].orbital, "About");
+    assert!(schema.lazy_pages.as_ref().expect("lazy pages").iter().any(|p| p.path == "/about"));
+}
+
+#[test]
+fn control_split_pages_off_keeps_every_page_eager() {
+    let s = site_with(&[home("", ""), about()], None);
+    let (schema, lazy) = resolve_program_with_path(parse_file(&s.path).expect("parses"), &CompilerOptions::default(), Some(&s.path)).expect("resolves");
+    assert_eq!(schema.orbitals.len(), 2);
+    assert!(lazy.is_empty());
+    assert!(schema.lazy_pages.is_none());
+}

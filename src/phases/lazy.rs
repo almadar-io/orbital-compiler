@@ -104,6 +104,27 @@ pub fn join_lazy(schema: &mut OrbitalSchema) -> Vec<LazyPlan> {
     plan
 }
 
+/// Adds a [`LazyPlan`] for every page-bearing orbital after the first page (the program's entry stays eager).
+fn plan_page_parts(schema: &OrbitalSchema, plan: &mut Vec<LazyPlan>) {
+    let mut first_page: Option<&str> = None;
+    let mut after: Option<String> = None;
+    for orbital in &schema.orbitals {
+        let pageful = orbital.pages.as_ref().is_some_and(|p| !p.is_empty());
+        if !pageful {
+            after = Some(orbital.name.clone());
+            continue;
+        }
+        if plan.iter().any(|p| p.orbital == orbital.name) {
+            continue;
+        }
+        if first_page.is_none() {
+            first_page = Some(orbital.name.as_str());
+            continue;
+        }
+        plan.push(LazyPlan { orbital: orbital.name.clone(), orb_ref: lazy_orb_ref(&orbital.name), after: after.clone() });
+    }
+}
+
 /// Every ledger row of the orbital `orbital_id` and of everything under it, taken from `ledger`.
 fn take_ledger_tree(
     ledger: &mut Option<orbital_core_base::identity::IdentityLedger>,
@@ -333,7 +354,10 @@ pub fn resolve_program_with_path(
     if super::already_resolved(&schema, source_path)? {
         return Ok((schema, Vec::new()));
     }
-    let plan = join_lazy(&mut schema);
+    let mut plan = join_lazy(&mut schema);
+    if options.split_pages {
+        plan_page_parts(&schema, &mut plan);
+    }
     let inline = program_inline(options);
     prelower_lazy_imports(&schema, &plan, &inline, source_path);
     let mut schema = resolve_schema_with_inline(schema, options, &inline, source_path)?;

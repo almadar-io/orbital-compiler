@@ -158,6 +158,8 @@ pub struct CompilerOptions {
     pub service_runtimes: Option<std::collections::HashMap<String, Vec<String>>>,
     /// Where resolved lazy behaviors are kept out of memory; none by default.
     pub lazy_cache: lazy::LazyCache,
+    /// Split every page-bearing orbital after the first page into its own lazy program (the launchpad's per-page parts).
+    pub split_pages: bool,
 }
 
 impl CompilerOptions {
