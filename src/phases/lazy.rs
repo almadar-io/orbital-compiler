@@ -105,20 +105,52 @@ pub fn join_lazy(schema: &mut OrbitalSchema) -> Vec<LazyPlan> {
 }
 
 /// Adds a [`LazyPlan`] for every page-bearing orbital after the first page (the program's entry stays eager).
+fn route_page_paths(orbital: &Orbital) -> Vec<&str> {
+    orbital
+        .pages
+        .iter()
+        .flatten()
+        .filter_map(|page| match page {
+            PageRef::Inline(def) if def.is_route() => Some(def.path.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Adds a [`LazyPlan`] for every route page-bearing orbital except the one that owns the program's default page (its
+/// `[initial]` route page, else its first route page, the rule `page_circuit` and `initial_of` use). An orbital whose
+/// route path ties an eager page's path stays eager: splitting the tie would let the lazy program's own schema name
+/// decide the route.
 fn plan_page_parts(schema: &OrbitalSchema, plan: &mut Vec<LazyPlan>) {
-    let mut first_page: Option<&str> = None;
+    let entry = schema
+        .orbitals
+        .iter()
+        .find(|orbital| orbital.pages.iter().flatten().any(|page| matches!(page, PageRef::Inline(def) if def.is_route() && def.is_initial == Some(true))))
+        .map(|orbital| orbital.name.clone())
+        .or_else(|| schema.orbitals.iter().find(|orbital| !route_page_paths(orbital).is_empty()).map(|orbital| orbital.name.clone()));
+    let Some(entry) = entry else { return; };
+    let kept: Vec<String> = schema
+        .orbitals
+        .iter()
+        .find(|orbital| orbital.name == entry)
+        .map(|orbital| route_page_paths(orbital).into_iter().map(str::to_string).collect())
+        .unwrap_or_default();
     let mut after: Option<String> = None;
     for orbital in &schema.orbitals {
-        let pageful = orbital.pages.as_ref().is_some_and(|p| !p.is_empty());
-        if !pageful {
+        let paths = route_page_paths(orbital);
+        if paths.is_empty() {
+            after = Some(orbital.name.clone());
+            continue;
+        }
+        if orbital.name == entry {
             after = Some(orbital.name.clone());
             continue;
         }
         if plan.iter().any(|p| p.orbital == orbital.name) {
             continue;
         }
-        if first_page.is_none() {
-            first_page = Some(orbital.name.as_str());
+        if paths.iter().any(|path| kept.iter().any(|kept| kept == path)) {
+            after = Some(orbital.name.clone());
             continue;
         }
         plan.push(LazyPlan { orbital: orbital.name.clone(), orb_ref: lazy_orb_ref(&orbital.name), after: after.clone() });
@@ -355,13 +387,13 @@ pub fn resolve_program_with_path(
         return Ok((schema, Vec::new()));
     }
     let mut plan = join_lazy(&mut schema);
-    if options.split_pages {
-        plan_page_parts(&schema, &mut plan);
-    }
     let inline = program_inline(options);
     prelower_lazy_imports(&schema, &plan, &inline, source_path);
     let mut schema = resolve_schema_with_inline(schema, options, &inline, source_path)?;
     super::reflect::fold_program(&mut schema, &mut [], source_path)?;
+    if options.split_pages {
+        plan_page_parts(&schema, &mut plan);
+    }
     let mut lazy = split_resolved_lazy(&mut schema, &plan)?;
     store_lazy(&mut lazy, options, source_path);
     Ok((schema, lazy))
