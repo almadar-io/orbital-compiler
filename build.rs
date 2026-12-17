@@ -37,7 +37,17 @@ fn hash_code() -> u64 {
             }
         }
     }
-    walk(std::path::Path::new("src"), &mut entries);
+    for root in [std::path::Path::new("src"), std::path::Path::new("../orbital-lolo/src"), std::path::Path::new("../orbital-core/src")] {
+        walk(root, &mut entries);
+    }
+    if let Ok(crates) = std::fs::read_dir("../orbital-core/crates") {
+        for crate_dir in crates.flatten() {
+            let src = crate_dir.path().join("src");
+            if src.is_dir() {
+                walk(&src, &mut entries);
+            }
+        }
+    }
     entries.sort();
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     for (path, bytes) in entries {
@@ -50,6 +60,9 @@ fn hash_code() -> u64 {
 fn main() {
     println!("cargo:rerun-if-changed={SOURCE}");
     println!("cargo:rerun-if-changed=src");
+    println!("cargo:rerun-if-changed=../orbital-lolo/src");
+    println!("cargo:rerun-if-changed=../orbital-core/src");
+    println!("cargo:rerun-if-changed=../orbital-core/crates");
     println!("cargo:rustc-env=ORB_COMPILER_CODE_HASH={:016x}", hash_code());
     let source = std::fs::read_to_string(SOURCE).expect("read error.rs");
     let file = syn::parse_file(&source).expect("parse error.rs");
