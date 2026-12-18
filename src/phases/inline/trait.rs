@@ -105,7 +105,7 @@ pub(crate) fn apply_overrides_to_trait(
     //    "the atom thinks its canonical entity is X; rebind it to Y". The
     //    pre-existing `trait_def.linked_entity` IS the from-key.
     let mut entity_subs: orbital_core_base::collections::IndexMap<String, String> =
-        orbital_core_base::collections::IndexMap::new();
+        orbital_core_base::collections::IndexMap::default();
     // Secondary (non-`linked_entity`) positional references this trait
     // carries — independent of whether `linked_entity` itself changes here —
     // that already name an id the CONSUMER's own roster knows under a
@@ -155,7 +155,7 @@ pub(crate) fn apply_overrides_to_trait(
     //    Empty entries (or self-mapped no-ops) are pruned to keep the walker
     //    from doing redundant work.
     let mut event_subs: orbital_core_base::collections::IndexMap<String, String> =
-        orbital_core_base::collections::IndexMap::new();
+        orbital_core_base::collections::IndexMap::default();
     if let Some(map) = events {
         for (from, to) in map.iter() {
             if from != to && !from.is_empty() && !to.is_empty() {
@@ -169,7 +169,7 @@ pub(crate) fn apply_overrides_to_trait(
     //     `@entity.<to>` so a renamed DATA field on the rebind target satisfies
     //     the read. Self-mapped no-ops and empty entries are pruned.
     let mut field_subs: orbital_core_base::collections::IndexMap<String, String> =
-        orbital_core_base::collections::IndexMap::new();
+        orbital_core_base::collections::IndexMap::default();
     if let Some(map) = fields {
         for (from, to) in map.iter() {
             if from != to && !from.is_empty() && !to.is_empty() {
@@ -540,7 +540,7 @@ pub(crate) fn apply_overrides_to_trait(
             if !already_declared && cf.is_declaration_form() {
                 trait_def
                     .config
-                    .get_or_insert_with(orbital_core_base::collections::IndexMap::new)
+                    .get_or_insert_with(orbital_core_base::collections::IndexMap::default)
                     .insert(k.clone(), cf.clone());
             }
         }
@@ -1302,7 +1302,7 @@ pub(super) fn forwarded_sibling_config_keeping(
         keep,
     };
     let mut out: orbital_core_base::collections::IndexMap<String, ConfigField> =
-        orbital_core_base::collections::IndexMap::new();
+        orbital_core_base::collections::IndexMap::default();
     for (key, field) in declared.iter() {
         match field.default.as_ref() {
             Some(SExpression::String(forward)) => {
@@ -1462,7 +1462,7 @@ pub(super) fn forwarded_expression(
     };
     substitute_nested_forwards(
         expr,
-        &orbital_core_base::collections::IndexMap::new(),
+        &orbital_core_base::collections::IndexMap::default(),
         None,
         &rungs,
         &mut Vec::new(),
@@ -1835,7 +1835,7 @@ pub(crate) fn inline_traits(
     // entries become stale after the rename and fail validation with
     // `ORB_P_INVALID_TRAIT_REF`.
     let mut rename_map: orbital_core_base::collections::IndexMap<String, String> =
-        orbital_core_base::collections::IndexMap::new();
+        orbital_core_base::collections::IndexMap::default();
     // Per-trait event renames applied at the call site (`events {OLD: NEW}`),
     // keyed by the trait's FINAL name. A pulled sibling's source-scoped listen
     // names the host's emit by its pre-rename name; Phase 9.5 chases the
@@ -1844,7 +1844,7 @@ pub(crate) fn inline_traits(
     let mut event_renames_by_trait: orbital_core_base::collections::IndexMap<
         String,
         orbital_core_base::collections::IndexMap<String, String>,
-    > = orbital_core_base::collections::IndexMap::new();
+    > = orbital_core_base::collections::IndexMap::default();
     // App atoms keep a hand-rolled main trait and embed a curated variation as
     // a SIBLING trait, referencing it inside the main trait's render-ui as the
     // string literal `@trait.<SiblingName>`. When an organism composes ONLY the
@@ -1905,10 +1905,10 @@ pub(crate) fn inline_traits(
     let mut owner_subs: orbital_core_base::collections::IndexMap<
         String,
         orbital_core_base::collections::IndexMap<String, String>,
-    > = orbital_core_base::collections::IndexMap::new();
+    > = orbital_core_base::collections::IndexMap::default();
     // Pulled sibling final name → the owner it was materialised for.
     let mut pulled_owner: orbital_core_base::collections::IndexMap<String, String> =
-        orbital_core_base::collections::IndexMap::new();
+        orbital_core_base::collections::IndexMap::default();
     // §B4-R2: the "who embeds whom" graph over THIS orbital's pre-resolution
     // `traits` list — built once, up front, since it reads the untouched
     // `traits` slice, not `result`. Used below to resolve a `Reference`
@@ -1939,7 +1939,7 @@ pub(crate) fn inline_traits(
     let mut alias_entity_renames: orbital_core_base::collections::IndexMap<
         String,
         orbital_core_base::collections::IndexMap<String, String>,
-    > = orbital_core_base::collections::IndexMap::new();
+    > = orbital_core_base::collections::IndexMap::default();
     let kept_entities = alias_kept_entities(traits, ctx);
     for trait_ref in traits {
         let TraitReference::Reference {
@@ -2030,7 +2030,7 @@ pub(crate) fn inline_traits(
                     ) {
                         let cfg = td
                             .config
-                            .get_or_insert_with(orbital_core_base::collections::IndexMap::new);
+                            .get_or_insert_with(orbital_core_base::collections::IndexMap::default);
                         for (key, field) in resolved {
                             cfg.insert(key, field);
                         }
@@ -2249,7 +2249,7 @@ pub(crate) fn inline_traits(
                                             schema_config,
                                         ) {
                                             let cfg = trait_def.config.get_or_insert_with(
-                                                orbital_core_base::collections::IndexMap::new,
+                                                orbital_core_base::collections::IndexMap::default,
                                             );
                                             for (k, v) in resolved {
                                                 cfg.insert(k, v);
@@ -2283,7 +2283,7 @@ pub(crate) fn inline_traits(
                                             Some(&overridable),
                                         ) {
                                             let cfg = trait_def.config.get_or_insert_with(
-                                                orbital_core_base::collections::IndexMap::new,
+                                                orbital_core_base::collections::IndexMap::default,
                                             );
                                             for (k, v) in resolved {
                                                 cfg.insert(k, v);
@@ -2333,7 +2333,7 @@ pub(crate) fn inline_traits(
                                                         rewrite_identifiers(
                                                             guard,
                                                             subs,
-                                                            &orbital_core_base::collections::IndexMap::new(),
+                                                            &orbital_core_base::collections::IndexMap::default(),
                                                         );
                                                     }
                                                     if let Some(effects) = t.effects.as_mut() {
@@ -2341,7 +2341,7 @@ pub(crate) fn inline_traits(
                                                             rewrite_identifiers(
                                                                 effect,
                                                                 subs,
-                                                                &orbital_core_base::collections::IndexMap::new(),
+                                                                &orbital_core_base::collections::IndexMap::default(),
                                                             );
                                                         }
                                                     }
@@ -2353,14 +2353,14 @@ pub(crate) fn inline_traits(
                                                         rewrite_identifiers(
                                                             guard,
                                                             subs,
-                                                            &orbital_core_base::collections::IndexMap::new(),
+                                                            &orbital_core_base::collections::IndexMap::default(),
                                                         );
                                                     }
                                                     for effect in tick.effects.iter_mut() {
                                                         rewrite_identifiers(
                                                             effect,
                                                             subs,
-                                                            &orbital_core_base::collections::IndexMap::new(),
+                                                            &orbital_core_base::collections::IndexMap::default(),
                                                         );
                                                     }
                                                 }
@@ -2585,7 +2585,7 @@ pub(crate) fn inline_traits(
         // doc comment). Recorded once per pull, right after `final_name` is
         // known, alongside `pulled_as`/`pulled_owner` below.
         let mut parent_of: orbital_core_base::collections::IndexMap<String, String> =
-            orbital_core_base::collections::IndexMap::new();
+            orbital_core_base::collections::IndexMap::default();
         // Consumer-declared names (explicit composition) keep first-wins skip.
         let consumer_declared: HashSet<String> = seen_names.clone();
         // Provenance of each consumer-declared trait, for the skip's gate
@@ -2616,7 +2616,7 @@ pub(crate) fn inline_traits(
         let rewrite_parent =
             |result: &mut Vec<TraitReference>, parent: &str, from: &str, to: &str| {
                 let subs: orbital_core_base::collections::IndexMap<String, String> =
-                    orbital_core_base::collections::IndexMap::from([(
+                    <orbital_core_base::collections::IndexMap<_, _>>::from_iter([(
                         from.to_string(),
                         to.to_string(),
                     )]);
@@ -3428,12 +3428,12 @@ mod entity_id_reader_tests {
         let mut td = trait_with_entity_token("Product");
         td.linked_entity = Some("Item".to_string());
         td.linked_entity_id = Some("ent-1".to_string());
-        td.entity_ref_ids = Some(orbital_core_base::collections::IndexMap::from([(
+        td.entity_ref_ids = Some(<orbital_core_base::collections::IndexMap<_, _>>::from_iter([(
             "Product".to_string(),
             "ent-1".to_string(),
         )]));
 
-        let entity_ids = orbital_core_base::collections::IndexMap::from([(
+        let entity_ids = <orbital_core_base::collections::IndexMap<_, _>>::from_iter([(
             "Cart".to_string(),
             "ent-9".to_string(),
         )]);
@@ -3494,7 +3494,7 @@ mod entity_id_reader_tests {
         td.linked_entity_id = Some("ent-1".to_string());
         assert!(td.entity_ref_ids.is_none(), "fixture has no side-map");
 
-        let entity_ids = orbital_core_base::collections::IndexMap::from([(
+        let entity_ids = <orbital_core_base::collections::IndexMap<_, _>>::from_iter([(
             "Cart".to_string(),
             "ent-9".to_string(),
         )]);
@@ -3541,7 +3541,7 @@ mod entity_id_reader_tests {
         td.linked_entity = Some("Product".to_string());
 
         // First rebind: Product -> Item (the atom's own internal rebind).
-        let entity_ids_1 = orbital_core_base::collections::IndexMap::from([(
+        let entity_ids_1 = <orbital_core_base::collections::IndexMap<_, _>>::from_iter([(
             "Item".to_string(),
             "ent-1".to_string(),
         )]);
@@ -3567,7 +3567,7 @@ mod entity_id_reader_tests {
 
         // Second rebind: Item -> Cart (the organism's call-site rebind of the
         // ALREADY-rebound trait pulled from the atom).
-        let entity_ids_2 = orbital_core_base::collections::IndexMap::from([(
+        let entity_ids_2 = <orbital_core_base::collections::IndexMap<_, _>>::from_iter([(
             "Cart".to_string(),
             "ent-9".to_string(),
         )]);
@@ -3635,7 +3635,7 @@ mod entity_id_reader_tests {
         td.linked_entity_id = Some("ent-page".to_string());
         // The atom's own side-map: WikiPage (primary) + WikiPageRevision
         // (secondary) each carry THEIR OWN id.
-        td.entity_ref_ids = Some(orbital_core_base::collections::IndexMap::from([
+        td.entity_ref_ids = Some(<orbital_core_base::collections::IndexMap<_, _>>::from_iter([
             ("WikiPage".to_string(), "ent-page".to_string()),
             ("WikiPageRevision".to_string(), "ent-revision".to_string()),
         ]));
@@ -3644,7 +3644,7 @@ mod entity_id_reader_tests {
         // happens to carry the SAME id the atom's `WikiPageRevision` side-map
         // entry does — established elsewhere (the sibling `WikiHistory`
         // pull's own rebind), not by this call.
-        let entity_ids = orbital_core_base::collections::IndexMap::from([
+        let entity_ids = <orbital_core_base::collections::IndexMap<_, _>>::from_iter([
             ("WikiPage".to_string(), "ent-page".to_string()),
             ("WikiRevision".to_string(), "ent-revision".to_string()),
         ]);
@@ -3708,7 +3708,7 @@ mod entity_id_reader_tests {
             .push(SExpression::Array(vec![s("fetch"), s("WikiPage")].into()));
         td.linked_entity = Some("WikiAttachment".to_string());
         td.linked_entity_id = Some("ent-atom-attachment".to_string());
-        td.entity_ref_ids = Some(orbital_core_base::collections::IndexMap::from([
+        td.entity_ref_ids = Some(<orbital_core_base::collections::IndexMap<_, _>>::from_iter([
             (
                 "WikiAttachment".to_string(),
                 "ent-atom-attachment".to_string(),
@@ -3719,7 +3719,7 @@ mod entity_id_reader_tests {
         // The CONSUMER roster: its OWN "WikiAttachment" and "WikiPage" carry
         // ENTIRELY DIFFERENT ids than the atom's own copies — genuinely
         // different declarations that happen to share a name.
-        let entity_ids = orbital_core_base::collections::IndexMap::from([
+        let entity_ids = <orbital_core_base::collections::IndexMap<_, _>>::from_iter([
             (
                 "WikiAttachment".to_string(),
                 "ent-consumer-attachment".to_string(),
@@ -3769,12 +3769,12 @@ mod entity_id_reader_tests {
         let mut td = trait_with_entity_token("Widget");
         td.linked_entity = Some("Widget".to_string());
         td.linked_entity_id = Some("ent-atom-widget".to_string());
-        td.entity_ref_ids = Some(orbital_core_base::collections::IndexMap::from([(
+        td.entity_ref_ids = Some(<orbital_core_base::collections::IndexMap<_, _>>::from_iter([(
             "InternalHelper".to_string(),
             "ent-atom-helper".to_string(),
         )]));
 
-        let entity_ids = orbital_core_base::collections::IndexMap::from([(
+        let entity_ids = <orbital_core_base::collections::IndexMap<_, _>>::from_iter([(
             "Widget".to_string(),
             "ent-consumer-widget".to_string(),
         )]);
@@ -3938,7 +3938,7 @@ mod forwarded_sibling_config_tests {
         // once, at the pull that resolves that final name) but is guarded
         // against defensively.
         let parent_of: orbital_core_base::collections::IndexMap<String, String> =
-            orbital_core_base::collections::IndexMap::from([
+            <orbital_core_base::collections::IndexMap<_, _>>::from_iter([
                 ("A".to_string(), "B".to_string()),
                 ("B".to_string(), "A".to_string()),
             ]);
@@ -3991,7 +3991,7 @@ mod forwarded_sibling_config_tests {
         // The orbital doesn't declare the knob at all — falls through one
         // more rung, to the app-level schema config.
         let empty_orbital_config: orbital_core_base::collections::IndexMap<String, ConfigField> =
-            orbital_core_base::collections::IndexMap::new();
+            orbital_core_base::collections::IndexMap::default();
         let schema_config = config_map(&[("title", serde_json::json!("App Widgets"))]);
         let resolved_via_app = forwarded_sibling_config_from(
             sibling.config.as_ref(),
@@ -4169,14 +4169,14 @@ mod unbound_trait_knob_override_tests {
     fn override_entity_knob(over: ConfigField) -> ConfigField {
         let mut td = trait_with_config(
             "Binder",
-            orbital_core_base::collections::IndexMap::from([("who".to_string(), entity_knob("AtomRow", Some("ent_atom")))]),
+            <orbital_core_base::collections::IndexMap<_, _>>::from_iter([("who".to_string(), entity_knob("AtomRow", Some("ent_atom")))]),
         );
-        let config = orbital_core_base::collections::IndexMap::from([("who".to_string(), over)]);
+        let config = <orbital_core_base::collections::IndexMap<_, _>>::from_iter([("who".to_string(), over)]);
         let mut recorder = Vec::new();
         apply_overrides_to_trait(
             &mut td,
             None,
-            &orbital_core_base::collections::IndexMap::new(),
+            &orbital_core_base::collections::IndexMap::default(),
             Some(&config),
             None,
             None,
@@ -4219,11 +4219,11 @@ mod unbound_trait_knob_override_tests {
     #[test]
     fn an_overridden_entity_knob_retargets_the_entity_ref_ids() {
         let mut td = persisting_trait(&[("AtomRecord", "ent-atom-record")]);
-        let overrides = orbital_core_base::collections::IndexMap::from([(
+        let overrides = <orbital_core_base::collections::IndexMap<_, _>>::from_iter([(
             "e".to_string(),
             config_field("entity", serde_json::json!("MyEntity")),
         )]);
-        let entity_ids = orbital_core_base::collections::IndexMap::from([
+        let entity_ids = <orbital_core_base::collections::IndexMap<_, _>>::from_iter([
             ("MyEntity".to_string(), "ent-my".to_string()),
             ("Cursor".to_string(), "ent-cursor".to_string()),
         ]);
@@ -4258,7 +4258,7 @@ mod unbound_trait_knob_override_tests {
     #[test]
     fn control_an_unoverridden_entity_knob_keeps_its_entity_ref_ids() {
         let mut td = persisting_trait(&[("AtomRecord", "ent-atom-record")]);
-        let entity_ids = orbital_core_base::collections::IndexMap::from([(
+        let entity_ids = <orbital_core_base::collections::IndexMap<_, _>>::from_iter([(
             "Cursor".to_string(),
             "ent-cursor".to_string(),
         )]);
@@ -4281,7 +4281,7 @@ mod unbound_trait_knob_override_tests {
             Some(&"ent-atom-record".to_string())
         );
         let mut unknown = persisting_trait(&[("AtomRecord", "ent-atom-record")]);
-        let overrides = orbital_core_base::collections::IndexMap::from([(
+        let overrides = <orbital_core_base::collections::IndexMap<_, _>>::from_iter([(
             "e".to_string(),
             config_field("entity", serde_json::json!("Elsewhere")),
         )]);
@@ -4314,12 +4314,12 @@ mod unbound_trait_knob_override_tests {
     fn plain_wiring_none_override_canonicalizes_to_null() {
         let mut td = trait_with_config(
             "Body",
-            orbital_core_base::collections::IndexMap::from([(
+            <orbital_core_base::collections::IndexMap<_, _>>::from_iter([(
                 "uiTrait".to_string(),
                 config_field("trait", serde_json::json!("@trait.DefaultForm")),
             )]),
         );
-        let overrides = orbital_core_base::collections::IndexMap::from([(
+        let overrides = <orbital_core_base::collections::IndexMap<_, _>>::from_iter([(
             "uiTrait".to_string(),
             config_field("unknown", serde_json::json!("none")),
         )]);
@@ -4327,7 +4327,7 @@ mod unbound_trait_knob_override_tests {
         apply_overrides_to_trait(
             &mut td,
             None,
-            &orbital_core_base::collections::IndexMap::new(),
+            &orbital_core_base::collections::IndexMap::default(),
             Some(&overrides),
             None,
             None,
@@ -4355,12 +4355,12 @@ mod unbound_trait_knob_override_tests {
     fn plain_wiring_none_override_on_non_trait_knob_is_untouched() {
         let mut td = trait_with_config(
             "Body",
-            orbital_core_base::collections::IndexMap::from([(
+            <orbital_core_base::collections::IndexMap<_, _>>::from_iter([(
                 "mode".to_string(),
                 config_field("string", serde_json::json!("edit")),
             )]),
         );
-        let overrides = orbital_core_base::collections::IndexMap::from([(
+        let overrides = <orbital_core_base::collections::IndexMap<_, _>>::from_iter([(
             "mode".to_string(),
             config_field("unknown", serde_json::json!("none")),
         )]);
@@ -4368,7 +4368,7 @@ mod unbound_trait_knob_override_tests {
         apply_overrides_to_trait(
             &mut td,
             None,
-            &orbital_core_base::collections::IndexMap::new(),
+            &orbital_core_base::collections::IndexMap::default(),
             Some(&overrides),
             None,
             None,
@@ -4397,7 +4397,7 @@ mod unbound_trait_knob_override_tests {
             "type": field_type, "wired": true, "default": source
         }))
         .expect("wired entry deserializes");
-        orbital_core_base::collections::IndexMap::from([("mode".to_string(), field)])
+        <orbital_core_base::collections::IndexMap<_, _>>::from_iter([("mode".to_string(), field)])
     }
 
     fn apply_wiring(callee: &str, wired: &str) -> Result<TraitDefinition, InlineError> {
@@ -4420,7 +4420,7 @@ mod unbound_trait_knob_override_tests {
     ) -> Result<TraitDefinition, InlineError> {
         let mut td = trait_with_config(
             "Body",
-            orbital_core_base::collections::IndexMap::from([(
+            <orbital_core_base::collections::IndexMap<_, _>>::from_iter([(
                 "mode".to_string(),
                 config_field(callee, serde_json::json!("edit")),
             )]),
@@ -4430,7 +4430,7 @@ mod unbound_trait_knob_override_tests {
         apply_overrides_to_trait(
             &mut td,
             None,
-            &orbital_core_base::collections::IndexMap::new(),
+            &orbital_core_base::collections::IndexMap::default(),
             Some(&overrides),
             None,
             None,
@@ -4498,12 +4498,12 @@ mod unbound_trait_knob_override_tests {
             let field: ConfigField =
                 from_json_value(&serde_json::json!({ "type": "string", "default": v }))
                     .expect("override");
-            orbital_core_base::collections::IndexMap::from([("knob".to_string(), field)])
+            <orbital_core_base::collections::IndexMap<_, _>>::from_iter([("knob".to_string(), field)])
         });
         apply_overrides_to_trait(
             &mut td,
             None,
-            &orbital_core_base::collections::IndexMap::new(),
+            &orbital_core_base::collections::IndexMap::default(),
             site.as_ref(),
             None,
             None,
@@ -4680,7 +4680,7 @@ mod call_site_listen_tests {
             td.listens.as_ref().unwrap()[0].triggers_id.as_deref(),
             Some("evt_extract")
         );
-        let mut renames = orbital_core_base::collections::IndexMap::new();
+        let mut renames = orbital_core_base::collections::IndexMap::default();
         renames.insert("LLM_EXTRACT".to_string(), "ORIGINATOR_EXTRACT".to_string());
         let scope =
             super::super::rewrite::resolve_event_scope_renames([&td], &renames).expect("stamped");
@@ -4793,7 +4793,7 @@ mod call_site_listen_tests {
 
     #[test]
     fn g_orbital_core_186_a_source_naming_a_kept_instance_is_not_captured_by_another_instances_rename() {
-        let mut rename_map = orbital_core_base::collections::IndexMap::new();
+        let mut rename_map = orbital_core_base::collections::IndexMap::default();
         rename_map.insert("SetPlanner".to_string(), "LivePlanner".to_string());
         let local: HashSet<String> = ["SetPlanner", "LivePlanner"].into_iter().map(String::from).collect();
         assert_eq!(renamed_listen_source(None, &rename_map, &local, "SetPlanner"), None);
@@ -4801,7 +4801,7 @@ mod call_site_listen_tests {
 
     #[test]
     fn control_g_orbital_core_186_a_source_naming_a_renamed_atom_trait_still_follows_it() {
-        let mut rename_map = orbital_core_base::collections::IndexMap::new();
+        let mut rename_map = orbital_core_base::collections::IndexMap::default();
         rename_map.insert("SetPlanner".to_string(), "LivePlanner".to_string());
         let local: HashSet<String> = ["LivePlanner"].into_iter().map(String::from).collect();
         assert_eq!(

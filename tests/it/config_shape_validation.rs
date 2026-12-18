@@ -22,7 +22,7 @@ use orbital_core_base::collections::IndexMap;
 // ============================================================================
 
 fn metric_spec_items() -> FieldDefinition {
-    let mut props: orbital_core_base::collections::IndexMap<String, FieldDefinition> = orbital_core_base::collections::IndexMap::new();
+    let mut props: orbital_core_base::collections::IndexMap<String, FieldDefinition> = orbital_core_base::collections::IndexMap::default();
     props.insert(
         "label".to_string(),
         FieldDefinition {
@@ -347,7 +347,7 @@ fn shape_errors(schema: &OrbitalSchema) -> Vec<String> {
 
 #[test]
 fn good_array_of_metricspec_passes() {
-    let mut config = IndexMap::new();
+    let mut config = IndexMap::default();
     let mut good_metric: orbital_core_base::schema::SObject = orbital_core_base::schema::SObject::new();
     good_metric.insert(
         "label".into(),
@@ -391,7 +391,7 @@ fn good_array_of_metricspec_passes() {
 
 #[test]
 fn string_value_where_number_expected_fails() {
-    let mut config = IndexMap::new();
+    let mut config = IndexMap::default();
     let mut bad_metric: orbital_core_base::schema::SObject = orbital_core_base::schema::SObject::new();
     bad_metric.insert(
         "label".into(),
@@ -446,7 +446,7 @@ fn bare_string_in_array_of_objects_fails() {
     // The DefaultExport workspace bug: LLM emitted `formats: ["csv", "pdf"]`
     // for a slot typed `[FormatOption]` (array of `{id, format, label}`
     // objects). Each bare string should fail the per-element shape check.
-    let mut format_props: orbital_core_base::collections::IndexMap<String, FieldDefinition> = orbital_core_base::collections::IndexMap::new();
+    let mut format_props: orbital_core_base::collections::IndexMap<String, FieldDefinition> = orbital_core_base::collections::IndexMap::default();
     for name in &["id", "format", "label"] {
         format_props.insert(
             (*name).to_string(),
@@ -498,7 +498,7 @@ fn bare_string_in_array_of_objects_fails() {
         derived: None,
         update: None,
     };
-    let mut config = IndexMap::new();
+    let mut config = IndexMap::default();
     config.insert(
         "formats".to_string(),
         ConfigField {
@@ -540,7 +540,7 @@ fn bare_string_in_array_of_objects_fails() {
 
 #[test]
 fn missing_required_field_fails() {
-    let mut config = IndexMap::new();
+    let mut config = IndexMap::default();
     // `label` is required on MetricSpec; omit it.
     let mut no_label: orbital_core_base::schema::SObject = orbital_core_base::schema::SObject::new();
     no_label.insert("value".into(), SExpression::Number(10.0));
@@ -582,7 +582,7 @@ fn missing_required_field_fails() {
 
 #[test]
 fn enum_value_outside_allowed_set_fails() {
-    let mut config = IndexMap::new();
+    let mut config = IndexMap::default();
     let mut bad_enum: orbital_core_base::schema::SObject = orbital_core_base::schema::SObject::new();
     bad_enum.insert(
         "label".into(),
@@ -634,7 +634,7 @@ fn enum_value_outside_allowed_set_fails() {
 fn binding_strings_pass_the_check() {
     // `@entity.X` / `@config.X` / `@payload.X` are late-bound; the static
     // checker can't adjudicate their concrete type, so they pass.
-    let mut config = IndexMap::new();
+    let mut config = IndexMap::default();
     let mut binding_metric: orbital_core_base::schema::SObject = orbital_core_base::schema::SObject::new();
     binding_metric.insert(
         "label".into(),
@@ -689,7 +689,7 @@ fn computed_sexpr_call_for_array_items_defers() {
     // — the same `Array` variant as a literal list, but it's an operator
     // call whose shape only materializes at runtime. It must defer, not
     // be misread as a 3-element literal array of MetricSpec objects.
-    let mut config = IndexMap::new();
+    let mut config = IndexMap::default();
     let call = SExpression::Array(vec![
         SExpression::String(("array/map".to_string()).into()),
         SExpression::String(("@entity.tiles".to_string()).into()),
@@ -740,7 +740,7 @@ fn computed_sexpr_call_nested_in_object_property_defers() {
     // `{ label: "Revenue", value: (sum @entity.rows) }`. The per-element
     // object check must defer that property instead of type-mismatching
     // it against the declared `number` leaf.
-    let mut config = IndexMap::new();
+    let mut config = IndexMap::default();
     let mut metric: orbital_core_base::schema::SObject = orbital_core_base::schema::SObject::new();
     metric.insert(
         "label".into(),
@@ -795,7 +795,7 @@ fn literal_wrong_shape_still_errors_alongside_computed_defer() {
     // real literal mismatches. Reuses the same `[FormatOption]` shape as
     // `bare_string_in_array_of_objects_fails` to pin that the fix is
     // additive, not a broadening of what passes.
-    let mut format_props: orbital_core_base::collections::IndexMap<String, FieldDefinition> = orbital_core_base::collections::IndexMap::new();
+    let mut format_props: orbital_core_base::collections::IndexMap<String, FieldDefinition> = orbital_core_base::collections::IndexMap::default();
     format_props.insert(
         "id".to_string(),
         FieldDefinition {
@@ -845,7 +845,7 @@ fn literal_wrong_shape_still_errors_alongside_computed_defer() {
         derived: None,
         update: None,
     };
-    let mut config = IndexMap::new();
+    let mut config = IndexMap::default();
     config.insert(
         "formats".to_string(),
         ConfigField {
@@ -886,7 +886,7 @@ fn literal_wrong_shape_still_errors_alongside_computed_defer() {
 
 #[test]
 fn array_typed_slot_with_scalar_default_fails() {
-    let mut config = IndexMap::new();
+    let mut config = IndexMap::default();
     config.insert(
         "metrics".to_string(),
         ConfigField {
@@ -928,7 +928,7 @@ fn array_typed_slot_with_scalar_default_fails() {
 #[test]
 fn number_on_a_name_carrying_scalar_tag_fails() {
     for tag in ["icon", "slot", "pattern", "component"] {
-        let mut config = IndexMap::new();
+        let mut config = IndexMap::default();
         config.insert(
             "knob".to_string(),
             ConfigField {
@@ -967,7 +967,7 @@ fn number_on_a_name_carrying_scalar_tag_fails() {
 }
 
 fn point_in_time_knob_errors(tag: &str, default: SExpression) -> Vec<String> {
-    let mut config = IndexMap::new();
+    let mut config = IndexMap::default();
     config.insert(
         "knob".to_string(),
         ConfigField {
@@ -1036,7 +1036,7 @@ fn a_literal_that_is_not_the_iso_shape_is_refused_on_a_point_in_time_knob() {
 #[test]
 fn string_and_null_on_a_name_carrying_scalar_tag_pass() {
     for value in [SExpression::String(("circle".to_string()).into()), SExpression::Null] {
-        let mut config = IndexMap::new();
+        let mut config = IndexMap::default();
         config.insert(
             "knob".to_string(),
             ConfigField {
@@ -1076,7 +1076,7 @@ fn string_and_null_on_a_name_carrying_scalar_tag_pass() {
 #[test]
 fn non_number_on_int_or_float_fails() {
     for tag in ["int", "float"] {
-        let mut config = IndexMap::new();
+        let mut config = IndexMap::default();
         config.insert(
             "knob".to_string(),
             ConfigField {
@@ -1141,7 +1141,7 @@ fn string_value_field() -> FieldDefinition {
 }
 
 fn map_knob(default: SExpression) -> OrbitalSchema {
-    let mut config = IndexMap::new();
+    let mut config = IndexMap::default();
     config.insert(
         "labels".to_string(),
         ConfigField {
@@ -1227,14 +1227,14 @@ fn map_with_a_non_object_default_is_reported() {
 }
 
 fn map_of_records_knob(default: SExpression) -> OrbitalSchema {
-    let mut props: orbital_core_base::collections::IndexMap<String, FieldDefinition> = orbital_core_base::collections::IndexMap::new();
+    let mut props: orbital_core_base::collections::IndexMap<String, FieldDefinition> = orbital_core_base::collections::IndexMap::default();
     let mut gap = string_value_field();
     gap.field_type = FieldType::Number;
     props.insert("gap".to_string(), gap);
     let mut record = string_value_field();
     record.field_type = FieldType::Object;
     record.properties = Some(props.into());
-    let mut config = IndexMap::new();
+    let mut config = IndexMap::default();
     config.insert(
         "variants".to_string(),
         ConfigField {
@@ -1294,7 +1294,7 @@ fn map_value_record_with_a_declared_field_passes() {
 /// guard is on the `Map<` prefix precisely so this stays on the array path.
 #[test]
 fn an_array_type_merely_starting_with_map_is_not_treated_as_a_map() {
-    let mut config = IndexMap::new();
+    let mut config = IndexMap::default();
     config.insert(
         "markers".to_string(),
         ConfigField {
@@ -1354,7 +1354,7 @@ fn sexpr_args_slot(item_type: FieldType, default: Vec<SExpression>) -> OrbitalSc
         derived: None,
         update: None,
     };
-    let mut config = IndexMap::new();
+    let mut config = IndexMap::default();
     config.insert(
         "args".to_string(),
         ConfigField {
@@ -1444,7 +1444,7 @@ fn sexpr_member_schema(member_type: FieldType, value: SExpression) -> OrbitalSch
         derived: None,
         update: None,
     };
-    let mut props = IndexMap::new();
+    let mut props = IndexMap::default();
     props.insert("guard".to_string(), member);
     let record = FieldDefinition {
         nullable: None,
@@ -1471,7 +1471,7 @@ fn sexpr_member_schema(member_type: FieldType, value: SExpression) -> OrbitalSch
     };
     let mut literal = orbital_core_base::schema::SObject::new();
     literal.insert("guard".into(), value);
-    let mut config = IndexMap::new();
+    let mut config = IndexMap::default();
     config.insert(
         "rule".to_string(),
         ConfigField {
@@ -1535,8 +1535,8 @@ fn field_ref_alias_schema(name: &str, alias_in_orbital_types: bool) -> OrbitalSc
         unreachable!()
     };
     let trait_def = Arc::make_mut(trait_def);
-    let mut config = IndexMap::new();
-    let mut props = IndexMap::new();
+    let mut config = IndexMap::default();
+    let mut props = IndexMap::default();
     let member = |field_type: FieldType, member_name: &str| FieldDefinition {
         nullable: None,
         additional_properties: None,
@@ -1647,7 +1647,7 @@ fn alias_knob_schema(alias: serde_json::Value, props: serde_json::Value, default
     }))
     .expect("config field json");
     field.default = Some(default);
-    let mut config = IndexMap::new();
+    let mut config = IndexMap::default();
     config.insert("width".to_string(), field);
     trait_def.config = Some(config);
     orbital.types = Some(from_json_value(&serde_json::json!({ "Knob": alias })).expect("alias json"));
@@ -1723,11 +1723,11 @@ fn arm(name: &str, field_type: FieldType) -> FieldDefinition {
 }
 
 fn union_knob_errors(arms: &[(&str, FieldType)], default: &str) -> Vec<String> {
-    let mut props = IndexMap::new();
+    let mut props = IndexMap::default();
     for (name, ty) in arms {
         props.insert(name.to_string(), arm(name, ty.clone()));
     }
-    let mut config = IndexMap::new();
+    let mut config = IndexMap::default();
     config.insert(
         "host".to_string(),
         ConfigField {
@@ -1842,7 +1842,7 @@ fn control_a_relation_path_knob_needs_the_fetch_to_include_it_and_a_real_tail() 
 #[test]
 fn an_env_value_is_a_string_where_a_string_knob_is_declared() {
     let knob = |default: SExpression| {
-        let mut config = IndexMap::new();
+        let mut config = IndexMap::default();
         config.insert(
             "host".to_string(),
             ConfigField {

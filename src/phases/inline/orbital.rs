@@ -396,7 +396,7 @@ pub(crate) fn page_remap_over(
     paths: &[String],
     obj: &OrbitalRefObject,
 ) -> orbital_core_base::collections::IndexMap<String, String> {
-    let mut out = orbital_core_base::collections::IndexMap::new();
+    let mut out = orbital_core_base::collections::IndexMap::default();
     let Some(map) = obj.pages.as_ref() else {
         return out;
     };
@@ -734,7 +734,7 @@ pub(crate) fn resolve_orbital_reference(
             consumer_embeds.contains(name) || consumer_embeds.contains(&format!("{prefix}{name}"))
         };
         loop {
-            let mut embedders: orbital_core_base::collections::IndexMap<String, Vec<String>> = orbital_core_base::collections::IndexMap::new();
+            let mut embedders: orbital_core_base::collections::IndexMap<String, Vec<String>> = orbital_core_base::collections::IndexMap::default();
             for tr in &upstream.traits {
                 let TraitReference::Inline(td) = tr else {
                     continue;
@@ -802,7 +802,7 @@ pub(crate) fn resolve_orbital_reference(
             let Some(td) = kept.iter_mut().find(|td| &td.name == name) else {
                 continue;
             };
-            let no_ids = orbital_core_base::collections::IndexMap::new();
+            let no_ids = orbital_core_base::collections::IndexMap::default();
             apply_overrides_to_trait(
                 td,
                 ov.linked_entity.as_ref(),
@@ -890,7 +890,7 @@ pub(crate) fn resolve_orbital_reference(
         }
         aux_entities.retain(|e| surviving.contains(&e.name) || !removed_reads.contains(&e.name));
     }
-    let mut subs: orbital_core_base::collections::IndexMap<String, String> = orbital_core_base::collections::IndexMap::new();
+    let mut subs: orbital_core_base::collections::IndexMap<String, String> = orbital_core_base::collections::IndexMap::default();
     for td in &kept {
         subs.insert(td.name.clone(), format!("{}{}", import_prefix(&local_name, obj), td.name));
     }
@@ -901,7 +901,7 @@ pub(crate) fn resolve_orbital_reference(
         pairs.extend(inherited.iter().filter_map(|(shell, mid)| subs.get(mid).map(|to| (shell.clone(), to.clone()))));
     }
     subs.insert(upstream_entity.name.clone(), primary_final.clone());
-    let mut entity_renames: orbital_core_base::collections::IndexMap<String, String> = orbital_core_base::collections::IndexMap::new();
+    let mut entity_renames: orbital_core_base::collections::IndexMap<String, String> = orbital_core_base::collections::IndexMap::default();
     entity_renames.insert(upstream_entity.name.clone(), primary_final.clone());
     // An in-closure auxiliary leaves the prefix when `entities {}` names it (it becomes the named
     // consumer entity) or when it is an `[identity]` roster (it is `@user`, never forked per import).
@@ -932,7 +932,7 @@ pub(crate) fn resolve_orbital_reference(
     // Built here — `subs` is final and `kept.name` is still upstream's
     // pre-rename name — so both sides translate through `subs` in one pass,
     // before step 4 overwrites `td.name` with the renamed value.
-    let mut embedders_of: orbital_core_base::collections::IndexMap<String, Vec<String>> = orbital_core_base::collections::IndexMap::new();
+    let mut embedders_of: orbital_core_base::collections::IndexMap<String, Vec<String>> = orbital_core_base::collections::IndexMap::default();
     for td in &kept {
         let embedder_final = subs
             .get(&td.name)
@@ -994,7 +994,7 @@ pub(crate) fn resolve_orbital_reference(
     // upstream are pairwise disjoint by id, not just by name. Renaming
     // `td.name` here (AFTER `subs` above was built off the OLD names) is
     // safe because nothing downstream re-derives `subs` from `kept`.
-    let mut id_by_name: orbital_core_base::collections::IndexMap<String, String> = orbital_core_base::collections::IndexMap::new();
+    let mut id_by_name: orbital_core_base::collections::IndexMap<String, String> = orbital_core_base::collections::IndexMap::default();
     for td in kept.iter_mut() {
         let final_name = subs
             .get(&td.name)
@@ -1017,7 +1017,7 @@ pub(crate) fn resolve_orbital_reference(
         id_by_name.insert(final_name, final_id);
     }
 
-    let mut entity_ids: orbital_core_base::collections::IndexMap<String, String> = orbital_core_base::collections::IndexMap::new();
+    let mut entity_ids: orbital_core_base::collections::IndexMap<String, String> = orbital_core_base::collections::IndexMap::default();
     entity_ids.insert(primary_final.clone(), primary_id.clone());
     let mut final_aux_entities: Vec<EntityDefinition> = Vec::new();
     for e in &aux_entities {
@@ -1222,7 +1222,7 @@ pub(crate) fn resolve_orbital_reference(
         })
         .filter(|n| !closure.contains(n) && !upstream_universe.contains(n.as_str()))
         .collect();
-    let mut expected_entity_map: orbital_core_base::collections::IndexMap<String, String> = orbital_core_base::collections::IndexMap::new();
+    let mut expected_entity_map: orbital_core_base::collections::IndexMap<String, String> = orbital_core_base::collections::IndexMap::default();
     let mut entities_to_map: orbital_core_base::collections::IndexMap<String, String> =
         obj.entities.clone().unwrap_or_default();
     for (name, target) in &in_closure_targets {
@@ -1347,7 +1347,7 @@ pub(crate) fn resolve_orbital_reference(
     // `identity_entities_of` applies the same primary-shadows-import rule
     // `identity_entities(schema)` does, just over one alias's orbitals.
     let identity_entities = identity_entities_of(&alias_entry.orbitals);
-    let mut role_fields: orbital_core_base::collections::IndexMap<String, Vec<String>> = orbital_core_base::collections::IndexMap::new();
+    let mut role_fields: orbital_core_base::collections::IndexMap<String, Vec<String>> = orbital_core_base::collections::IndexMap::default();
     for identity in &identity_entities {
         for field in &identity.fields {
             let Some(name) = field.name.as_ref() else {
@@ -1391,7 +1391,7 @@ pub(crate) fn resolve_orbital_reference(
     // 5. Pages: `obj.pages` remaps upstream→local path; an unmapped path
     // keeps its upstream value. Built before the per-trait pipeline below —
     // it does not depend on any trait mutation, only on `subs`/`id_by_name`.
-    let mut path_map: orbital_core_base::collections::IndexMap<String, String> = orbital_core_base::collections::IndexMap::new();
+    let mut path_map: orbital_core_base::collections::IndexMap<String, String> = orbital_core_base::collections::IndexMap::default();
     if let Some(pages) = &upstream.pages {
         for p in pages {
             if let PageRef::Inline(pd) = p {
@@ -1506,7 +1506,7 @@ pub(crate) fn resolve_orbital_reference(
                     schema_config,
                     Some(&mut schema_only_keys),
                 ) {
-                    let cfg = td.config.get_or_insert_with(orbital_core_base::collections::IndexMap::new);
+                    let cfg = td.config.get_or_insert_with(orbital_core_base::collections::IndexMap::default);
                     for (k, v) in delta {
                         cfg.insert(k, v);
                     }
@@ -1538,7 +1538,7 @@ pub(crate) fn resolve_orbital_reference(
                 schema_config,
                 Some(&mut schema_only_keys),
             ) {
-                let cfg = td.config.get_or_insert_with(orbital_core_base::collections::IndexMap::new);
+                let cfg = td.config.get_or_insert_with(orbital_core_base::collections::IndexMap::default);
                 for (k, v) in delta {
                     cfg.insert(k, v);
                 }
@@ -1555,7 +1555,7 @@ pub(crate) fn resolve_orbital_reference(
             schema_config,
             Some(&mut schema_only_keys),
         ) {
-            let cfg = td.config.get_or_insert_with(orbital_core_base::collections::IndexMap::new);
+            let cfg = td.config.get_or_insert_with(orbital_core_base::collections::IndexMap::default);
             for (k, v) in delta {
                 cfg.insert(k, v);
             }
@@ -2442,7 +2442,7 @@ pub(crate) fn bind_inherited_entity_expectations(
     schema: &mut orbital_core_base::schema::OrbitalSchema,
     diagnostics: &mut [OrbitalRefDiagnostic],
 ) {
-    let mut entity_ids: orbital_core_base::collections::IndexMap<String, String> = orbital_core_base::collections::IndexMap::new();
+    let mut entity_ids: orbital_core_base::collections::IndexMap<String, String> = orbital_core_base::collections::IndexMap::default();
     for orbital in &schema.orbitals {
         for er in std::iter::once(&orbital.entity).chain(orbital.auxiliary_entities.iter().flatten()) {
             if let EntityRef::Inline(def) = er {
@@ -2460,7 +2460,7 @@ pub(crate) fn bind_inherited_entity_expectations(
         if diag.inherited_entity_expects.is_empty() || !seen.insert(diag.local_name.clone()) {
             continue;
         }
-        let mut subs: orbital_core_base::collections::IndexMap<String, String> = orbital_core_base::collections::IndexMap::new();
+        let mut subs: orbital_core_base::collections::IndexMap<String, String> = orbital_core_base::collections::IndexMap::default();
         for expected in &diag.inherited_entity_expects {
             if let Some(target) = diag.expected_entity_map.get(expected) {
                 if existing.contains(target) {
@@ -2538,7 +2538,7 @@ fn rename_entities_in_trait(
             td.linked_entity_id = entity_ids.get(to).cloned();
         }
     }
-    let no_events: orbital_core_base::collections::IndexMap<String, String> = orbital_core_base::collections::IndexMap::new();
+    let no_events: orbital_core_base::collections::IndexMap<String, String> = orbital_core_base::collections::IndexMap::default();
     td.state_machine.edit(|machine| {
         for p in machine.propositions_mut() {
             rewrite_identifiers(p, entity_subs, &no_events);
@@ -3178,7 +3178,7 @@ fn rename_events_in_trait(
             event_subs.get(event).map(|to| (to.clone(), source.clone()))
         });
     }
-    let no_entities: orbital_core_base::collections::IndexMap<String, String> = orbital_core_base::collections::IndexMap::new();
+    let no_entities: orbital_core_base::collections::IndexMap<String, String> = orbital_core_base::collections::IndexMap::default();
     for p in td.propositions_mut() {
         rewrite_identifiers(p, &no_entities, event_subs);
     }
@@ -3370,17 +3370,17 @@ mod tests {
             field.ref_id = ref_id.map(str::to_string);
             field
         };
-        let declared = orbital_core_base::collections::IndexMap::from([
+        let declared = <orbital_core_base::collections::IndexMap<_, _>>::from_iter([
             ("who".to_string(), knob("AtomRow", Some("ent_atom"))),
             ("kept".to_string(), knob("AtomRow", Some("ent_atom"))),
         ]);
-        let named = orbital_core_base::collections::IndexMap::from([("who".to_string(), knob("AppRow", Some("ent_app")))]);
+        let named = <orbital_core_base::collections::IndexMap<_, _>>::from_iter([("who".to_string(), knob("AppRow", Some("ent_app")))]);
         let folded = fold_declared_config_override(Some(&declared), Some(&named)).expect("declared folds");
         assert_eq!(folded["who"].default, Some(SExpression::string("AppRow")));
         assert_eq!(folded["who"].ref_id.as_deref(), Some("ent_app"));
         assert_eq!(folded["kept"].ref_id.as_deref(), Some("ent_atom"), "control: untouched knob");
 
-        let unstamped = orbital_core_base::collections::IndexMap::from([("who".to_string(), knob("AppRow", None))]);
+        let unstamped = <orbital_core_base::collections::IndexMap<_, _>>::from_iter([("who".to_string(), knob("AppRow", None))]);
         let folded = fold_declared_config_override(Some(&declared), Some(&unstamped)).expect("declared folds");
         assert_eq!(folded["who"].ref_id, None, "an unstamped call-site value drops the atom's id");
     }
@@ -3511,8 +3511,8 @@ mod tests {
             &mut orbital,
             &obj,
             &ctx,
-            &orbital_core_base::collections::IndexMap::new(),
-            &orbital_core_base::collections::IndexMap::new(),
+            &orbital_core_base::collections::IndexMap::default(),
+            &orbital_core_base::collections::IndexMap::default(),
             &HashMap::new(),
             None,
             &mut diagnostics,
@@ -3541,8 +3541,8 @@ mod tests {
             &mut orbital,
             &obj,
             &ctx,
-            &orbital_core_base::collections::IndexMap::new(),
-            &orbital_core_base::collections::IndexMap::new(),
+            &orbital_core_base::collections::IndexMap::default(),
+            &orbital_core_base::collections::IndexMap::default(),
             &HashMap::new(),
             None,
             &mut diagnostics,
@@ -3590,8 +3590,8 @@ mod tests {
             &mut orbital,
             &obj,
             &ctx,
-            &orbital_core_base::collections::IndexMap::new(),
-            &orbital_core_base::collections::IndexMap::new(),
+            &orbital_core_base::collections::IndexMap::default(),
+            &orbital_core_base::collections::IndexMap::default(),
             &HashMap::new(),
             None,
             &mut diagnostics,
@@ -3651,8 +3651,8 @@ mod tests {
             &mut orbital,
             &obj,
             &ctx,
-            &orbital_core_base::collections::IndexMap::new(),
-            &orbital_core_base::collections::IndexMap::new(),
+            &orbital_core_base::collections::IndexMap::default(),
+            &orbital_core_base::collections::IndexMap::default(),
             &HashMap::new(),
             None,
             &mut diagnostics,
@@ -3691,7 +3691,7 @@ mod tests {
         let mut orbital = consumer_orbital("Local");
         let obj = OrbitalRefObject {
             reference: "Up.orbitals.UpOrbital".to_string(),
-            traits: Some(orbital_core_base::collections::IndexMap::from([(
+            traits: Some(<orbital_core_base::collections::IndexMap<_, _>>::from_iter([(
                 "C".to_string(),
                 orbital_core_base::schema::OrbitalRefTraitOverride::default(),
             )])),
@@ -3702,8 +3702,8 @@ mod tests {
             &mut orbital,
             &obj,
             &ctx,
-            &orbital_core_base::collections::IndexMap::new(),
-            &orbital_core_base::collections::IndexMap::new(),
+            &orbital_core_base::collections::IndexMap::default(),
+            &orbital_core_base::collections::IndexMap::default(),
             &HashMap::new(),
             None,
             &mut diagnostics,
@@ -3766,7 +3766,7 @@ mod tests {
             .collect();
         let obj = OrbitalRefObject {
             reference: "Up.orbitals.HeaderOrbital".to_string(),
-            traits: Some(orbital_core_base::collections::IndexMap::from([(
+            traits: Some(<orbital_core_base::collections::IndexMap<_, _>>::from_iter([(
                 "Page".to_string(),
                 orbital_core_base::schema::OrbitalRefTraitOverride { config: Some(config), ..Default::default() },
             )])),
@@ -3776,8 +3776,8 @@ mod tests {
             &mut orbital,
             &obj,
             &ctx,
-            &orbital_core_base::collections::IndexMap::new(),
-            &orbital_core_base::collections::IndexMap::new(),
+            &orbital_core_base::collections::IndexMap::default(),
+            &orbital_core_base::collections::IndexMap::default(),
             &HashMap::new(),
             None,
             &mut Vec::new(),
@@ -3838,8 +3838,8 @@ mod tests {
             &mut orbital,
             &obj,
             &ctx,
-            &orbital_core_base::collections::IndexMap::new(),
-            &orbital_core_base::collections::IndexMap::new(),
+            &orbital_core_base::collections::IndexMap::default(),
+            &orbital_core_base::collections::IndexMap::default(),
             &HashMap::new(),
             None,
             &mut diagnostics,
@@ -3871,7 +3871,7 @@ mod tests {
         })));
         if let TraitReference::Inline(a) = &mut upstream.traits[0] {
             let a = Arc::make_mut(a);
-            a.config = Some(orbital_core_base::collections::IndexMap::from([(
+            a.config = Some(<orbital_core_base::collections::IndexMap<_, _>>::from_iter([(
                 "limit".to_string(),
                 from_json_value::<ConfigField>(&json!({
                     "type": "number", "default": "@config.pageSize"
@@ -3882,7 +3882,7 @@ mod tests {
         let mut ctx = InlineContext::new();
         ctx.add_alias("Up", &upstream);
         let mut orbital = consumer_orbital("Local");
-        let mut overrides = orbital_core_base::collections::IndexMap::new();
+        let mut overrides = orbital_core_base::collections::IndexMap::default();
         overrides.insert(
             "bogusKnob".to_string(),
             from_json_value::<ConfigField>(&json!({ "type": "number", "default": 99 }))
@@ -3911,8 +3911,8 @@ mod tests {
             &mut orbital,
             &obj,
             &ctx,
-            &orbital_core_base::collections::IndexMap::new(),
-            &orbital_core_base::collections::IndexMap::new(),
+            &orbital_core_base::collections::IndexMap::default(),
+            &orbital_core_base::collections::IndexMap::default(),
             &HashMap::new(),
             None,
             &mut diagnostics,
@@ -3939,7 +3939,7 @@ mod tests {
         })));
         if let TraitReference::Inline(a) = &mut upstream.traits[0] {
             let a = Arc::make_mut(a);
-            a.config = Some(orbital_core_base::collections::IndexMap::from([
+            a.config = Some(<orbital_core_base::collections::IndexMap<_, _>>::from_iter([
                 (
                     "headline".to_string(),
                     from_json_value::<ConfigField>(&json!({
@@ -3980,8 +3980,8 @@ mod tests {
             &mut orbital,
             &obj,
             &ctx,
-            &orbital_core_base::collections::IndexMap::new(),
-            &orbital_core_base::collections::IndexMap::new(),
+            &orbital_core_base::collections::IndexMap::default(),
+            &orbital_core_base::collections::IndexMap::default(),
             &HashMap::new(),
             None,
             &mut Vec::new(),
@@ -4071,8 +4071,8 @@ mod tests {
             &mut orbital,
             &obj,
             &ctx,
-            &orbital_core_base::collections::IndexMap::new(),
-            &orbital_core_base::collections::IndexMap::new(),
+            &orbital_core_base::collections::IndexMap::default(),
+            &orbital_core_base::collections::IndexMap::default(),
             &HashMap::new(),
             None,
             &mut Vec::new(),
@@ -4128,7 +4128,7 @@ mod tests {
         let mut upstream = upstream_orbital(None);
         if let TraitReference::Inline(td) = &mut upstream.traits[0] {
             let td = Arc::make_mut(td);
-            td.config = Some(orbital_core_base::collections::IndexMap::from([(
+            td.config = Some(<orbital_core_base::collections::IndexMap<_, _>>::from_iter([(
                 "limit".to_string(),
                 from_json_value::<ConfigField>(&json!({
                     "type": "number", "default": "@config.pageSize"
@@ -4139,14 +4139,14 @@ mod tests {
         let mut ctx = InlineContext::new();
         ctx.add_alias("Up", &upstream);
 
-        let mut upstream_schema_config = orbital_core_base::collections::IndexMap::new();
+        let mut upstream_schema_config = orbital_core_base::collections::IndexMap::default();
         upstream_schema_config.insert(
             "pageSize".to_string(),
             from_json_value::<ConfigField>(&json!({ "type": "number", "default": 42 }))
                 .unwrap(),
         );
         let alias_schema_configs: orbital_core_base::collections::IndexMap<String, orbital_core_base::collections::IndexMap<String, ConfigField>> =
-            orbital_core_base::collections::IndexMap::from([("Up".to_string(), upstream_schema_config)]);
+            <orbital_core_base::collections::IndexMap<_, _>>::from_iter([("Up".to_string(), upstream_schema_config)]);
 
         let mut orbital = consumer_orbital("Local");
         let obj = OrbitalRefObject {
@@ -4173,7 +4173,7 @@ mod tests {
             &obj,
             &ctx,
             &alias_schema_configs,
-            &orbital_core_base::collections::IndexMap::new(),
+            &orbital_core_base::collections::IndexMap::default(),
             &HashMap::new(),
             None,
             &mut diagnostics,
@@ -4204,7 +4204,7 @@ mod tests {
         let mut upstream = upstream_orbital(None);
         if let TraitReference::Inline(td) = &mut upstream.traits[0] {
             let td = Arc::make_mut(td);
-            td.config = Some(orbital_core_base::collections::IndexMap::from([(
+            td.config = Some(<orbital_core_base::collections::IndexMap<_, _>>::from_iter([(
                 "limit".to_string(),
                 from_json_value::<ConfigField>(&json!({
                     "type": "number", "default": "@config.pageSize"
@@ -4218,14 +4218,14 @@ mod tests {
         // A schema config IS present, but keyed under a DIFFERENT alias
         // ("SomeOtherAlias") — simulating the consumer's own unrelated
         // `schema.config` reaching this call under the old (buggy) wiring.
-        let mut other_alias_config = orbital_core_base::collections::IndexMap::new();
+        let mut other_alias_config = orbital_core_base::collections::IndexMap::default();
         other_alias_config.insert(
             "pageSize".to_string(),
             from_json_value::<ConfigField>(&json!({ "type": "number", "default": 999 }))
                 .unwrap(),
         );
         let alias_schema_configs: orbital_core_base::collections::IndexMap<String, orbital_core_base::collections::IndexMap<String, ConfigField>> =
-            orbital_core_base::collections::IndexMap::from([("SomeOtherAlias".to_string(), other_alias_config)]);
+            <orbital_core_base::collections::IndexMap<_, _>>::from_iter([("SomeOtherAlias".to_string(), other_alias_config)]);
 
         let mut orbital = consumer_orbital("Local");
         let obj = OrbitalRefObject {
@@ -4252,7 +4252,7 @@ mod tests {
             &obj,
             &ctx,
             &alias_schema_configs,
-            &orbital_core_base::collections::IndexMap::new(),
+            &orbital_core_base::collections::IndexMap::default(),
             &HashMap::new(),
             None,
             &mut diagnostics,
@@ -4299,8 +4299,8 @@ mod tests {
             &mut first,
             &obj,
             &ctx,
-            &orbital_core_base::collections::IndexMap::new(),
-            &orbital_core_base::collections::IndexMap::new(),
+            &orbital_core_base::collections::IndexMap::default(),
+            &orbital_core_base::collections::IndexMap::default(),
             &HashMap::new(),
             None,
             &mut Vec::new(),
@@ -4313,8 +4313,8 @@ mod tests {
             &mut second,
             &obj,
             &ctx,
-            &orbital_core_base::collections::IndexMap::new(),
-            &orbital_core_base::collections::IndexMap::new(),
+            &orbital_core_base::collections::IndexMap::default(),
+            &orbital_core_base::collections::IndexMap::default(),
             &HashMap::new(),
             None,
             &mut Vec::new(),
@@ -4368,8 +4368,8 @@ mod tests {
             &mut orbital,
             &obj,
             &ctx,
-            &orbital_core_base::collections::IndexMap::new(),
-            &orbital_core_base::collections::IndexMap::new(),
+            &orbital_core_base::collections::IndexMap::default(),
+            &orbital_core_base::collections::IndexMap::default(),
             &HashMap::new(),
             None,
             &mut Vec::new(),
@@ -4520,8 +4520,8 @@ mod tests {
             &mut orbital,
             &obj,
             &ctx,
-            &orbital_core_base::collections::IndexMap::new(),
-            &orbital_core_base::collections::IndexMap::new(),
+            &orbital_core_base::collections::IndexMap::default(),
+            &orbital_core_base::collections::IndexMap::default(),
             &HashMap::new(),
             None,
             &mut diagnostics,
@@ -4567,7 +4567,7 @@ mod tests {
         // schema).
         if let TraitReference::Inline(td) = &mut main.traits[0] {
             let td = Arc::make_mut(td);
-            td.entity_ref_ids = Some(orbital_core_base::collections::IndexMap::from([(
+            td.entity_ref_ids = Some(<orbital_core_base::collections::IndexMap<_, _>>::from_iter([(
                 "PanelData".to_string(),
                 "ent_UPSTREAMPANELDATA00000000".to_string(),
             )]));
@@ -4602,8 +4602,8 @@ mod tests {
             &mut orbital,
             &obj,
             &ctx,
-            &orbital_core_base::collections::IndexMap::new(),
-            &orbital_core_base::collections::IndexMap::new(),
+            &orbital_core_base::collections::IndexMap::default(),
+            &orbital_core_base::collections::IndexMap::default(),
             &HashMap::new(),
             None,
             &mut diagnostics,
@@ -4676,8 +4676,8 @@ mod tests {
             &mut orbital,
             &obj,
             &ctx,
-            &orbital_core_base::collections::IndexMap::new(),
-            &orbital_core_base::collections::IndexMap::new(),
+            &orbital_core_base::collections::IndexMap::default(),
+            &orbital_core_base::collections::IndexMap::default(),
             &HashMap::new(),
             None,
             &mut diagnostics,
@@ -4723,8 +4723,8 @@ mod tests {
             &mut one,
             &obj,
             &ctx,
-            &orbital_core_base::collections::IndexMap::new(),
-            &orbital_core_base::collections::IndexMap::new(),
+            &orbital_core_base::collections::IndexMap::default(),
+            &orbital_core_base::collections::IndexMap::default(),
             &HashMap::new(),
             None,
             &mut Vec::new(),
@@ -4737,8 +4737,8 @@ mod tests {
             &mut two,
             &obj,
             &ctx,
-            &orbital_core_base::collections::IndexMap::new(),
-            &orbital_core_base::collections::IndexMap::new(),
+            &orbital_core_base::collections::IndexMap::default(),
+            &orbital_core_base::collections::IndexMap::default(),
             &HashMap::new(),
             None,
             &mut Vec::new(),
@@ -4773,7 +4773,7 @@ mod tests {
         let mut upstream = upstream_orbital(None);
         if let TraitReference::Inline(a) = &mut upstream.traits[0] {
             let a = Arc::make_mut(a);
-            a.config = Some(orbital_core_base::collections::IndexMap::from([(
+            a.config = Some(<orbital_core_base::collections::IndexMap<_, _>>::from_iter([(
                 "itemClickEvent".to_string(),
                 from_json_value::<ConfigField>(&json!({
                     "type": "string", "default": "VIEW"
@@ -4783,7 +4783,7 @@ mod tests {
         }
         if let TraitReference::Inline(b) = &mut upstream.traits[1] {
             let b = Arc::make_mut(b);
-            b.config = Some(orbital_core_base::collections::IndexMap::from([(
+            b.config = Some(<orbital_core_base::collections::IndexMap<_, _>>::from_iter([(
                 "itemClickEvent".to_string(),
                 from_json_value::<ConfigField>(&json!({
                     "type": "string", "default": "@config.itemClickEvent"
@@ -4818,8 +4818,8 @@ mod tests {
             &mut orbital,
             &obj,
             &ctx,
-            &orbital_core_base::collections::IndexMap::new(),
-            &orbital_core_base::collections::IndexMap::new(),
+            &orbital_core_base::collections::IndexMap::default(),
+            &orbital_core_base::collections::IndexMap::default(),
             &HashMap::new(),
             None,
             &mut diagnostics,
@@ -4911,8 +4911,8 @@ mod tests {
             &mut orbital,
             &obj,
             &ctx,
-            &orbital_core_base::collections::IndexMap::new(),
-            &orbital_core_base::collections::IndexMap::new(),
+            &orbital_core_base::collections::IndexMap::default(),
+            &orbital_core_base::collections::IndexMap::default(),
             &HashMap::new(),
             None,
             &mut diagnostics,
@@ -4938,12 +4938,12 @@ mod tests {
     /// acyclic by construction) rather than loop forever.
     #[test]
     fn embedder_chain_via_first_hop_terminates_on_cycle() {
-        let mut embedders_of: orbital_core_base::collections::IndexMap<String, Vec<String>> = orbital_core_base::collections::IndexMap::new();
+        let mut embedders_of: orbital_core_base::collections::IndexMap<String, Vec<String>> = orbital_core_base::collections::IndexMap::default();
         embedders_of.insert("A".to_string(), vec!["B".to_string()]);
         embedders_of.insert("B".to_string(), vec!["A".to_string()]);
-        let mut parent_configs: orbital_core_base::collections::IndexMap<String, orbital_core_base::collections::IndexMap<String, ConfigField>> = orbital_core_base::collections::IndexMap::new();
-        parent_configs.insert("A".to_string(), orbital_core_base::collections::IndexMap::new());
-        parent_configs.insert("B".to_string(), orbital_core_base::collections::IndexMap::new());
+        let mut parent_configs: orbital_core_base::collections::IndexMap<String, orbital_core_base::collections::IndexMap<String, ConfigField>> = orbital_core_base::collections::IndexMap::default();
+        parent_configs.insert("A".to_string(), orbital_core_base::collections::IndexMap::default());
+        parent_configs.insert("B".to_string(), orbital_core_base::collections::IndexMap::default());
 
         let chain = embedder_chain_via_first_hop("A", &embedders_of, &parent_configs, 2);
         assert_eq!(
@@ -4964,7 +4964,7 @@ mod tests {
         })));
         if let TraitReference::Inline(a) = &mut upstream.traits[0] {
             let a = Arc::make_mut(a);
-            a.config = Some(orbital_core_base::collections::IndexMap::from([(
+            a.config = Some(<orbital_core_base::collections::IndexMap<_, _>>::from_iter([(
                 "itemClickEvent".to_string(),
                 from_json_value::<ConfigField>(&json!({
                     "type": "string", "default": "VIEW"
@@ -4974,7 +4974,7 @@ mod tests {
         }
         if let TraitReference::Inline(b) = &mut upstream.traits[1] {
             let b = Arc::make_mut(b);
-            b.config = Some(orbital_core_base::collections::IndexMap::from([(
+            b.config = Some(<orbital_core_base::collections::IndexMap<_, _>>::from_iter([(
                 "itemClickEvent".to_string(),
                 from_json_value::<ConfigField>(&json!({
                     "type": "string", "default": "@config.itemClickEvent"
@@ -5009,8 +5009,8 @@ mod tests {
             &mut orbital,
             &obj,
             &ctx,
-            &orbital_core_base::collections::IndexMap::new(),
-            &orbital_core_base::collections::IndexMap::new(),
+            &orbital_core_base::collections::IndexMap::default(),
+            &orbital_core_base::collections::IndexMap::default(),
             &HashMap::new(),
             None,
             &mut diagnostics,
@@ -5171,11 +5171,11 @@ mod tests {
         orbital.uses = Some(vec![UseDeclaration { lazy: None, from: orbital_core_base::schema::NonEmptyText::lit("notes"), alias: orbital_core_base::schema::NonEmptyText::lit("Up"), config: None }]);
         let obj = OrbitalRefObject {
             reference: "Up.orbitals.NotesOrbital".to_string(),
-            entities: Some(orbital_core_base::collections::IndexMap::from([("Learner".to_string(), "LearnerLearner".to_string())])),
+            entities: Some(<orbital_core_base::collections::IndexMap<_, _>>::from_iter([("Learner".to_string(), "LearnerLearner".to_string())])),
             ..Default::default()
         };
-        let consumer_ids = orbital_core_base::collections::IndexMap::from([("LearnerLearner".to_string(), "ent_LEARNERLEARNERID000000000".to_string())]);
-        resolve_orbital_reference(&mut orbital, &obj, &ctx, &orbital_core_base::collections::IndexMap::new(), &consumer_ids, &HashMap::new(), None, &mut Vec::new(), None, &mut Vec::new())
+        let consumer_ids = <orbital_core_base::collections::IndexMap<_, _>>::from_iter([("LearnerLearner".to_string(), "ent_LEARNERLEARNERID000000000".to_string())]);
+        resolve_orbital_reference(&mut orbital, &obj, &ctx, &orbital_core_base::collections::IndexMap::default(), &consumer_ids, &HashMap::new(), None, &mut Vec::new(), None, &mut Vec::new())
             .expect("resolves");
         let target = |fields: &[FieldDefinition], name: &str| {
             fields.iter().find(|f| f.name.as_deref() == Some(name)).and_then(|f| f.relation.as_ref()).map(|r| r.entity.clone())
@@ -5214,13 +5214,13 @@ mod tests {
         orbital.uses = Some(vec![UseDeclaration { lazy: None, from: orbital_core_base::schema::NonEmptyText::lit("mentor"), alias: orbital_core_base::schema::NonEmptyText::lit("Up"), config: None }]);
         let obj = OrbitalRefObject {
             reference: "Up.orbitals.MentorOrbital".to_string(),
-            entities: Some(orbital_core_base::collections::IndexMap::from([
+            entities: Some(<orbital_core_base::collections::IndexMap<_, _>>::from_iter([
                 ("SharedCourse".to_string(), "LearnSharedCourse".to_string()),
                 ("Enrollment".to_string(), "LearnEnrollment".to_string()),
             ])),
             ..Default::default()
         };
-        resolve_orbital_reference(&mut orbital, &obj, &ctx, &orbital_core_base::collections::IndexMap::new(), &orbital_core_base::collections::IndexMap::new(), &HashMap::new(), None, &mut Vec::new(), None, &mut Vec::new())
+        resolve_orbital_reference(&mut orbital, &obj, &ctx, &orbital_core_base::collections::IndexMap::default(), &orbital_core_base::collections::IndexMap::default(), &HashMap::new(), None, &mut Vec::new(), None, &mut Vec::new())
             .expect("resolves");
         let shape = orbital.expects.iter().flatten().find_map(|e| match e {
             orbital_core_base::schema::ExpectDeclaration::Entity { shape: Some(shape), .. } if shape.iter().any(|f| f.name.as_deref() == Some("courseId")) => Some(shape.clone()),
@@ -5261,7 +5261,7 @@ mod tests {
                 only: Some(only.iter().map(|n| n.to_string()).collect()),
                 ..Default::default()
             };
-            resolve_orbital_reference(&mut orbital, &obj, &ctx, &orbital_core_base::collections::IndexMap::new(), &orbital_core_base::collections::IndexMap::new(), &HashMap::new(), None, &mut Vec::new(), None, &mut Vec::new())
+            resolve_orbital_reference(&mut orbital, &obj, &ctx, &orbital_core_base::collections::IndexMap::default(), &orbital_core_base::collections::IndexMap::default(), &HashMap::new(), None, &mut Vec::new(), None, &mut Vec::new())
                 .expect("resolves");
             orbital
         };
@@ -5301,7 +5301,7 @@ mod tests {
                 omit: Some(omit.iter().map(|n| n.to_string()).collect()),
                 ..Default::default()
             };
-            resolve_orbital_reference(&mut orbital, &obj, &ctx, &orbital_core_base::collections::IndexMap::new(), &orbital_core_base::collections::IndexMap::new(), &HashMap::new(), None, &mut Vec::new(), None, &mut Vec::new())
+            resolve_orbital_reference(&mut orbital, &obj, &ctx, &orbital_core_base::collections::IndexMap::default(), &orbital_core_base::collections::IndexMap::default(), &HashMap::new(), None, &mut Vec::new(), None, &mut Vec::new())
                 .expect("resolves");
             orbital
         };
@@ -5346,7 +5346,7 @@ mod tests {
                 omit: Some(omit.iter().map(|n| n.to_string()).collect()),
                 ..Default::default()
             };
-            resolve_orbital_reference(&mut orbital, &obj, &ctx, &orbital_core_base::collections::IndexMap::new(), &orbital_core_base::collections::IndexMap::new(), &HashMap::new(), None, &mut Vec::new(), None, &mut Vec::new())
+            resolve_orbital_reference(&mut orbital, &obj, &ctx, &orbital_core_base::collections::IndexMap::default(), &orbital_core_base::collections::IndexMap::default(), &HashMap::new(), None, &mut Vec::new(), None, &mut Vec::new())
                 .expect("resolves");
             orbital
         };
@@ -5489,7 +5489,7 @@ mod tests {
             .iter()
             .find(|o| o.name == referenced_name)
             .unwrap_or_else(|| panic!("stage-b upstream has no orbital named {referenced_name}"));
-        let mut upstream = orbital_core_base::collections::IndexMap::new();
+        let mut upstream = orbital_core_base::collections::IndexMap::default();
         upstream.insert(
             STAGE_B_UPSTREAM_FROM.to_string(),
             serde_json::json!({
@@ -5554,7 +5554,7 @@ mod tests {
                 entities,
                 ..Default::default()
             };
-            let consumer_ids = orbital_core_base::collections::IndexMap::from([(
+            let consumer_ids = <orbital_core_base::collections::IndexMap<_, _>>::from_iter([(
                 "ConsumerOther".to_string(),
                 "ent_CONSUMEROTHERID00000000".to_string(),
             )]);
@@ -5563,7 +5563,7 @@ mod tests {
                 &mut orbital,
                 &obj,
                 &ctx,
-                &orbital_core_base::collections::IndexMap::new(),
+                &orbital_core_base::collections::IndexMap::default(),
                 &consumer_ids,
                 &HashMap::new(),
                 None,
@@ -5573,7 +5573,7 @@ mod tests {
             )
             .map(|()| merges)
         };
-        let merges = run(Some(orbital_core_base::collections::IndexMap::from([(
+        let merges = run(Some(<orbital_core_base::collections::IndexMap<_, _>>::from_iter([(
             "Other".to_string(),
             "ConsumerOther".to_string(),
         )])))
@@ -5601,8 +5601,8 @@ mod tests {
             &mut orbital,
             &obj,
             &ctx,
-            &orbital_core_base::collections::IndexMap::new(),
-            &orbital_core_base::collections::IndexMap::new(),
+            &orbital_core_base::collections::IndexMap::default(),
+            &orbital_core_base::collections::IndexMap::default(),
             &HashMap::new(),
             None,
             &mut Vec::new(),
@@ -5628,7 +5628,7 @@ mod tests {
             alias: orbital_core_base::schema::NonEmptyText::lit("Up"),
             config: None,
         }]);
-        let mut entities = orbital_core_base::collections::IndexMap::new();
+        let mut entities = orbital_core_base::collections::IndexMap::default();
         entities.insert("Other".to_string(), "ConsumerOther".to_string());
         let obj = OrbitalRefObject {
             reference: "Up.orbitals.MainOrbital".to_string(),
@@ -5648,7 +5648,7 @@ mod tests {
             listens: None,
             ..Default::default()
         };
-        let mut consumer_ids = orbital_core_base::collections::IndexMap::new();
+        let mut consumer_ids = orbital_core_base::collections::IndexMap::default();
         consumer_ids.insert(
             "ConsumerOther".to_string(),
             "ent_CONSUMEROTHERID00000000".to_string(),
@@ -5659,7 +5659,7 @@ mod tests {
             &mut orbital,
             &obj,
             &ctx,
-            &orbital_core_base::collections::IndexMap::new(),
+            &orbital_core_base::collections::IndexMap::default(),
             &consumer_ids,
             &HashMap::new(),
             None,
@@ -5713,7 +5713,7 @@ mod tests {
             from_json_value(&json!({ "type": "unknown", "default": v }))
                 .expect("config field")
         };
-        let mut folded: orbital_core_base::collections::IndexMap<String, ConfigField> = orbital_core_base::collections::IndexMap::from([
+        let mut folded: orbital_core_base::collections::IndexMap<String, ConfigField> = <orbital_core_base::collections::IndexMap<_, _>>::from_iter([
             (
                 "navItems".to_string(),
                 field(SExpression::string("@config.navItems")),
@@ -5727,7 +5727,7 @@ mod tests {
                 field(SExpression::string("literal")),
             ),
         ]);
-        let consumer: orbital_core_base::collections::IndexMap<String, ConfigField> = orbital_core_base::collections::IndexMap::from([(
+        let consumer: orbital_core_base::collections::IndexMap<String, ConfigField> = <orbital_core_base::collections::IndexMap<_, _>>::from_iter([(
             "navItems".to_string(),
             field(SExpression::Array(vec![SExpression::String(
                 "/tasks".into(),
@@ -5768,8 +5768,8 @@ mod tests {
             &mut orbital,
             obj,
             ctx,
-            &orbital_core_base::collections::IndexMap::new(),
-            &orbital_core_base::collections::IndexMap::new(),
+            &orbital_core_base::collections::IndexMap::default(),
+            &orbital_core_base::collections::IndexMap::default(),
             &HashMap::new(),
             None,
             &mut Vec::new(),
@@ -5789,7 +5789,7 @@ mod tests {
             "system": { "type": "string", "default": "" }
         })));
         if let TraitReference::Inline(td) = &mut base.traits[0] {
-            Arc::make_mut(td).config = Some(orbital_core_base::collections::IndexMap::from([(
+            Arc::make_mut(td).config = Some(<orbital_core_base::collections::IndexMap<_, _>>::from_iter([(
                 "children".to_string(),
                 from_json_value::<ConfigField>(&json!({ "type": "unknown", "default": "@config.sections" })).unwrap(),
             )]));
@@ -5816,7 +5816,7 @@ mod tests {
             "system": { "type": "string", "default": "" }
         })));
         if let TraitReference::Inline(td) = &mut base.traits[0] {
-            Arc::make_mut(td).config = Some(orbital_core_base::collections::IndexMap::from([(
+            Arc::make_mut(td).config = Some(<orbital_core_base::collections::IndexMap<_, _>>::from_iter([(
                 "pins".to_string(),
                 from_json_value::<ConfigField>(&json!({ "type": "unknown", "default": ["array/concat", "@config.fixed", ["soundToggle"]] })).unwrap(),
             )]));
@@ -5895,7 +5895,7 @@ mod tests {
         })));
         if let TraitReference::Inline(td) = &mut upstream.traits[0] {
             let td = Arc::make_mut(td);
-            td.config = Some(orbital_core_base::collections::IndexMap::from([(
+            td.config = Some(<orbital_core_base::collections::IndexMap<_, _>>::from_iter([(
                 "calendarSyncEnabled".to_string(),
                 from_json_value::<ConfigField>(&json!({
                     "type": "boolean", "default": "@config.calendarSyncEnabled"
@@ -5906,7 +5906,7 @@ mod tests {
         let mut ctx = InlineContext::new();
         ctx.add_alias("Up", &upstream);
 
-        let consumer_schema_config: orbital_core_base::collections::IndexMap<String, ConfigField> = orbital_core_base::collections::IndexMap::from([(
+        let consumer_schema_config: orbital_core_base::collections::IndexMap<String, ConfigField> = <orbital_core_base::collections::IndexMap<_, _>>::from_iter([(
             "calendarSyncEnabled".to_string(),
             from_json_value::<ConfigField>(&json!({ "type": "boolean", "default": true }))
                 .unwrap(),
@@ -5921,7 +5921,7 @@ mod tests {
             pages: None,
             omit: None,
             only: None,
-            config: Some(orbital_core_base::collections::IndexMap::from([(
+            config: Some(<orbital_core_base::collections::IndexMap<_, _>>::from_iter([(
                 "calendarSyncEnabled".to_string(),
                 from_json_value::<ConfigField>(&json!({
                     "type": "boolean", "default": "@config.calendarSyncEnabled"
@@ -5942,8 +5942,8 @@ mod tests {
             &mut orbital,
             &obj,
             &ctx,
-            &orbital_core_base::collections::IndexMap::new(),
-            &orbital_core_base::collections::IndexMap::new(),
+            &orbital_core_base::collections::IndexMap::default(),
+            &orbital_core_base::collections::IndexMap::default(),
             &HashMap::new(),
             Some(&consumer_schema_config),
             &mut diagnostics,
@@ -6001,7 +6001,7 @@ mod tests {
             // The shared upstream's `Widget.otherId -> Other` must be mapped
             // or the fixture is an INVALID program (parity is defined for
             // valid inputs only; the JS twin refuses at resolve).
-            entities: Some(orbital_core_base::collections::IndexMap::from([(
+            entities: Some(<orbital_core_base::collections::IndexMap<_, _>>::from_iter([(
                 "Other".to_string(),
                 "ConsumerOther".to_string(),
             )])),
@@ -6019,7 +6019,7 @@ mod tests {
             mock: None,
             ..Default::default()
         };
-        let mut consumer_ids = orbital_core_base::collections::IndexMap::new();
+        let mut consumer_ids = orbital_core_base::collections::IndexMap::default();
         consumer_ids.insert(
             "Workspace".to_string(),
             "ent_CONSUMERWORKSPACEID00000".to_string(),
@@ -6034,7 +6034,7 @@ mod tests {
             &mut orbital,
             &obj,
             &ctx,
-            &orbital_core_base::collections::IndexMap::new(),
+            &orbital_core_base::collections::IndexMap::default(),
             &consumer_ids,
             &HashMap::new(),
             None,
@@ -6090,7 +6090,7 @@ mod tests {
     fn roles_single_target_is_diagnosed_and_recorded() {
         let ctx = stage_b_ctx();
         let mut orbital = consumer_orbital("Local");
-        let mut roles = orbital_core_base::collections::IndexMap::new();
+        let mut roles = orbital_core_base::collections::IndexMap::default();
         roles.insert("approver".to_string(), vec!["owner".to_string()]);
         let obj = OrbitalRefObject {
             reference: "Up.orbitals.MainOrbital".to_string(),
@@ -6115,8 +6115,8 @@ mod tests {
             &mut orbital,
             &obj,
             &ctx,
-            &orbital_core_base::collections::IndexMap::new(),
-            &orbital_core_base::collections::IndexMap::new(),
+            &orbital_core_base::collections::IndexMap::default(),
+            &orbital_core_base::collections::IndexMap::default(),
             &HashMap::new(),
             None,
             &mut diagnostics,
@@ -6146,7 +6146,7 @@ mod tests {
     fn forwarded_config_page_path_is_not_rewritten_by_the_pages_remap() {
         let ctx = stage_b_ctx();
         let mut orbital = consumer_orbital("Local");
-        let mut pages = orbital_core_base::collections::IndexMap::new();
+        let mut pages = orbital_core_base::collections::IndexMap::default();
         pages.insert("/main".to_string(), "/local-main".to_string());
         let obj = OrbitalRefObject {
             reference: "Up.orbitals.MainOrbital".to_string(),
@@ -6171,8 +6171,8 @@ mod tests {
             &mut orbital,
             &obj,
             &ctx,
-            &orbital_core_base::collections::IndexMap::new(),
-            &orbital_core_base::collections::IndexMap::new(),
+            &orbital_core_base::collections::IndexMap::default(),
+            &orbital_core_base::collections::IndexMap::default(),
             &HashMap::new(),
             None,
             &mut diagnostics,
@@ -6225,8 +6225,8 @@ mod tests {
             &mut orbital,
             &obj,
             &ctx,
-            &orbital_core_base::collections::IndexMap::new(),
-            &orbital_core_base::collections::IndexMap::new(),
+            &orbital_core_base::collections::IndexMap::default(),
+            &orbital_core_base::collections::IndexMap::default(),
             &HashMap::new(),
             None,
             &mut diagnostics,
@@ -6288,8 +6288,8 @@ mod tests {
             &mut orbital,
             &obj,
             &ctx,
-            &orbital_core_base::collections::IndexMap::new(),
-            &orbital_core_base::collections::IndexMap::new(),
+            &orbital_core_base::collections::IndexMap::default(),
+            &orbital_core_base::collections::IndexMap::default(),
             &HashMap::new(),
             None,
             &mut diagnostics,
@@ -6337,9 +6337,9 @@ mod tests {
         .unwrap();
         orbital.traits = vec![TraitReference::Inline(Arc::new(sibling_td))];
 
-        let mut pages = orbital_core_base::collections::IndexMap::new();
+        let mut pages = orbital_core_base::collections::IndexMap::default();
         pages.insert("/main".to_string(), "/local-main".to_string());
-        let mut mounts = orbital_core_base::collections::IndexMap::new();
+        let mut mounts = orbital_core_base::collections::IndexMap::default();
         mounts.insert("/main".to_string(), vec!["LocalSiblingTrait".to_string()]);
         let mut unknown_pages = pages.clone();
         unknown_pages.insert("/nope".to_string(), "/x".to_string());
@@ -6355,7 +6355,7 @@ mod tests {
         // in Rust AND the fixture's synthesized `ConsumerOtherOwner.entity`
         // carries an id the JS twin's own id-lookup can index — an id-less
         // target fixture reports `ORB_O_ENTITY_TARGET_UNKNOWN` on that side.
-        let mut entities = orbital_core_base::collections::IndexMap::new();
+        let mut entities = orbital_core_base::collections::IndexMap::default();
         entities.insert("Other".to_string(), "ConsumerOther".to_string());
         let obj = OrbitalRefObject {
             reference: "Up.orbitals.MainOrbital".to_string(),
@@ -6382,7 +6382,7 @@ mod tests {
             pages: Some(pages.clone()),
             ..obj.clone()
         };
-        let mut consumer_ids = orbital_core_base::collections::IndexMap::new();
+        let mut consumer_ids = orbital_core_base::collections::IndexMap::default();
         consumer_ids.insert(
             "ConsumerOther".to_string(),
             "ent_CONSUMEROTHERID00000000".to_string(),
@@ -6393,7 +6393,7 @@ mod tests {
             &mut orbital,
             &obj,
             &ctx,
-            &orbital_core_base::collections::IndexMap::new(),
+            &orbital_core_base::collections::IndexMap::default(),
             &consumer_ids,
             &HashMap::new(),
             None,
@@ -6482,8 +6482,8 @@ mod tests {
             &mut orbital,
             obj,
             &ctx,
-            &orbital_core_base::collections::IndexMap::new(),
-            &orbital_core_base::collections::IndexMap::new(),
+            &orbital_core_base::collections::IndexMap::default(),
+            &orbital_core_base::collections::IndexMap::default(),
             &HashMap::new(),
             None,
             &mut diagnostics,
@@ -6555,8 +6555,8 @@ mod tests {
             &mut orbital,
             &obj,
             &ctx,
-            &orbital_core_base::collections::IndexMap::new(),
-            &orbital_core_base::collections::IndexMap::new(),
+            &orbital_core_base::collections::IndexMap::default(),
+            &orbital_core_base::collections::IndexMap::default(),
             &HashMap::new(),
             None,
             &mut diagnostics,
@@ -6580,8 +6580,8 @@ mod tests {
             &mut orbital,
             &obj,
             &ctx,
-            &orbital_core_base::collections::IndexMap::new(),
-            &orbital_core_base::collections::IndexMap::new(),
+            &orbital_core_base::collections::IndexMap::default(),
+            &orbital_core_base::collections::IndexMap::default(),
             &HashMap::new(),
             None,
             &mut diagnostics,
@@ -6638,8 +6638,8 @@ mod tests {
             &mut orbital,
             &obj,
             &ctx,
-            &orbital_core_base::collections::IndexMap::new(),
-            &orbital_core_base::collections::IndexMap::new(),
+            &orbital_core_base::collections::IndexMap::default(),
+            &orbital_core_base::collections::IndexMap::default(),
             &HashMap::new(),
             None,
             &mut diagnostics,
@@ -6701,8 +6701,8 @@ mod tests {
             &mut orbital,
             &ref_with_listens(json!([]), None),
             &ctx,
-            &orbital_core_base::collections::IndexMap::new(),
-            &orbital_core_base::collections::IndexMap::new(),
+            &orbital_core_base::collections::IndexMap::default(),
+            &orbital_core_base::collections::IndexMap::default(),
             &HashMap::new(),
             None,
             &mut diagnostics,
@@ -6773,8 +6773,8 @@ mod tests {
             &mut orbital,
             &ref_with_listens(json!([]), None),
             &ctx,
-            &orbital_core_base::collections::IndexMap::new(),
-            &orbital_core_base::collections::IndexMap::new(),
+            &orbital_core_base::collections::IndexMap::default(),
+            &orbital_core_base::collections::IndexMap::default(),
             &HashMap::new(),
             None,
             &mut diagnostics,
@@ -6829,7 +6829,7 @@ mod tests {
         let mut upstream = upstream_orbital(None);
         if let TraitReference::Inline(a) = &mut upstream.traits[0] {
             let a = Arc::make_mut(a);
-            a.config = Some(orbital_core_base::collections::IndexMap::from([(
+            a.config = Some(<orbital_core_base::collections::IndexMap<_, _>>::from_iter([(
                 "actions".to_string(),
                 from_json_value::<ConfigField>(&json!({
                     "type": "array",
@@ -6849,7 +6849,7 @@ mod tests {
         ctx.add_alias("Up", &upstream);
 
         let mut orbital = consumer_orbital("Local");
-        let mut events = orbital_core_base::collections::IndexMap::new();
+        let mut events = orbital_core_base::collections::IndexMap::default();
         events.insert("EDIT_ITEM".to_string(), "EditRow".to_string());
         let obj = OrbitalRefObject {
             reference: "Up.orbitals.UpOrbital".to_string(),
@@ -6874,8 +6874,8 @@ mod tests {
             &mut orbital,
             &obj,
             &ctx,
-            &orbital_core_base::collections::IndexMap::new(),
-            &orbital_core_base::collections::IndexMap::new(),
+            &orbital_core_base::collections::IndexMap::default(),
+            &orbital_core_base::collections::IndexMap::default(),
             &HashMap::new(),
             None,
             &mut diagnostics,
@@ -6905,7 +6905,7 @@ mod tests {
         let mut upstream = upstream_orbital(None);
         if let TraitReference::Inline(a) = &mut upstream.traits[0] {
             let a = Arc::make_mut(a);
-            a.config = Some(orbital_core_base::collections::IndexMap::from([
+            a.config = Some(<orbital_core_base::collections::IndexMap<_, _>>::from_iter([
                 (
                     "one".to_string(),
                     from_json_value::<ConfigField>(&json!({ "type": "event", "default": one }))
@@ -6933,8 +6933,8 @@ mod tests {
             &mut orbital,
             &obj,
             &ctx,
-            &orbital_core_base::collections::IndexMap::new(),
-            &orbital_core_base::collections::IndexMap::new(),
+            &orbital_core_base::collections::IndexMap::default(),
+            &orbital_core_base::collections::IndexMap::default(),
             &HashMap::new(),
             None,
             &mut diagnostics,
@@ -6975,7 +6975,7 @@ mod tests {
 
     #[test]
     fn an_addressed_event_value_follows_an_events_rename_of_its_trait() {
-        let events = orbital_core_base::collections::IndexMap::from([("PING".to_string(), "Ping".to_string())]);
+        let events = <orbital_core_base::collections::IndexMap<_, _>>::from_iter([("PING".to_string(), "Ping".to_string())]);
         let (one, tool) = imported_event_values("B.PING", "UpOrbital.B.PING", Some(events));
         assert_eq!(one, "LocalB.Ping");
         assert_eq!(tool, "Local.LocalB.Ping");
@@ -7036,8 +7036,8 @@ mod tests {
             &mut orbital,
             &obj,
             &ctx,
-            &orbital_core_base::collections::IndexMap::new(),
-            &orbital_core_base::collections::IndexMap::new(),
+            &orbital_core_base::collections::IndexMap::default(),
+            &orbital_core_base::collections::IndexMap::default(),
             &HashMap::new(),
             None,
             &mut diagnostics,
@@ -7087,8 +7087,8 @@ mod tests {
             &mut orbital,
             &obj,
             &ctx,
-            &orbital_core_base::collections::IndexMap::new(),
-            &orbital_core_base::collections::IndexMap::new(),
+            &orbital_core_base::collections::IndexMap::default(),
+            &orbital_core_base::collections::IndexMap::default(),
             &HashMap::new(),
             None,
             &mut diagnostics,
@@ -7113,7 +7113,7 @@ mod tests {
     fn extend_field_colliding_with_a_fields_rename_target_is_not_appended() {
         let ctx = ctx_with_upstream(None);
         let mut orbital = consumer_orbital("Local");
-        let mut fields = orbital_core_base::collections::IndexMap::new();
+        let mut fields = orbital_core_base::collections::IndexMap::default();
         fields.insert("id".to_string(), "widgetId".to_string());
         let obj = OrbitalRefObject {
             page_modifiers: None,
@@ -7140,8 +7140,8 @@ mod tests {
             &mut orbital,
             &obj,
             &ctx,
-            &orbital_core_base::collections::IndexMap::new(),
-            &orbital_core_base::collections::IndexMap::new(),
+            &orbital_core_base::collections::IndexMap::default(),
+            &orbital_core_base::collections::IndexMap::default(),
             &HashMap::new(),
             None,
             &mut diagnostics,
@@ -7165,7 +7165,7 @@ mod tests {
     fn extend_relation_field_resolves_target_in_the_consumer_scope() {
         let ctx = ctx_with_upstream(None);
         let mut orbital = consumer_orbital("Local");
-        let mut consumer_entity_ids = orbital_core_base::collections::IndexMap::new();
+        let mut consumer_entity_ids = orbital_core_base::collections::IndexMap::default();
         // A CONSUMER-scope entity (declared by some OTHER orbital in this
         // schema) named `Workspace` — never part of the `Up` upstream at all.
         consumer_entity_ids.insert(
@@ -7201,7 +7201,7 @@ mod tests {
             &mut orbital,
             &obj,
             &ctx,
-            &orbital_core_base::collections::IndexMap::new(),
+            &orbital_core_base::collections::IndexMap::default(),
             &consumer_entity_ids,
             &HashMap::new(),
             None,
@@ -7242,7 +7242,7 @@ mod tests {
             ]
         }))
         .unwrap();
-        let subs = orbital_core_base::collections::IndexMap::from([
+        let subs = <orbital_core_base::collections::IndexMap<_, _>>::from_iter([
             ("graphId".to_string(), "networkId".to_string()),
             ("weight".to_string(), "strength".to_string()),
         ]);
@@ -7254,7 +7254,7 @@ mod tests {
         assert_eq!(indexes[1].order_by.as_deref(), Some("strength"));
 
         let mut untouched = entity.clone();
-        rewrite_entity_fields_in_entity(&mut untouched, &orbital_core_base::collections::IndexMap::new());
+        rewrite_entity_fields_in_entity(&mut untouched, &orbital_core_base::collections::IndexMap::default());
         assert_eq!(untouched.indexes, entity.indexes, "control: no substitutions, no change");
     }
 
@@ -7289,8 +7289,8 @@ mod tests {
             &mut orbital,
             &obj,
             &ctx,
-            &orbital_core_base::collections::IndexMap::new(),
-            &orbital_core_base::collections::IndexMap::new(),
+            &orbital_core_base::collections::IndexMap::default(),
+            &orbital_core_base::collections::IndexMap::default(),
             &HashMap::new(),
             None,
             &mut Vec::new(),
@@ -7351,8 +7351,8 @@ mod tests {
             &mut orbital,
             &obj,
             &ctx,
-            &orbital_core_base::collections::IndexMap::new(),
-            &orbital_core_base::collections::IndexMap::new(),
+            &orbital_core_base::collections::IndexMap::default(),
+            &orbital_core_base::collections::IndexMap::default(),
             &HashMap::new(),
             None,
             &mut Vec::new(),
@@ -7386,8 +7386,8 @@ mod tests {
         let obj = OrbitalRefObject { reference: "Up.orbitals.UpOrbital".to_string(), ..Default::default() };
         resolve_orbital_reference(
             &mut orbital, &obj, &ctx,
-            &orbital_core_base::collections::IndexMap::new(),
-            &orbital_core_base::collections::IndexMap::new(),
+            &orbital_core_base::collections::IndexMap::default(),
+            &orbital_core_base::collections::IndexMap::default(),
             &HashMap::new(), None, &mut Vec::new(), None, &mut Vec::new(),
         )
         .expect("resolves");
@@ -7427,8 +7427,8 @@ mod tests {
             &mut orbital,
             &obj,
             &ctx,
-            &orbital_core_base::collections::IndexMap::new(),
-            &orbital_core_base::collections::IndexMap::new(),
+            &orbital_core_base::collections::IndexMap::default(),
+            &orbital_core_base::collections::IndexMap::default(),
             &HashMap::new(),
             None,
             &mut Vec::new(),

@@ -1558,7 +1558,7 @@ pub(crate) fn stale_entity_rebind_subs(
     trait_def: &TraitDefinition,
     new_entity: &str,
 ) -> orbital_core_base::collections::IndexMap<String, String> {
-    let mut out = orbital_core_base::collections::IndexMap::new();
+    let mut out = orbital_core_base::collections::IndexMap::default();
     if let (Some(bound_id), Some(map)) = (
         trait_def.linked_entity_id.as_deref(),
         trait_def.entity_ref_ids.as_ref(),
@@ -1597,7 +1597,7 @@ pub(crate) fn consumer_known_entity_rebind_subs(
     trait_def: &TraitDefinition,
     consumer_entity_ids: &orbital_core_base::collections::IndexMap<String, String>,
 ) -> orbital_core_base::collections::IndexMap<String, String> {
-    let mut out = orbital_core_base::collections::IndexMap::new();
+    let mut out = orbital_core_base::collections::IndexMap::default();
     let Some(refs) = trait_def.entity_ref_ids.as_ref() else {
         return out;
     };
@@ -1626,9 +1626,9 @@ pub(crate) fn consumer_known_entity_rebind_subs(
 /// on the positional `(from, to)` API.
 #[allow(dead_code)]
 pub(crate) fn rewrite_entity_refs(expr: &mut SExpression, from_entity: &str, to_entity: &str) {
-    let mut entity_subs = orbital_core_base::collections::IndexMap::new();
+    let mut entity_subs = orbital_core_base::collections::IndexMap::default();
     entity_subs.insert(from_entity.to_string(), to_entity.to_string());
-    rewrite_identifiers(expr, &entity_subs, &orbital_core_base::collections::IndexMap::new());
+    rewrite_identifiers(expr, &entity_subs, &orbital_core_base::collections::IndexMap::default());
 }
 
 /// Disambiguate a literal list from an S-expression call.
@@ -2871,7 +2871,7 @@ pub(crate) fn rewrite_entity_ref_ids(
     let Some(refs) = trait_def.entity_ref_ids.take() else {
         return;
     };
-    let mut out: orbital_core_base::collections::IndexMap<String, String> = orbital_core_base::collections::IndexMap::with_capacity(refs.len());
+    let mut out: orbital_core_base::collections::IndexMap<String, String> = orbital_core_base::collections::IndexMap::with_capacity_and_hasher(refs.len(), Default::default());
     for (from, old_id) in refs {
         let name = entity_subs
             .get(&from)
@@ -4124,7 +4124,7 @@ mod literal_list_tests {
             [("BrowseItem".to_string(), "ChannelMember".to_string())]
                 .into_iter()
                 .collect();
-        rewrite_entity_ref_ids(&mut t, &subs, &orbital_core_base::collections::IndexMap::new());
+        rewrite_entity_ref_ids(&mut t, &subs, &orbital_core_base::collections::IndexMap::default());
         let refs = t.entity_ref_ids.expect("refs");
         assert!(!refs.contains_key("ChannelMember"), "{refs:?}");
         assert_eq!(refs.get("Other").map(String::as_str), Some("ent_other"));
@@ -4978,8 +4978,8 @@ mod conditional_event_list_tests {
         ].into());
         let mut expr = data_list_with_item_actions(item_actions);
 
-        let entity_subs = orbital_core_base::collections::IndexMap::new();
-        let mut event_subs = orbital_core_base::collections::IndexMap::new();
+        let entity_subs = orbital_core_base::collections::IndexMap::default();
+        let mut event_subs = orbital_core_base::collections::IndexMap::default();
         event_subs.insert("EDIT_ITEM".to_string(), "EditRow".to_string());
         event_subs.insert("VIEW_ITEM".to_string(), "ViewRow".to_string());
         rewrite_identifiers(&mut expr, &entity_subs, &event_subs);
@@ -5023,8 +5023,8 @@ mod conditional_event_list_tests {
         let item_actions = SExpression::Array(vec![descriptor("EDIT_ITEM")].into());
         let mut expr = data_list_with_item_actions(item_actions);
 
-        let entity_subs = orbital_core_base::collections::IndexMap::new();
-        let mut event_subs = orbital_core_base::collections::IndexMap::new();
+        let entity_subs = orbital_core_base::collections::IndexMap::default();
+        let mut event_subs = orbital_core_base::collections::IndexMap::default();
         event_subs.insert("EDIT_ITEM".to_string(), "EditRow".to_string());
         rewrite_identifiers(&mut expr, &entity_subs, &event_subs);
 
@@ -5051,18 +5051,18 @@ mod role_literal_tests {
     use serde_json::json;
 
     fn role_fields() -> orbital_core_base::collections::IndexMap<String, Vec<String>> {
-        orbital_core_base::collections::IndexMap::from([(
+        <orbital_core_base::collections::IndexMap<_, _>>::from_iter([(
             "role".to_string(),
             vec!["employee".to_string(), "approver".to_string()],
         )])
     }
 
     fn roles_single() -> orbital_core_base::collections::IndexMap<String, Vec<String>> {
-        orbital_core_base::collections::IndexMap::from([("approver".to_string(), vec!["owner".to_string()])])
+        <orbital_core_base::collections::IndexMap<_, _>>::from_iter([("approver".to_string(), vec!["owner".to_string()])])
     }
 
     fn roles_list() -> orbital_core_base::collections::IndexMap<String, Vec<String>> {
-        orbital_core_base::collections::IndexMap::from([(
+        <orbital_core_base::collections::IndexMap<_, _>>::from_iter([(
             "approver".to_string(),
             vec!["owner".to_string(), "project_manager".to_string()],
         )])
@@ -5249,7 +5249,7 @@ mod role_literal_tests {
     }
 
     fn hr_roles() -> orbital_core_base::collections::IndexMap<String, Vec<String>> {
-        orbital_core_base::collections::IndexMap::from([
+        <orbital_core_base::collections::IndexMap<_, _>>::from_iter([
             (
                 "hr-director".to_string(),
                 vec!["owner".to_string(), "operations_director".to_string()],
@@ -5493,7 +5493,7 @@ mod role_literal_tests {
         rewrite_role_literals_in_config_lists(
             &mut td,
             &role_fields(),
-            &orbital_core_base::collections::IndexMap::new(),
+            &orbital_core_base::collections::IndexMap::default(),
             &HashSet::new(),
         );
         assert_eq!(knob(&td, "allowedRoles"), json!(["hr-director"]));
@@ -5568,14 +5568,14 @@ mod entity_slot_tests {
     /// rename with the rest of the program; entity-less shapes are left alone.
     #[test]
     fn persist_batch_op_tuples_are_entity_slots() {
-        let mut subs = orbital_core_base::collections::IndexMap::new();
+        let mut subs = orbital_core_base::collections::IndexMap::default();
         subs.insert("Other".to_string(), "Renamed".to_string());
         let mut literal = sexpr(json!([
             "persist",
             "batch",
             [["create", "Other", {}], ["delete", "Other", "i"]]
         ]));
-        rewrite_identifiers(&mut literal, &subs, &orbital_core_base::collections::IndexMap::new());
+        rewrite_identifiers(&mut literal, &subs, &orbital_core_base::collections::IndexMap::default());
         assert_eq!(
             literal,
             sexpr(json!([
@@ -5593,7 +5593,7 @@ mod entity_slot_tests {
                 ["fn", "r", ["update", "Other", "@r", {}]]
             ]
         ]));
-        rewrite_identifiers(&mut mapped, &subs, &orbital_core_base::collections::IndexMap::new());
+        rewrite_identifiers(&mut mapped, &subs, &orbital_core_base::collections::IndexMap::default());
         assert_eq!(
             mapped,
             sexpr(json!([
@@ -5619,10 +5619,10 @@ mod entity_slot_tests {
     /// wraps its tuple in let or if are entity slots too: a composed program must not write to the atom's bare names.
     #[test]
     fn persist_batch_op_tuples_inside_combined_lists_and_wrapped_bodies_are_entity_slots() {
-        let mut subs = orbital_core_base::collections::IndexMap::new();
+        let mut subs = orbital_core_base::collections::IndexMap::default();
         subs.insert("Other".to_string(), "Renamed".to_string());
         subs.insert("Edge".to_string(), "RenamedEdge".to_string());
-        let none = orbital_core_base::collections::IndexMap::new();
+        let none = orbital_core_base::collections::IndexMap::default();
         let mut combined = sexpr(json!([
             "persist",
             "batch",
@@ -5649,10 +5649,10 @@ mod entity_slot_tests {
     /// Control: a string that is not an op tuple's entity position keeps its spelling.
     #[test]
     fn control_a_non_tuple_string_inside_a_combined_batch_is_not_renamed() {
-        let mut subs = orbital_core_base::collections::IndexMap::new();
+        let mut subs = orbital_core_base::collections::IndexMap::default();
         subs.insert("Other".to_string(), "Renamed".to_string());
         let mut expr = sexpr(json!(["persist", "batch", ["array/concat", [["create", "Other", { "note": "Other" }]], ["array/map", "@entity.xs", ["fn", "x", ["str/concat", "Other", "@x"]]]]]));
-        rewrite_identifiers(&mut expr, &subs, &orbital_core_base::collections::IndexMap::new());
+        rewrite_identifiers(&mut expr, &subs, &orbital_core_base::collections::IndexMap::default());
         let text = format!("{expr:?}");
         assert_eq!(text.matches("\"Other\"").count(), 2, "the note and the str/concat literal stay: {text}");
     }
@@ -5661,10 +5661,10 @@ mod entity_slot_tests {
     /// a tuple appended from another binding) names its entities there: they rename with the rest of the program.
     #[test]
     fn persist_batch_op_tuples_built_in_let_bindings_are_entity_slots() {
-        let mut subs = orbital_core_base::collections::IndexMap::new();
+        let mut subs = orbital_core_base::collections::IndexMap::default();
         subs.insert("Other".to_string(), "Renamed".to_string());
         subs.insert("Edge".to_string(), "RenamedEdge".to_string());
-        let none = orbital_core_base::collections::IndexMap::new();
+        let none = orbital_core_base::collections::IndexMap::default();
         let mut mapped = sexpr(json!([
             "let",
             [["todo", ["array/map", "@entity.rows", ["fn", "r", ["create", "Other", "@r"]]]]],
@@ -5706,10 +5706,10 @@ mod entity_slot_tests {
     /// renames every tuple's entity, a literal tuple and a mapped one alike.
     #[test]
     fn g_orb_719_a_let_bound_concat_of_batch_rows_is_renamed() {
-        let mut subs = orbital_core_base::collections::IndexMap::new();
+        let mut subs = orbital_core_base::collections::IndexMap::default();
         subs.insert("GraphEdge".to_string(), "GraphGraphEdge".to_string());
         subs.insert("GraphNode".to_string(), "GraphGraphNode".to_string());
-        let none = orbital_core_base::collections::IndexMap::new();
+        let none = orbital_core_base::collections::IndexMap::default();
         let mut arm = sexpr(json!([
             "let",
             [["rows", ["array/concat",
@@ -5734,10 +5734,10 @@ mod entity_slot_tests {
     /// A tuple an `if`/`let` yields as an element of a list literal (also nested in concat, or via a binding) is renamed.
     #[test]
     fn persist_batch_if_and_let_elements_of_list_literals_are_entity_slots() {
-        let mut subs = orbital_core_base::collections::IndexMap::new();
+        let mut subs = orbital_core_base::collections::IndexMap::default();
         subs.insert("Other".to_string(), "Renamed".to_string());
         subs.insert("Edge".to_string(), "RenamedEdge".to_string());
-        let none = orbital_core_base::collections::IndexMap::new();
+        let none = orbital_core_base::collections::IndexMap::default();
         let mut literal_if = sexpr(json!(["persist", "batch", ["array/concat",
             [["if", "@entity.c", ["update", "Other", "a", {}], ["create", "Other", {}]]],
             [["delete", "Edge", "x"]]]]));
@@ -5764,9 +5764,9 @@ mod entity_slot_tests {
     /// Control: non-tuple strings in an `if` element, and an unread let binding, keep their spelling.
     #[test]
     fn control_if_element_without_tuple_and_unread_binding_keep_their_names() {
-        let mut subs = orbital_core_base::collections::IndexMap::new();
+        let mut subs = orbital_core_base::collections::IndexMap::default();
         subs.insert("Other".to_string(), "Renamed".to_string());
-        let none = orbital_core_base::collections::IndexMap::new();
+        let none = orbital_core_base::collections::IndexMap::default();
         let mut expr = sexpr(json!(["let", [["unused", ["create", "Other", {}]]],
             ["persist", "batch", [["if", "@entity.c", ["str/concat", "Other", "x"], "Other"], ["create", "Other", {}]]]]));
         rewrite_identifiers(&mut expr, &subs, &none);
@@ -5779,9 +5779,9 @@ mod entity_slot_tests {
     /// only through a field path.
     #[test]
     fn control_a_let_binding_no_batch_reads_is_not_renamed() {
-        let mut subs = orbital_core_base::collections::IndexMap::new();
+        let mut subs = orbital_core_base::collections::IndexMap::default();
         subs.insert("Other".to_string(), "Renamed".to_string());
-        let none = orbital_core_base::collections::IndexMap::new();
+        let none = orbital_core_base::collections::IndexMap::default();
         let mut expr = sexpr(json!([
             "let",
             [
@@ -5804,9 +5804,9 @@ mod entity_slot_tests {
     #[test]
     fn visit_and_collect_agree_on_position() {
         let mut expr = sexpr(json!(["fetch", "Other", {}]));
-        let mut subs = orbital_core_base::collections::IndexMap::new();
+        let mut subs = orbital_core_base::collections::IndexMap::default();
         subs.insert("Other".to_string(), "Renamed".to_string());
-        rewrite_identifiers(&mut expr, &subs, &orbital_core_base::collections::IndexMap::new());
+        rewrite_identifiers(&mut expr, &subs, &orbital_core_base::collections::IndexMap::default());
         let mut out = HashSet::new();
         collect_entity_slots(&expr, &candidates(), &mut out);
         assert!(out.is_empty(), "the name was renamed away: {expr:?}");
@@ -5858,7 +5858,7 @@ mod payload_entity_marker_tests {
             { "name": "id", "type": "string" },
             { "name": "row", "type": "object", "entity": "ConfirmAction" }
         ]));
-        let mut subs = orbital_core_base::collections::IndexMap::new();
+        let mut subs = orbital_core_base::collections::IndexMap::default();
         subs.insert("ConfirmAction".to_string(), "Note".to_string());
         rewrite_payload_entity_refs(&mut td, &subs);
         let fields = payload_fields(&td);
@@ -5878,7 +5878,7 @@ mod payload_entity_marker_tests {
         let mut td = trait_with_payload_fields(json!([
             { "name": "rows", "type": "[object]", "entity": "ConfirmAction" }
         ]));
-        let mut subs = orbital_core_base::collections::IndexMap::new();
+        let mut subs = orbital_core_base::collections::IndexMap::default();
         subs.insert("ConfirmAction".to_string(), "Note".to_string());
         rewrite_payload_entity_refs(&mut td, &subs);
         assert_eq!(payload_fields(&td)[0].entity.as_deref(), Some("Note"));
@@ -5894,7 +5894,7 @@ mod payload_entity_marker_tests {
             { "name": "other", "type": "string", "projectedFrom": { "type": "Elsewhere", "field": "id" } },
             { "name": "named", "type": "object", "projectedFrom": { "type": "ConfirmAction" } }
         ]));
-        let mut subs = orbital_core_base::collections::IndexMap::new();
+        let mut subs = orbital_core_base::collections::IndexMap::default();
         subs.insert("ConfirmAction".to_string(), "Note".to_string());
         rewrite_payload_entity_refs(&mut td, &subs);
         let fields = payload_fields(&td);
@@ -5942,7 +5942,7 @@ mod payload_entity_marker_tests {
                 ]
             }
         ]));
-        let mut subs = orbital_core_base::collections::IndexMap::new();
+        let mut subs = orbital_core_base::collections::IndexMap::default();
         subs.insert("ConfirmAction".to_string(), "Note".to_string());
         rewrite_payload_entity_refs(&mut td, &subs);
         let outer = &payload_fields(&td)[0];
@@ -5958,7 +5958,7 @@ mod payload_entity_marker_tests {
         let mut td = trait_with_payload_fields(json!([
             { "name": "row", "type": "object", "entity": "Widget" }
         ]));
-        let mut subs = orbital_core_base::collections::IndexMap::new();
+        let mut subs = orbital_core_base::collections::IndexMap::default();
         subs.insert("Widget".to_string(), "LocalWidget".to_string());
         rewrite_payload_entity_refs(&mut td, &subs);
         assert_eq!(
@@ -5974,7 +5974,7 @@ mod payload_entity_marker_tests {
         let mut td = trait_with_payload_fields(json!([
             { "name": "row", "type": "object", "entity": "Other" }
         ]));
-        let mut subs = orbital_core_base::collections::IndexMap::new();
+        let mut subs = orbital_core_base::collections::IndexMap::default();
         subs.insert("Other".to_string(), "ConsumerOther".to_string());
         rewrite_payload_entity_refs(&mut td, &subs);
         assert_eq!(
@@ -5990,7 +5990,7 @@ mod payload_entity_marker_tests {
         let mut td = trait_with_payload_fields(json!([
             { "name": "row", "type": "object", "entity": "SomeoneElse" }
         ]));
-        let mut subs = orbital_core_base::collections::IndexMap::new();
+        let mut subs = orbital_core_base::collections::IndexMap::default();
         subs.insert("ConfirmAction".to_string(), "Note".to_string());
         rewrite_payload_entity_refs(&mut td, &subs);
         assert_eq!(
@@ -6183,7 +6183,7 @@ mod payload_entity_marker_tests {
         // A later rename (e.g. this trait rides an orbital-import splice
         // that prefixes every closure entity) must retarget the marker
         // through the SAME general walker, not a parallel one.
-        let mut subs = orbital_core_base::collections::IndexMap::new();
+        let mut subs = orbital_core_base::collections::IndexMap::default();
         subs.insert("Note".to_string(), "LocalNote".to_string());
         rewrite_payload_entity_refs(&mut td, &subs);
         assert_eq!(payload_fields(&td)[0].entity.as_deref(), Some("LocalNote"));
@@ -6632,7 +6632,7 @@ mod payload_entity_marker_tests {
             Some("Item"),
             json!([ { "name": "hourlyRate", "type": "number" } ]),
         );
-        let mut subs = orbital_core_base::collections::IndexMap::new();
+        let mut subs = orbital_core_base::collections::IndexMap::default();
         subs.insert("Item".to_string(), "LocalItem".to_string());
         rewrite_payload_entity_refs(&mut td, &subs);
         assert_eq!(
@@ -6756,7 +6756,7 @@ mod native_record_generic_metadata_tests {
         }))
         .unwrap();
         let bindings =
-            orbital_core_base::collections::IndexMap::from([("V".into(), bound.clone())]);
+            <orbital_core_base::collections::IndexMap<_, _>>::from_iter([("V".into(), bound.clone())]);
         for (tag, array) in [("$V", false), ("[$V]", true)] {
             let mut knob: ConfigField = from_json_value(&json!({
                 "type": tag, "required": true, "nullable": false
@@ -6836,7 +6836,7 @@ mod cancelled_event_rename_tests {
         ]
         .into_iter()
         .collect();
-        rewrite_identifiers(&mut effect, &orbital_core_base::collections::IndexMap::new(), &event_subs);
+        rewrite_identifiers(&mut effect, &orbital_core_base::collections::IndexMap::default(), &event_subs);
         let expected: SExpression = from_json_value(&json!([
             "call-service", "svc", "run", {},
             { "key": "k", "emit": { "success": "FINISHED", "cancelled": "ABORTED" } }

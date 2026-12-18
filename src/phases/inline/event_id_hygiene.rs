@@ -191,7 +191,7 @@ fn uniquify_orbital(
         };
         let td = Arc::make_mut(td);
         let disc = owner_key(td).to_string();
-        let mut subs: orbital_core_base::collections::IndexMap<String, String> = orbital_core_base::collections::IndexMap::new();
+        let mut subs: orbital_core_base::collections::IndexMap<String, String> = orbital_core_base::collections::IndexMap::default();
         declared_event_ids(td, &mut |id| {
             if colliding.contains(id) && !subs.contains_key(id) {
                 subs.insert(id.to_string(), derive_id(id, &disc));
@@ -202,7 +202,7 @@ fn uniquify_orbital(
         }
         // Current key per rewritten id, for the ledger row (emits fill in ids
         // the event list doesn't carry).
-        let mut key_of: orbital_core_base::collections::IndexMap<String, String> = orbital_core_base::collections::IndexMap::new();
+        let mut key_of: orbital_core_base::collections::IndexMap<String, String> = orbital_core_base::collections::IndexMap::default();
         for e in td.emits.iter().flatten() {
             if let Some(id) = &e.event_id {
                 key_of.entry(id.clone()).or_insert_with(|| e.event.clone());
@@ -259,7 +259,7 @@ fn uniquify_orbital(
     // position still holding one by its sibling NAME against the post-hygiene
     // declarations (first declaration wins, `events_any` semantics); a key that
     // resolves nowhere clears to None (the best-effort contract).
-    let mut key_to_id: orbital_core_base::collections::IndexMap<String, String> = orbital_core_base::collections::IndexMap::new();
+    let mut key_to_id: orbital_core_base::collections::IndexMap<String, String> = orbital_core_base::collections::IndexMap::default();
     for_each_inline_trait(orbital, &mut |td| {
         for ev in td.state_machine.events.iter().flatten() {
             if let Some(id) = &ev.id {

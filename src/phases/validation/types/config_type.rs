@@ -3394,7 +3394,7 @@ mod recursive_type_literal_tests {
             derived: None,
             update: None,
         };
-        let mut props = orbital_core_base::collections::IndexMap::new();
+        let mut props = orbital_core_base::collections::IndexMap::default();
         props.insert("label".to_string(), label);
         props.insert("subMenu".to_string(), sub_menu_array);
         let menu_item = FieldDefinition {
@@ -3543,7 +3543,7 @@ mod required_member_tests {
             derived: None,
             update: None,
         };
-        let mut props = orbital_core_base::collections::IndexMap::new();
+        let mut props = orbital_core_base::collections::IndexMap::default();
         props.insert("id".to_string(), required_string("id"));
         props.insert("kind".to_string(), required_string("kind"));
         FieldDefinition {

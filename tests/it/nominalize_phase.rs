@@ -214,7 +214,7 @@ fn same_shape_from_both_resolve_paths_dedups_to_one_entry() {
     module.traits.push({
         let mut t = orbital_core_base::ir::OirTrait::new("viewer");
         let mut event = orbital_core_base::ir::OirEvent::new("LOAD");
-        event.payload_schema = Some(orbital_core_base::ir::OirTypeMap::from([(
+        event.payload_schema = Some(orbital_core_base::ir::OirTypeMap::from_iter([(
             "meta".to_string(),
             shape_b(),
         )]));

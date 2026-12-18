@@ -113,9 +113,9 @@ fn apply_overrides_to_page(
         // the rebound primary_entity matches what callers see.
         if let Some(orig) = old_entity {
             if &orig != new_entity {
-                let mut entity_subs: orbital_core_base::collections::IndexMap<String, String> = orbital_core_base::collections::IndexMap::new();
+                let mut entity_subs: orbital_core_base::collections::IndexMap<String, String> = orbital_core_base::collections::IndexMap::default();
                 entity_subs.insert(orig, new_entity.clone());
-                let event_subs: orbital_core_base::collections::IndexMap<String, String> = orbital_core_base::collections::IndexMap::new();
+                let event_subs: orbital_core_base::collections::IndexMap<String, String> = orbital_core_base::collections::IndexMap::default();
 
                 // Walk every inline trait the page declares so embedded
                 // SExpression entity refs are rewritten. References (the

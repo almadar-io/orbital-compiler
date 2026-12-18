@@ -487,7 +487,7 @@ fn pages_expr(pages: &[NavEntry]) -> OirExpr {
         pages
             .iter()
             .map(|entry| {
-                let mut fields = orbital_core_base::ir::OirFields::new();
+                let mut fields = orbital_core_base::ir::OirFields::default();
                 fields.insert("href".to_string(), OirExpr::string(entry.href.clone()));
                 fields.insert("label".to_string(), OirExpr::string(entry.label.clone()));
                 if let Some(ic) = &entry.icon {
@@ -628,7 +628,7 @@ impl<'a> Resolver<'a> {
         if let Some(instances) = &entity.instances {
             let mut rows = Vec::with_capacity(instances.len());
             for instance in instances {
-                let mut oir_instance = orbital_core_base::ir::OirObject::new();
+                let mut oir_instance = orbital_core_base::ir::OirObject::default();
                 for (key, value) in instance {
                     oir_instance.insert(key.to_string(), self.sexpr_to_value(value));
                 }
@@ -1144,7 +1144,7 @@ impl<'a> Resolver<'a> {
                 // reach the TypeScript codegen as `data: CartItem[]` instead
                 // of collapsing to `EventPayload`.
                 if let Some(payload_fields) = &event.payload_schema {
-                    let mut schema = orbital_core_base::ir::OirTypeMap::new();
+                    let mut schema = orbital_core_base::ir::OirTypeMap::default();
                     let mut required = std::collections::BTreeSet::new();
                     for field in payload_fields {
                         let oir_type = payload_field_to_oir_type(field, &self.named_type_ctx())?;
@@ -1252,7 +1252,7 @@ impl<'a> Resolver<'a> {
                     oir.key = Some(self.resolve_sexpr(key)?);
                 }
                 if let Some(mapping) = &listen.payload_mapping {
-                    let mut resolved = orbital_core_base::ir::OirFields::new();
+                    let mut resolved = orbital_core_base::ir::OirFields::default();
                     for (field, expr) in mapping {
                         resolved.insert(field.to_string(), self.resolve_sexpr(expr)?);
                     }
@@ -1281,8 +1281,8 @@ impl<'a> Resolver<'a> {
         // .lolo's `config { ... }` block flow through to the runtime.
         if let Some(cfg) = &trait_def.config {
             if !cfg.is_empty() {
-                let mut schema = orbital_core_base::ir::OirConfigSchema::new();
-                let mut defaults = orbital_core_base::ir::OirObject::new();
+                let mut schema = orbital_core_base::ir::OirConfigSchema::default();
+                let mut defaults = orbital_core_base::ir::OirObject::default();
                 for (key, field) in cfg {
                     schema.insert(
                         key.clone(),

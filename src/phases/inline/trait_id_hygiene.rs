@@ -20,7 +20,7 @@ pub(super) fn uniquify_instance_trait_ids(schema: &mut OrbitalSchema) {
                 }
             }
         });
-        let mut renamed: orbital_core_base::collections::IndexMap<String, String> = orbital_core_base::collections::IndexMap::new();
+        let mut renamed: orbital_core_base::collections::IndexMap<String, String> = orbital_core_base::collections::IndexMap::default();
         for (name, id) in declared {
             let owner = (orbital.name.clone(), name.clone());
             match owners.get(&id) {

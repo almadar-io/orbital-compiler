@@ -95,7 +95,7 @@ fn insert_unambiguous(
 /// `entity_id → current declaration name` for the orbital's primary + auxiliary
 /// inline entities. Reference/extends entities carry no local id to rename by.
 fn collect_entity_id_names(orbital: &Orbital) -> orbital_core_base::collections::IndexMap<String, String> {
-    let mut out = orbital_core_base::collections::IndexMap::new();
+    let mut out = orbital_core_base::collections::IndexMap::default();
     let mut poisoned = HashSet::new();
     if let EntityRef::Inline(e) = &orbital.entity {
         if let Some(id) = &e.id {
@@ -120,7 +120,7 @@ fn collect_entity_id_names(orbital: &Orbital) -> orbital_core_base::collections:
 /// the `name:` override else the reference's last segment). The imported
 /// TARGET's `ref_id` still resolves against the source registry during inline.
 fn collect_trait_id_names(orbital: &Orbital) -> orbital_core_base::collections::IndexMap<String, String> {
-    let mut out = orbital_core_base::collections::IndexMap::new();
+    let mut out = orbital_core_base::collections::IndexMap::default();
     let mut poisoned = HashSet::new();
     for tr in &orbital.traits {
         match tr {
@@ -155,7 +155,7 @@ fn collect_trait_id_names(orbital: &Orbital) -> orbital_core_base::collections::
 /// typed `event` holds a dispatchable event key, resolved by id so a call-site
 /// `events: { OLD: NEW }` rename threads into the knob value like entity/trait.
 fn collect_event_id_names(orbital: &Orbital) -> orbital_core_base::collections::IndexMap<String, String> {
-    let mut out = orbital_core_base::collections::IndexMap::new();
+    let mut out = orbital_core_base::collections::IndexMap::default();
     let mut poisoned = HashSet::new();
     for tr in &orbital.traits {
         if let TraitReference::Inline(td) = tr {
@@ -265,7 +265,7 @@ fn normalize_trait_entity_tokens(
         }
     }
 
-    let mut entity_subs: orbital_core_base::collections::IndexMap<String, String> = orbital_core_base::collections::IndexMap::new();
+    let mut entity_subs: orbital_core_base::collections::IndexMap<String, String> = orbital_core_base::collections::IndexMap::default();
     if let Some(refs) = td.entity_ref_ids.as_ref() {
         for (token_name, entity_id) in refs {
             if let Some(cur) = entity_id_to_name.get(entity_id) {
@@ -279,7 +279,7 @@ fn normalize_trait_entity_tokens(
         return;
     }
 
-    let no_events: orbital_core_base::collections::IndexMap<String, String> = orbital_core_base::collections::IndexMap::new();
+    let no_events: orbital_core_base::collections::IndexMap<String, String> = orbital_core_base::collections::IndexMap::default();
     for p in td.propositions_mut() {
         rewrite_identifiers(p, &entity_subs, &no_events);
     }
@@ -315,7 +315,7 @@ fn normalize_trait_embed_tokens(
     if trait_id_to_name.is_empty() {
         return;
     }
-    let mut trait_subs: orbital_core_base::collections::IndexMap<String, String> = orbital_core_base::collections::IndexMap::new();
+    let mut trait_subs: orbital_core_base::collections::IndexMap<String, String> = orbital_core_base::collections::IndexMap::default();
     if let Some(embeds) = td.trait_embed_ids.as_ref() {
         for (token_name, trait_id) in embeds {
             if let Some(cur) = trait_id_to_name.get(trait_id) {

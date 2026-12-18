@@ -1004,7 +1004,7 @@ fn inline_in_scope(
     // Process each orbital, recording the names the auto-pull loop added and
     // the config→knob provenance for substituted render-ui props.
     let mut pulled_by_orbital: Vec<(usize, Vec<String>)> = Vec::new();
-    let mut all_provenance: orbital_core_base::collections::IndexMap<String, Vec<ConfigProvenanceRecord>> = orbital_core_base::collections::IndexMap::new();
+    let mut all_provenance: orbital_core_base::collections::IndexMap<String, Vec<ConfigProvenanceRecord>> = orbital_core_base::collections::IndexMap::default();
     // One orbital's inline failure must not leave its SIBLINGS un-inlined: a
     // `?` here abandoned every later orbital, and validators (which index
     // Inline traits only) then cascaded spurious ORB_T_UNDEFINED_TRAIT /
@@ -1712,9 +1712,9 @@ fn prefix_orbital_traits(
 ) -> orbital_core_base::collections::IndexMap<String, String> {
     let orbital_idx = &orbital_idx;
     let orbital_name = orbitals[*orbital_idx].name.clone();
-    let mut renames: orbital_core_base::collections::IndexMap<String, String> = orbital_core_base::collections::IndexMap::new();
+    let mut renames: orbital_core_base::collections::IndexMap<String, String> = orbital_core_base::collections::IndexMap::default();
     {
-        let mut id_renames: orbital_core_base::collections::IndexMap<String, String> = orbital_core_base::collections::IndexMap::new();
+        let mut id_renames: orbital_core_base::collections::IndexMap<String, String> = orbital_core_base::collections::IndexMap::default();
         // (source_id, new_name, derived_copy_id) — applied to the ledger after
         // the trait borrow ends.
         let mut ledger_ops: Vec<(String, String, Option<String>)> = Vec::new();
@@ -1897,7 +1897,7 @@ fn precompute_reference_form_primary_ids(
     chain: &mut ImportChain,
     source_path: Option<&Path>,
 ) -> orbital_core_base::collections::IndexMap<String, String> {
-    let mut out: orbital_core_base::collections::IndexMap<String, String> = orbital_core_base::collections::IndexMap::new();
+    let mut out: orbital_core_base::collections::IndexMap<String, String> = orbital_core_base::collections::IndexMap::default();
     for orbital in orbitals {
         let Some(reference) = orbital.reference.as_ref() else {
             continue;
@@ -2487,7 +2487,7 @@ fn inline_orbital(
                             None,
                             schema_config,
                         ) {
-                            let cfg = trait_def.config.get_or_insert_with(orbital_core_base::collections::IndexMap::new);
+                            let cfg = trait_def.config.get_or_insert_with(orbital_core_base::collections::IndexMap::default);
                             for (key, field) in resolved {
                                 cfg.insert(key, field);
                             }
@@ -2529,7 +2529,7 @@ fn inline_orbital(
     // of receiving the CONSUMER's own top-level `schema_config` — a
     // different file's app knobs entirely, which is what it was
     // (incorrectly) receiving before.
-    let mut alias_schema_configs: orbital_core_base::collections::IndexMap<String, orbital_core_base::collections::IndexMap<String, ConfigField>> = orbital_core_base::collections::IndexMap::new();
+    let mut alias_schema_configs: orbital_core_base::collections::IndexMap<String, orbital_core_base::collections::IndexMap<String, ConfigField>> = orbital_core_base::collections::IndexMap::default();
 
     // A lazy import splits off only in the program being compiled; inside an import it resolves like any other.
     for use_decl in uses.iter().filter(|u| u.lazy != Some(true) || !is_top_level) {
@@ -3845,7 +3845,7 @@ fn mount_pulled_receivers(orbital: &mut Orbital, receiver_mounts: &[(String, Str
 /// rebound `linkedEntity` name's id sibling pointing at the consumer's own
 /// entity node instead of the source file's.
 fn collect_orbital_entity_ids(orbital: &Orbital) -> orbital_core_base::collections::IndexMap<String, String> {
-    let mut ids = orbital_core_base::collections::IndexMap::new();
+    let mut ids = orbital_core_base::collections::IndexMap::default();
     if let EntityRef::Inline(e) = &orbital.entity {
         if let Some(id) = &e.id {
             ids.insert(e.name.clone(), id.clone());
@@ -5232,7 +5232,7 @@ mod tests {
         apply_overrides_to_trait(
             &mut trait_def,
             None,
-            &orbital_core_base::collections::IndexMap::new(),
+            &orbital_core_base::collections::IndexMap::default(),
             None,
             Some("CartItemAddItem"),
             None,
@@ -5257,7 +5257,7 @@ mod tests {
         apply_overrides_to_trait(
             &mut trait_def,
             None,
-            &orbital_core_base::collections::IndexMap::new(),
+            &orbital_core_base::collections::IndexMap::default(),
             None,
             Some("ModalRecordModal"),
             None,
@@ -5276,7 +5276,7 @@ mod tests {
         apply_overrides_to_trait(
             &mut trait_def,
             None,
-            &orbital_core_base::collections::IndexMap::new(),
+            &orbital_core_base::collections::IndexMap::default(),
             None,
             None,
             None,
@@ -5322,7 +5322,7 @@ mod tests {
         apply_overrides_to_trait(
             &mut trait_def,
             Some(&linked),
-            &orbital_core_base::collections::IndexMap::new(),
+            &orbital_core_base::collections::IndexMap::default(),
             None,
             Some("CartItemAddItem"),
             None,
@@ -5369,7 +5369,7 @@ mod tests {
         let mut trait_def = make_trait("ModalRecordModal");
         trait_def.linked_entity_id = Some("ent_SOURCEFOREIGN00000000000".to_string());
 
-        let mut entity_ids = orbital_core_base::collections::IndexMap::new();
+        let mut entity_ids = orbital_core_base::collections::IndexMap::default();
         entity_ids.insert(
             "CartItem".to_string(),
             "ent_CONSUMER0000000000000000".to_string(),
@@ -5409,7 +5409,7 @@ mod tests {
         apply_overrides_to_trait(
             &mut trait_def,
             Some(&linked),
-            &orbital_core_base::collections::IndexMap::new(),
+            &orbital_core_base::collections::IndexMap::default(),
             None,
             None,
             None,
@@ -5601,11 +5601,11 @@ mod tests {
             &traits,
             &ctx,
             "<test>",
-            &orbital_core_base::collections::IndexMap::new(),
+            &orbital_core_base::collections::IndexMap::default(),
             &mut Vec::new(),
             None,
             None,
-            &orbital_core_base::collections::IndexMap::new(),
+            &orbital_core_base::collections::IndexMap::default(),
         )
         .expect("inlines");
         let dispatch_of = |name: &str| {
@@ -5639,11 +5639,11 @@ mod tests {
             &traits,
             &ctx,
             "<test>",
-            &orbital_core_base::collections::IndexMap::new(),
+            &orbital_core_base::collections::IndexMap::default(),
             &mut Vec::new(),
             None,
             None,
-            &orbital_core_base::collections::IndexMap::new(),
+            &orbital_core_base::collections::IndexMap::default(),
         )
         .expect("inlines");
         let dispatch_of = |name: &str| {
@@ -5673,11 +5673,11 @@ mod tests {
             &traits,
             &ctx,
             "<test>",
-            &orbital_core_base::collections::IndexMap::new(),
+            &orbital_core_base::collections::IndexMap::default(),
             &mut Vec::new(),
             None,
             None,
-            &orbital_core_base::collections::IndexMap::new(),
+            &orbital_core_base::collections::IndexMap::default(),
         );
         match result {
             Err(InlineError::DuplicateTraitName { name, .. }) => {
@@ -5709,11 +5709,11 @@ mod tests {
             &traits,
             &ctx,
             "<test>",
-            &orbital_core_base::collections::IndexMap::new(),
+            &orbital_core_base::collections::IndexMap::default(),
             &mut Vec::new(),
             None,
             None,
-            &orbital_core_base::collections::IndexMap::new(),
+            &orbital_core_base::collections::IndexMap::default(),
         )
         .expect("two distinct `name` overrides must inline successfully without collision");
         assert_eq!(result.len(), 2, "both references must be inlined");
@@ -5759,11 +5759,11 @@ mod tests {
             &traits,
             &ctx,
             "<test>",
-            &orbital_core_base::collections::IndexMap::new(),
+            &orbital_core_base::collections::IndexMap::default(),
             &mut Vec::new(),
             None,
             None,
-            &orbital_core_base::collections::IndexMap::new(),
+            &orbital_core_base::collections::IndexMap::default(),
         )
         .expect("one renamed + one not-renamed must succeed (no name collision)");
         assert_eq!(result.len(), 2);
@@ -5796,11 +5796,11 @@ mod tests {
             &traits,
             &ctx,
             "<test>",
-            &orbital_core_base::collections::IndexMap::new(),
+            &orbital_core_base::collections::IndexMap::default(),
             &mut Vec::new(),
             None,
             None,
-            &orbital_core_base::collections::IndexMap::new(),
+            &orbital_core_base::collections::IndexMap::default(),
         );
         match result {
             Err(InlineError::DuplicateTraitName { name, .. }) => {
@@ -6562,7 +6562,7 @@ mod tests {
         // The walker accepts a HashMap with multiple entries; every entry
         // fires independently. `["fetch", "A"]` and `["fetch", "B"]` in the
         // same tree both get rewritten in a single walk.
-        let mut entity_subs: orbital_core_base::collections::IndexMap<String, String> = orbital_core_base::collections::IndexMap::new();
+        let mut entity_subs: orbital_core_base::collections::IndexMap<String, String> = orbital_core_base::collections::IndexMap::default();
         entity_subs.insert("A".to_string(), "X".to_string());
         entity_subs.insert("B".to_string(), "Y".to_string());
 
@@ -6577,7 +6577,7 @@ mod tests {
             ].into()),
         ].into());
 
-        rewrite_identifiers(&mut expr, &entity_subs, &orbital_core_base::collections::IndexMap::new());
+        rewrite_identifiers(&mut expr, &entity_subs, &orbital_core_base::collections::IndexMap::default());
 
         if let SExpression::Array(items) = &expr {
             // Both nested fetch calls were rewritten in one pass.
@@ -6597,7 +6597,7 @@ mod tests {
         // `["emit", "OPEN"]` is the symmetric event-side counterpart of
         // `["fetch", "EntityName"]`. With OPEN → ADD_ITEM in event_subs,
         // the second element gets substituted.
-        let mut event_subs: orbital_core_base::collections::IndexMap<String, String> = orbital_core_base::collections::IndexMap::new();
+        let mut event_subs: orbital_core_base::collections::IndexMap<String, String> = orbital_core_base::collections::IndexMap::default();
         event_subs.insert("OPEN".to_string(), "ADD_ITEM".to_string());
 
         let mut expr = SExpression::Array(vec![
@@ -6605,7 +6605,7 @@ mod tests {
             SExpression::String(("OPEN".to_string()).into()),
         ].into());
 
-        rewrite_identifiers(&mut expr, &orbital_core_base::collections::IndexMap::new(), &event_subs);
+        rewrite_identifiers(&mut expr, &orbital_core_base::collections::IndexMap::default(), &event_subs);
 
         if let SExpression::Array(items) = &expr {
             assert_eq!(items[1], SExpression::String(("ADD_ITEM".to_string()).into()));
@@ -6622,7 +6622,7 @@ mod tests {
         // `["emit", "FILTER", { value: "" }]` through unchanged, leaving
         // a stale event reference that the validator flagged as
         // ORB_T_EVT_UNDECLARED.
-        let mut event_subs: orbital_core_base::collections::IndexMap<String, String> = orbital_core_base::collections::IndexMap::new();
+        let mut event_subs: orbital_core_base::collections::IndexMap<String, String> = orbital_core_base::collections::IndexMap::default();
         event_subs.insert("FILTER".to_string(), "NARROW".to_string());
 
         let mut payload_obj: orbital_core_base::schema::SObject = orbital_core_base::schema::SObject::new();
@@ -6634,7 +6634,7 @@ mod tests {
             SExpression::object(payload_obj),
         ].into());
 
-        rewrite_identifiers(&mut expr, &orbital_core_base::collections::IndexMap::new(), &event_subs);
+        rewrite_identifiers(&mut expr, &orbital_core_base::collections::IndexMap::default(), &event_subs);
 
         if let SExpression::Array(items) = &expr {
             assert_eq!(items.len(), 3, "payload tail should be preserved");
@@ -6652,9 +6652,9 @@ mod tests {
         // After the emit-event rewrite we DON'T return — the walk
         // continues into the payload tail. A nested `["fetch", X]` inside
         // the payload should still get entity-rewritten in the same pass.
-        let mut entity_subs: orbital_core_base::collections::IndexMap<String, String> = orbital_core_base::collections::IndexMap::new();
+        let mut entity_subs: orbital_core_base::collections::IndexMap<String, String> = orbital_core_base::collections::IndexMap::default();
         entity_subs.insert("OldEntity".to_string(), "NewEntity".to_string());
-        let mut event_subs: orbital_core_base::collections::IndexMap<String, String> = orbital_core_base::collections::IndexMap::new();
+        let mut event_subs: orbital_core_base::collections::IndexMap<String, String> = orbital_core_base::collections::IndexMap::default();
         event_subs.insert("OPEN".to_string(), "ADD_ITEM".to_string());
 
         let mut expr = SExpression::Array(vec![
@@ -6688,7 +6688,7 @@ mod tests {
         // value under "action" that matches an event_subs key gets rewritten.
         // This handles render-ui button event references that live inside
         // object maps rather than `["emit", X]` arrays.
-        let mut event_subs: orbital_core_base::collections::IndexMap<String, String> = orbital_core_base::collections::IndexMap::new();
+        let mut event_subs: orbital_core_base::collections::IndexMap<String, String> = orbital_core_base::collections::IndexMap::default();
         event_subs.insert("OPEN".to_string(), "ADD_ITEM".to_string());
 
         let mut object = orbital_core_base::schema::SObject::new();
@@ -6702,7 +6702,7 @@ mod tests {
         );
         let mut expr = SExpression::object(object);
 
-        rewrite_identifiers(&mut expr, &orbital_core_base::collections::IndexMap::new(), &event_subs);
+        rewrite_identifiers(&mut expr, &orbital_core_base::collections::IndexMap::default(), &event_subs);
 
         if let SExpression::Object(map) = &expr {
             assert_eq!(
@@ -6726,7 +6726,7 @@ mod tests {
         // rewritten even if it equals an event key. This protects content
         // strings like `{ "type": "typography", "content": "OPEN" }` from
         // accidental substitution.
-        let mut event_subs: orbital_core_base::collections::IndexMap<String, String> = orbital_core_base::collections::IndexMap::new();
+        let mut event_subs: orbital_core_base::collections::IndexMap<String, String> = orbital_core_base::collections::IndexMap::default();
         event_subs.insert("OPEN".to_string(), "ADD_ITEM".to_string());
 
         let mut object = orbital_core_base::schema::SObject::new();
@@ -6736,7 +6736,7 @@ mod tests {
         );
         let mut expr = SExpression::object(object);
 
-        rewrite_identifiers(&mut expr, &orbital_core_base::collections::IndexMap::new(), &event_subs);
+        rewrite_identifiers(&mut expr, &orbital_core_base::collections::IndexMap::default(), &event_subs);
 
         if let SExpression::Object(map) = &expr {
             assert_eq!(
@@ -6849,7 +6849,7 @@ mod tests {
             trait_embed_ids: None,
         };
 
-        let mut event_subs = orbital_core_base::collections::IndexMap::new();
+        let mut event_subs = orbital_core_base::collections::IndexMap::default();
         event_subs.insert("OPEN".to_string(), "ADD_ITEM".to_string());
         event_subs.insert("CLOSE".to_string(), "CANCEL_ADD".to_string());
 
@@ -7098,13 +7098,13 @@ mod tests {
             trait_embed_ids: None,
         };
 
-        let mut events_arg = orbital_core_base::collections::IndexMap::new();
+        let mut events_arg = orbital_core_base::collections::IndexMap::default();
         events_arg.insert("OPEN".to_string(), "ADD_ITEM".to_string());
 
         apply_overrides_to_trait(
             &mut trait_def,
             None,
-            &orbital_core_base::collections::IndexMap::new(),
+            &orbital_core_base::collections::IndexMap::default(),
             None,
             None,
             Some(&events_arg),
@@ -7136,11 +7136,11 @@ mod tests {
     fn rewrite_identifiers_rewrites_fetch_entity_slot() {
         // Atom trait effect: ["fetch", "Source"]. With entity_subs
         // Source → Target, position 1 must be rewritten.
-        let mut entity_subs: orbital_core_base::collections::IndexMap<String, String> = orbital_core_base::collections::IndexMap::new();
+        let mut entity_subs: orbital_core_base::collections::IndexMap<String, String> = orbital_core_base::collections::IndexMap::default();
         entity_subs.insert("Source".to_string(), "Target".to_string());
 
         let mut expr = SExpression::Array(vec![s("fetch"), s("Source")].into());
-        rewrite_identifiers(&mut expr, &entity_subs, &orbital_core_base::collections::IndexMap::new());
+        rewrite_identifiers(&mut expr, &entity_subs, &orbital_core_base::collections::IndexMap::default());
 
         assert_eq!(expr, SExpression::Array(vec![s("fetch"), s("Target")].into()));
     }
@@ -7150,7 +7150,7 @@ mod tests {
         // ["fetch", "Source", {criteria...}] — the entity slot at index 1
         // is rewritten; the trailing object is untouched (criteria objects
         // don't carry entity names by convention).
-        let mut entity_subs: orbital_core_base::collections::IndexMap<String, String> = orbital_core_base::collections::IndexMap::new();
+        let mut entity_subs: orbital_core_base::collections::IndexMap<String, String> = orbital_core_base::collections::IndexMap::default();
         entity_subs.insert("Source".to_string(), "Target".to_string());
 
         let mut criteria = orbital_core_base::schema::SObject::new();
@@ -7161,7 +7161,7 @@ mod tests {
             s("Source"),
             SExpression::object(criteria.clone()),
         ].into());
-        rewrite_identifiers(&mut expr, &entity_subs, &orbital_core_base::collections::IndexMap::new());
+        rewrite_identifiers(&mut expr, &entity_subs, &orbital_core_base::collections::IndexMap::default());
 
         assert_eq!(
             expr,
@@ -7173,7 +7173,7 @@ mod tests {
     fn rewrite_identifiers_rewrites_persist_create_entity_slot() {
         // ["persist", "create", "Source", {payload}] — index 2 is the entity
         // name and must be rewritten. The payload object is untouched.
-        let mut entity_subs: orbital_core_base::collections::IndexMap<String, String> = orbital_core_base::collections::IndexMap::new();
+        let mut entity_subs: orbital_core_base::collections::IndexMap<String, String> = orbital_core_base::collections::IndexMap::default();
         entity_subs.insert("Source".to_string(), "Target".to_string());
 
         let mut payload = orbital_core_base::schema::SObject::new();
@@ -7185,7 +7185,7 @@ mod tests {
             s("Source"),
             SExpression::object(payload.clone()),
         ].into());
-        rewrite_identifiers(&mut expr, &entity_subs, &orbital_core_base::collections::IndexMap::new());
+        rewrite_identifiers(&mut expr, &entity_subs, &orbital_core_base::collections::IndexMap::default());
 
         assert_eq!(
             expr,
@@ -7202,18 +7202,18 @@ mod tests {
     fn rewrite_identifiers_rewrites_persist_update_and_delete_entity_slot() {
         // update + delete variants share the single-record shape and must
         // rewrite index 2 identically to create.
-        let mut entity_subs: orbital_core_base::collections::IndexMap<String, String> = orbital_core_base::collections::IndexMap::new();
+        let mut entity_subs: orbital_core_base::collections::IndexMap<String, String> = orbital_core_base::collections::IndexMap::default();
         entity_subs.insert("Source".to_string(), "Target".to_string());
 
         let mut update = SExpression::Array(vec![s("persist"), s("update"), s("Source")].into());
-        rewrite_identifiers(&mut update, &entity_subs, &orbital_core_base::collections::IndexMap::new());
+        rewrite_identifiers(&mut update, &entity_subs, &orbital_core_base::collections::IndexMap::default());
         assert_eq!(
             update,
             SExpression::Array(vec![s("persist"), s("update"), s("Target")].into())
         );
 
         let mut delete = SExpression::Array(vec![s("persist"), s("delete"), s("Source")].into());
-        rewrite_identifiers(&mut delete, &entity_subs, &orbital_core_base::collections::IndexMap::new());
+        rewrite_identifiers(&mut delete, &entity_subs, &orbital_core_base::collections::IndexMap::default());
         assert_eq!(
             delete,
             SExpression::Array(vec![s("persist"), s("delete"), s("Target")].into())
@@ -7233,7 +7233,7 @@ mod tests {
 
     #[test]
     fn field_remap_renames_the_data_keys_of_a_persist_to_the_bound_entity() {
-        let subs: orbital_core_base::collections::IndexMap<String, String> = [("value".to_string(), "renamed".to_string())].into();
+        let subs: orbital_core_base::collections::IndexMap<String, String> = [("value".to_string(), "renamed".to_string())].into_iter().collect();
         let mut expr = persist_row("Final", "value");
         rewrite::rewrite_persist_data_keys(&mut expr, &subs, "Final");
         assert_eq!(expr, persist_row("Final", "renamed"));
@@ -7241,7 +7241,7 @@ mod tests {
 
     #[test]
     fn control_field_remap_keeps_the_data_keys_of_a_persist_to_another_entity() {
-        let subs: orbital_core_base::collections::IndexMap<String, String> = [("value".to_string(), "renamed".to_string())].into();
+        let subs: orbital_core_base::collections::IndexMap<String, String> = [("value".to_string(), "renamed".to_string())].into_iter().collect();
         let mut expr = persist_row("Other", "value");
         rewrite::rewrite_persist_data_keys(&mut expr, &subs, "Final");
         assert_eq!(expr, persist_row("Other", "value"));
@@ -7252,7 +7252,7 @@ mod tests {
         // ["persist", "batch", [row1, row2]] — index 2 is a rows array,
         // NOT an entity name. The walker must NOT rewrite it as a string
         // substitution, and the rows array must stay structurally intact.
-        let mut entity_subs: orbital_core_base::collections::IndexMap<String, String> = orbital_core_base::collections::IndexMap::new();
+        let mut entity_subs: orbital_core_base::collections::IndexMap<String, String> = orbital_core_base::collections::IndexMap::default();
         entity_subs.insert("Source".to_string(), "Target".to_string());
 
         let mut row1 = orbital_core_base::schema::SObject::new();
@@ -7267,7 +7267,7 @@ mod tests {
 
         let mut expr = SExpression::Array(vec![s("persist"), s("batch"), rows.clone()].into());
         let snapshot = expr.clone();
-        rewrite_identifiers(&mut expr, &entity_subs, &orbital_core_base::collections::IndexMap::new());
+        rewrite_identifiers(&mut expr, &entity_subs, &orbital_core_base::collections::IndexMap::default());
 
         // Batch shape is byte-identical after rewrite — the walker must not
         // touch the rows array.
@@ -7282,7 +7282,7 @@ mod tests {
         // Recursion test: ["render-ui", "main", {children: [["fetch",
         // "Source"]]}] — the nested fetch effect must be found and rewritten
         // by the recursive walk.
-        let mut entity_subs: orbital_core_base::collections::IndexMap<String, String> = orbital_core_base::collections::IndexMap::new();
+        let mut entity_subs: orbital_core_base::collections::IndexMap<String, String> = orbital_core_base::collections::IndexMap::default();
         entity_subs.insert("Source".to_string(), "Target".to_string());
 
         let mut obj: orbital_core_base::schema::SObject = orbital_core_base::schema::SObject::new();
@@ -7293,7 +7293,7 @@ mod tests {
 
         let mut expr =
             SExpression::Array(vec![s("render-ui"), s("main"), SExpression::object(obj)].into());
-        rewrite_identifiers(&mut expr, &entity_subs, &orbital_core_base::collections::IndexMap::new());
+        rewrite_identifiers(&mut expr, &entity_subs, &orbital_core_base::collections::IndexMap::default());
 
         if let SExpression::Array(items) = &expr {
             if let SExpression::Object(map) = &items[2] {
@@ -7315,12 +7315,12 @@ mod tests {
     fn rewrite_identifiers_leaves_unrelated_fetch_entity_untouched() {
         // Negative: ["fetch", "OtherEntity"] where OtherEntity is NOT the
         // from-entity. The walker must leave it as-is.
-        let mut entity_subs: orbital_core_base::collections::IndexMap<String, String> = orbital_core_base::collections::IndexMap::new();
+        let mut entity_subs: orbital_core_base::collections::IndexMap<String, String> = orbital_core_base::collections::IndexMap::default();
         entity_subs.insert("Source".to_string(), "Target".to_string());
 
         let mut expr = SExpression::Array(vec![s("fetch"), s("OtherEntity")].into());
         let snapshot = expr.clone();
-        rewrite_identifiers(&mut expr, &entity_subs, &orbital_core_base::collections::IndexMap::new());
+        rewrite_identifiers(&mut expr, &entity_subs, &orbital_core_base::collections::IndexMap::default());
 
         assert_eq!(
             expr, snapshot,
@@ -7397,7 +7397,7 @@ mod tests {
         apply_overrides_to_trait(
             &mut trait_def,
             Some(&linked),
-            &orbital_core_base::collections::IndexMap::new(),
+            &orbital_core_base::collections::IndexMap::default(),
             None,
             None,
             None,
@@ -9352,7 +9352,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         write_pickup_atom(dir.path());
 
-        let mut rename = orbital_core_base::collections::IndexMap::new();
+        let mut rename = orbital_core_base::collections::IndexMap::default();
         rename.insert(orbital_core_base::schema::NonEmptyText::lit("pickups"), orbital_core_base::schema::NonEmptyText::lit("stars"));
         let mut schema = pickup_consumer_schema(Some(rename));
 

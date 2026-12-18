@@ -49,7 +49,7 @@ pub(crate) fn splice_lambda_trait_refs(
     //   `embed_ids_by_name` — trait name → its own `trait_embed_ids`, so
     //                       nested splices switch to the wrapper's side-map
     //                       when recursing into its expanded template.
-    let mut id_to_name: orbital_core_base::collections::IndexMap<String, String> = orbital_core_base::collections::IndexMap::new();
+    let mut id_to_name: orbital_core_base::collections::IndexMap<String, String> = orbital_core_base::collections::IndexMap::default();
     let mut embed_ids_by_name: HashMap<String, Option<orbital_core_base::collections::IndexMap<String, String>>> = HashMap::new();
     for tr in &orbital.traits {
         if let TraitReference::Inline(td) = tr {
@@ -930,7 +930,7 @@ mod tests {
         );
         wrapper.id = Some("trait-card".to_string());
         let mut host = host_with_render("Host", lambda_render_pattern(vec![s("@trait.Card")]));
-        host.trait_embed_ids = Some(orbital_core_base::collections::IndexMap::from([(
+        host.trait_embed_ids = Some(<orbital_core_base::collections::IndexMap<_, _>>::from_iter([(
             "Card".to_string(),
             "trait-card".to_string(),
         )]));
