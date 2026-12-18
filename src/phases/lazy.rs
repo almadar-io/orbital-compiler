@@ -358,7 +358,7 @@ pub fn record_lazy_pages(importer: &mut OrbitalSchema, plan: &LazyPlan, resolved
             places.push(text(place, "place")?);
         }
         pages.push(LazyPage {
-            path: text(&def.path, "path")?,
+            path: def.path.clone(),
             orbital: orbital.clone(),
             orb_ref: orb_ref.clone(),
             links: links.clone(),

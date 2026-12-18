@@ -138,7 +138,7 @@ fn a_lazy_reference_is_split_out_and_its_pages_stay_on_the_importer() {
     assert_eq!(
         schema.lazy_pages,
         Some(vec![LazyPage {
-            path: orbital_core_base::schema::NonEmptyText::lit("/blog/why"),
+            path: "/blog/why".to_string(),
             orbital: orbital_core_base::schema::NonEmptyText::lit("BlogWhy"),
             orb_ref: orbital_core_base::schema::NonEmptyText::lit("lazy/BlogWhy.orb"),
             links: Vec::new(),
@@ -170,6 +170,26 @@ fn a_lazy_reference_is_split_out_and_its_pages_stay_on_the_importer() {
         vec!["/blog/why"],
         "the remap applies inside the split schema"
     );
+}
+
+/// A lazily used orbital's endpoint page (`protocol`, no route) splits out with its empty path, and the split program
+/// reads back (P-086: `LazyPage.path` had been made non-empty, refusing every split boot page).
+#[test]
+fn a_lazy_orbitals_boot_page_splits_with_its_empty_path_and_reads_back() {
+    let post = POST.replace(
+        r#""pages": [ { "name": "PostPage", "path": "/post", "traits": [ { "ref": "PostView" } ] } ]"#,
+        r#""pages": [ { "name": "PostPage", "path": "/post", "traits": [ { "ref": "PostView" } ] }, { "name": "PostBoot", "path": "", "protocol": "boot", "traits": [ { "ref": "PostView" } ] } ]"#,
+    );
+    assert_ne!(post, POST, "the fixture gained its boot page");
+    let s = site_with(&[home(LAZY_USE, ""), blog(LAZY_USE, REMAP)], Some(&post));
+    let (schema, _) = split(&s).expect("split");
+    let pages = schema.lazy_pages.clone().expect("lazy pages");
+    let boot: Vec<_> = pages.iter().filter(|p| p.protocol.as_deref() == Some("boot")).collect();
+    assert_eq!(boot.len(), 1, "the boot page is listed: {pages:?}");
+    assert_eq!(boot[0].path, "");
+    let text = serde_json::to_string(&schema).expect("writes");
+    let read: OrbitalSchema = orbital_core_base::json_value::from_json_str(&text).expect("the split program reads back");
+    assert_eq!(read.lazy_pages, schema.lazy_pages);
 }
 
 fn linked_post() -> String {
