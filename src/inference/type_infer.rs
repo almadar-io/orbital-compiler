@@ -1192,11 +1192,18 @@ impl<'c> Inferer<'c> {
             if let ("array/reduce", [source, seed, OirExpr::Lambda { params, body }]) = (function.as_str(), args.as_slice()) {
                 let element = self.infer(source).as_ref().and_then(element_of);
                 if let ([acc, element_param], Some(element)) = (params.as_slice(), element) {
-                    let names = [(acc.clone(), Some(expected.clone())), (element_param.clone(), Some(element))];
                     if self.trial(|| self.infer_contextual(seed, expected, named, &mut Vec::new())) {
-                        return self
+                        if let Some(traced) = self.lambda_params.borrow_mut().as_mut() {
+                            traced.insert(&**body as *const OirExpr, vec![Some(expected.clone()), Some(element.clone())]);
+                        }
+                        let names = [(acc.clone(), Some(expected.clone())), (element_param.clone(), Some(element))];
+                        let folded = self
                             .with_scope(&names, || self.infer_contextual(body, expected, named, &mut Vec::new()))
                             .map(|_| expected.clone());
+                        if let (Some(ty), Some(trace)) = (&folded, self.trace.borrow_mut().as_mut()) {
+                            trace.insert(expr as *const OirExpr, ty.clone());
+                        }
+                        return folded;
                     }
                 }
             }
