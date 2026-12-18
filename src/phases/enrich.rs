@@ -3,7 +3,7 @@
 //! Adds derived information and defaults to the schema.
 
 use orbital_core_base::schema::{
-    Orbital, OrbitalSchema, PageRef, TraitDefinition, TraitReference,
+    EntityRef, Orbital, OrbitalSchema, PageRef, Persistence, TraitDefinition, TraitReference,
 };
 use std::sync::Arc;
 use std::collections::HashMap;
@@ -58,6 +58,12 @@ pub fn enrich_schema(schema: &mut OrbitalSchema, config: &EnrichmentConfig) {
 }
 
 fn enrich_orbital(orbital: &mut Orbital, config: &EnrichmentConfig) {
+    for entity in std::iter::once(&mut orbital.entity).chain(orbital.auxiliary_entities.iter_mut().flatten()) {
+        if let EntityRef::Inline(def) = entity {
+            def.persistence.get_or_insert_with(Persistence::default);
+        }
+    }
+    orbital.pages.get_or_insert_with(Vec::new);
     // Enrich inline traits
     for trait_ref in &mut orbital.traits {
         if let TraitReference::Inline(trait_def) = trait_ref {
@@ -226,5 +232,41 @@ mod tests {
             parse_call(&schema),
             serde_json::json!(["xml/parse", "@payload.body", "Row"])
         );
+    }
+
+    fn persistence_and_pages(schema: &OrbitalSchema) -> (serde_json::Value, serde_json::Value) {
+        let tree = serde_json::to_value(schema).unwrap();
+        (tree["orbitals"][0]["entity"]["persistence"].clone(), tree["orbitals"][0]["pages"].clone())
+    }
+
+    #[test]
+    fn enrich_writes_the_default_persistence_and_empty_pages() {
+        let mut schema: OrbitalSchema = from_json_value(&serde_json::json!({
+            "name": "app",
+            "orbitals": [{ "name": "O", "entity": { "name": "E", "fields": [] }, "traits": [] }]
+        }))
+        .unwrap();
+        enrich_schema(&mut schema, &EnrichmentConfig::all());
+        let (persistence, pages) = persistence_and_pages(&schema);
+        assert_eq!(persistence, serde_json::json!("persistent"));
+        assert_eq!(pages, serde_json::json!([]));
+    }
+
+    #[test]
+    fn enrich_keeps_a_declared_persistence_and_pages() {
+        let mut schema: OrbitalSchema = from_json_value(&serde_json::json!({
+            "name": "app",
+            "orbitals": [{
+                "name": "O",
+                "entity": { "name": "E", "persistence": "runtime", "fields": [] },
+                "traits": [],
+                "pages": [{ "name": "P", "path": "/p", "traits": [] }]
+            }]
+        }))
+        .unwrap();
+        enrich_schema(&mut schema, &EnrichmentConfig::all());
+        let (persistence, pages) = persistence_and_pages(&schema);
+        assert_eq!(persistence, serde_json::json!("runtime"));
+        assert_eq!(pages.as_array().unwrap().len(), 1);
     }
 }
