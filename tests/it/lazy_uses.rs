@@ -1166,3 +1166,49 @@ fn split_pages_leaves_a_second_orbital_sharing_the_entry_path_eager() {
     assert_eq!(schema.orbitals.len(), 2, "the tied route page stays eager");
     assert!(lazy.is_empty());
 }
+
+fn linking_trait(entity: &str) -> String {
+    format!(
+        r#", {{ "name": "Reader", "linkedEntity": "{entity}", "stateMachine": {{ "states": [ {{ "name": "idle", "isInitial": true }} ], "events": [], "transitions": [ {{ "from": "idle", "to": "idle", "event": "INIT", "effects": [] }} ] }} }}"#
+    )
+}
+
+fn split_pages_options() -> CompilerOptions {
+    CompilerOptions { split_pages: true, ..CompilerOptions::default() }
+}
+
+fn entity_count(schema: &OrbitalSchema, name: &str) -> usize {
+    schema
+        .orbitals
+        .iter()
+        .flat_map(|o| std::iter::once(&o.entity).chain(o.auxiliary_entities.iter().flatten()))
+        .filter(|e| e.as_inline().is_some_and(|d| d.name == name))
+        .count()
+}
+
+#[test]
+fn split_pages_keeps_a_lazy_orbitals_entity_in_an_eager_stub_of_its_orbital() {
+    let s = site_with(&[home("", &linking_trait("AboutState")), about()], None);
+    let (schema, lazy) =
+        resolve_program_with_path(parse_file(&s.path).expect("parses"), &split_pages_options(), Some(&s.path)).expect("resolves");
+    assert_eq!(lazy.len(), 1);
+    let stub = schema.orbitals.iter().find(|o| o.name == "About").expect("stub in the importer");
+    assert!(stub.entity.as_inline().is_some_and(|d| d.name == "AboutState"));
+    assert!(stub.traits.is_empty());
+    assert!(stub.pages.iter().flatten().next().is_none());
+    let part = lazy[0].schema.orbitals.iter().find(|o| o.name == "About").expect("part orbital");
+    assert!(!part.traits.is_empty());
+    assert!(part.pages.iter().flatten().next().is_some());
+    assert!(matches!(&part.entity, orbital_core_base::schema::EntityRef::Reference(r) if r == "About.entity"));
+    assert!(part.auxiliary_entities.is_none());
+    let total = entity_count(&schema, "AboutState") + lazy.iter().map(|l| entity_count(&l.schema, "AboutState")).sum::<usize>();
+    assert_eq!(total, 1);
+}
+
+#[test]
+fn split_pages_still_refuses_an_eager_page_mounting_a_lazy_trait() {
+    let eager = home("", "").replace(r#"{ "ref": "HomeView" }"#, r#"{ "ref": "HomeView" }, { "ref": "AboutView" }"#);
+    let s = site_with(&[eager, about()], None);
+    let err = resolve_program_with_path(parse_file(&s.path).expect("parses"), &split_pages_options(), Some(&s.path)).map(|_| ()).expect_err("refused");
+    assert_eq!(inline_code(err), "ORB_LAZY_EAGER_REF");
+}

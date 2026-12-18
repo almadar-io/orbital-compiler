@@ -5,7 +5,7 @@
 
 use super::inline::InlineError;
 use super::{resolve_schema_with_inline, CompileResult, CompilerOptions};
-use orbital_core_base::schema::{LazyPage, LazyTrait, NonEmptyText, Orbital, OrbitalSchema, PageRef, TraitReference};
+use orbital_core_base::schema::{EntityRef, LazyPage, LazyTrait, NonEmptyText, Orbital, OrbitalSchema, PageRef, TraitReference};
 use std::path::Path;
 
 /// One `uses lazy` orbital of a program, recorded before the program resolves.
@@ -222,6 +222,57 @@ fn lazy_program(importer: &OrbitalSchema, orbital: Orbital, ledger: Option<orbit
 /// of an orbital that stays mounts one of their traits, since nothing would load it, and no orbital uses an entity
 /// only another lazy orbital declares, since its definition and policies load only with that orbital.
 pub fn check_lazy_split(schema: &OrbitalSchema, plan: &[LazyPlan]) -> Result<(), InlineError> {
+    check_lazy_plan(schema, plan, &std::collections::HashSet::new())
+}
+
+fn declared_entities(o: &Orbital) -> Vec<String> {
+    std::iter::once(&o.entity)
+        .chain(o.auxiliary_entities.iter().flatten())
+        .filter_map(|e| e.as_inline().map(|d| d.name.clone()))
+        .collect()
+}
+
+/// The entities `orbital` names without declaring them: its traits' linked entities and `entity_ref_ids` keys, and the
+/// relation targets of its own entities.
+fn referenced_entities(orbital: &Orbital) -> Vec<String> {
+    let own = declared_entities(orbital);
+    let traits = orbital.traits.iter().flat_map(|t| match t {
+        TraitReference::Inline(def) => def.linked_entity.iter().cloned().chain(def.entity_ref_ids.iter().flat_map(|m| m.keys().cloned())).collect::<Vec<_>>(),
+        TraitReference::Reference { linked_entity, .. } => linked_entity.iter().cloned().collect(),
+    });
+    let relations = std::iter::once(&orbital.entity)
+        .chain(orbital.auxiliary_entities.iter().flatten())
+        .filter_map(|e| e.as_inline())
+        .flat_map(|d| d.fields.iter().filter_map(|f| f.relation.as_ref().map(|r| r.entity.clone())).collect::<Vec<_>>());
+    traits.chain(relations).filter(|e| !own.contains(e)).collect()
+}
+
+/// Entities declared only by a lazy orbital, each with that orbital's name.
+fn lazy_only_entities<'a>(schema: &'a OrbitalSchema, plan: &[LazyPlan]) -> std::collections::HashMap<String, &'a str> {
+    let is_lazy = |o: &Orbital| plan.iter().any(|p| p.orbital == o.name);
+    let eager: std::collections::HashSet<String> = schema.orbitals.iter().filter(|o| !is_lazy(o)).flat_map(declared_entities).collect();
+    let mut lazy_entities = std::collections::HashMap::new();
+    for orbital in schema.orbitals.iter().filter(|o| is_lazy(o)) {
+        for name in declared_entities(orbital).into_iter().filter(|n| !eager.contains(n)) {
+            lazy_entities.entry(name).or_insert(orbital.name.as_str());
+        }
+    }
+    lazy_entities
+}
+
+/// The plan orbitals whose entity another orbital references, and so stays in the importer as a stub: an importer
+/// orbital and a lazy part orbital with the same name are stub + part, and the part's entity is `Reference("<name>.entity")`.
+fn stub_lazy_entities(schema: &OrbitalSchema, plan: &[LazyPlan]) -> std::collections::HashSet<String> {
+    let lazy_entities = lazy_only_entities(schema, plan);
+    schema
+        .orbitals
+        .iter()
+        .flat_map(referenced_entities)
+        .filter_map(|e| lazy_entities.get(&e).map(|owner| (*owner).to_string()))
+        .collect()
+}
+
+fn check_lazy_plan(schema: &OrbitalSchema, plan: &[LazyPlan], stubbed: &std::collections::HashSet<String>) -> Result<(), InlineError> {
     let mut moved: std::collections::HashMap<&str, &str> = std::collections::HashMap::new();
     for entry in plan {
         let orbital = schema.orbitals.iter().find(|o| o.name == entry.orbital);
@@ -232,31 +283,11 @@ pub fn check_lazy_split(schema: &OrbitalSchema, plan: &[LazyPlan]) -> Result<(),
             moved.insert(name, entry.orbital.as_str());
         }
     }
-    let declared = |o: &Orbital| -> Vec<String> {
-        std::iter::once(&o.entity)
-            .chain(o.auxiliary_entities.iter().flatten())
-            .filter_map(|e| e.as_inline().map(|d| d.name.clone()))
-            .collect()
-    };
     let is_lazy = |o: &Orbital| plan.iter().any(|p| p.orbital == o.name);
-    let eager_entities: std::collections::HashSet<String> = schema.orbitals.iter().filter(|o| !is_lazy(o)).flat_map(|o| declared(o)).collect();
-    let mut lazy_entities: std::collections::HashMap<String, &str> = std::collections::HashMap::new();
-    for orbital in schema.orbitals.iter().filter(|o| is_lazy(o)) {
-        for name in declared(orbital).into_iter().filter(|n| !eager_entities.contains(n)) {
-            lazy_entities.entry(name).or_insert(orbital.name.as_str());
-        }
-    }
+    let mut lazy_entities = lazy_only_entities(schema, plan);
+    lazy_entities.retain(|_, owner| !stubbed.contains(*owner));
     for orbital in &schema.orbitals {
-        let own = declared(orbital);
-        let traits = orbital.traits.iter().flat_map(|t| match t {
-            TraitReference::Inline(def) => def.linked_entity.iter().cloned().chain(def.entity_ref_ids.iter().flat_map(|m| m.keys().cloned())).collect::<Vec<_>>(),
-            TraitReference::Reference { linked_entity, .. } => linked_entity.iter().cloned().collect(),
-        });
-        let relations = std::iter::once(&orbital.entity)
-            .chain(orbital.auxiliary_entities.iter().flatten())
-            .filter_map(|e| e.as_inline())
-            .flat_map(|d| d.fields.iter().filter_map(|f| f.relation.as_ref().map(|r| r.entity.clone())).collect::<Vec<_>>());
-        for entity in traits.chain(relations).filter(|e| !own.contains(e)) {
+        for entity in referenced_entities(orbital) {
             if let Some(lazy_orbital) = lazy_entities.get(&entity) {
                 return Err(InlineError::LazyEagerRef {
                     alias: (*lazy_orbital).to_string(),
@@ -281,16 +312,63 @@ pub fn check_lazy_split(schema: &OrbitalSchema, plan: &[LazyPlan]) -> Result<(),
     Ok(())
 }
 
+/// Moves back into `importer` the rows of the entities in `entities` (and what hangs under them) from `part`, with a
+/// copy of the orbital row they hang from, so the stub keeps the entity's identity.
+fn keep_entity_rows(
+    importer: &mut Option<orbital_core_base::identity::IdentityLedger>,
+    part: &mut Option<orbital_core_base::identity::IdentityLedger>,
+    orbital_id: Option<&str>,
+    entity_ids: &[&str],
+) {
+    let (Some(importer), Some(part)) = (importer.as_mut(), part.as_mut()) else { return };
+    let mut owned: std::collections::BTreeSet<String> = entity_ids.iter().map(|id| id.to_string()).collect();
+    loop {
+        let before = owned.len();
+        for entry in part.entries.values() {
+            if entry.parent.as_deref().is_some_and(|p| owned.contains(p)) {
+                owned.insert(entry.id.clone());
+            }
+        }
+        if owned.len() == before {
+            break;
+        }
+    }
+    if let Some(row) = orbital_id.and_then(|id| part.entries.get(id)).cloned() {
+        importer.entries.insert(row.id.clone(), row);
+    }
+    for id in owned {
+        if let Some((id, row)) = part.entries.remove_entry(&id) {
+            importer.entries.insert(id, row);
+        }
+    }
+}
+
 /// Moves each orbital `plan` names out of the resolved `schema` into a program of its own and records its pages on
-/// `schema`, once [`check_lazy_split`] allows it.
-pub fn split_resolved_lazy(schema: &mut OrbitalSchema, plan: &[LazyPlan]) -> Result<Vec<ResolvedLazy>, InlineError> {
-    check_lazy_split(schema, plan)?;
+/// `schema`, once [`check_lazy_split`] allows it. Under `split_pages` an orbital whose entity an eager orbital
+/// references leaves a stub (entity, no traits, no pages) in `schema`; see [`stub_lazy_entities`].
+pub fn split_resolved_lazy(schema: &mut OrbitalSchema, plan: &[LazyPlan], split_pages: bool) -> Result<Vec<ResolvedLazy>, InlineError> {
+    let stubbed = if split_pages { stub_lazy_entities(schema, plan) } else { Default::default() };
+    check_lazy_plan(schema, plan, &stubbed)?;
     let mut children = Vec::with_capacity(plan.len());
     let mut moved_keys: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     for entry in plan {
         let index = schema.orbitals.iter().position(|o| o.name == entry.orbital).ok_or_else(|| InlineError::LazyNoPages { orbital: entry.orbital.clone() })?;
-        let orbital = schema.orbitals.remove(index);
-        let ledger = take_ledger_tree(&mut schema.ledger, orbital.id.as_deref());
+        let mut orbital = schema.orbitals.remove(index);
+        let mut ledger = take_ledger_tree(&mut schema.ledger, orbital.id.as_deref());
+        if stubbed.contains(&entry.orbital) {
+            let entity = std::mem::replace(&mut orbital.entity, EntityRef::Reference(format!("{}.entity", orbital.name)));
+            let mut stub = Orbital { traits: Vec::new(), pages: None, auxiliary_entities: None, ..orbital.clone() };
+            let auxiliary = orbital.auxiliary_entities.take();
+            let ids: Vec<String> = std::iter::once(&entity)
+                .chain(auxiliary.iter().flatten())
+                .filter_map(|e| e.as_inline().and_then(|d| d.id.clone()))
+                .collect();
+            let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+            keep_entity_rows(&mut schema.ledger, &mut ledger, orbital.id.as_deref(), &ids);
+            stub.entity = entity;
+            stub.auxiliary_entities = auxiliary;
+            schema.orbitals.insert(index, stub);
+        }
         let mut child = lazy_program(schema, orbital, ledger);
         let used = orbital_core_base::messages::used_message_keys(&child);
         keep_catalog_keys(&mut child, |key| used.contains(key));
@@ -403,7 +481,7 @@ pub fn resolve_program_with_path(
     if options.split_pages {
         plan_page_parts(&schema, &mut plan);
     }
-    let mut lazy = split_resolved_lazy(&mut schema, &plan)?;
+    let mut lazy = split_resolved_lazy(&mut schema, &plan, options.split_pages)?;
     store_lazy(&mut lazy, options, source_path);
     Ok((schema, lazy))
 }
