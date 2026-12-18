@@ -644,6 +644,8 @@ struct ReferenceSink {
     enabled: bool,
     keep_config_reads: bool,
     pairs: Vec<ReferencePair>,
+    /// (orbital, shell trait name, final trait name) for each trait an orbital import composed, this schema run.
+    composed_names: Vec<(String, String, String)>,
     /// (orbital, trait, read) for each composed trait's effects that read a binding knob, this schema run.
     knob_reads: Vec<(String, String, rewrite::EffectKnobRead)>,
 }
@@ -813,6 +815,7 @@ struct InlinedImport {
     deferred_merges: Vec<DeferredMerge>,
     loaded_files: HashSet<PathBuf>,
     reads: orbital_core_base::read_set::ReadSet,
+    composed: std::rc::Rc<HashMap<String, Vec<(String, String)>>>,
 }
 
 type ImportMemo = HashMap<PathBuf, InlinedImport>;
@@ -2624,7 +2627,7 @@ fn inline_orbital(
             }
             _ => loader.canonical(&loaded_source),
         };
-        let inlined_orbitals: std::rc::Rc<Vec<Orbital>> =
+        let (inlined_orbitals, composed): (std::rc::Rc<Vec<Orbital>>, std::rc::Rc<HashMap<String, Vec<(String, String)>>>) =
             if let Some(done) = imports.get(&import_key) {
                 recorder.extend(done.provenance.iter().cloned());
                 orbital_ref_diagnostics.extend(done.orbital_ref_diagnostics.iter().cloned());
@@ -2632,7 +2635,7 @@ fn inline_orbital(
                 deferred_merges.extend(done.deferred_merges.iter().cloned());
                 loader.mark_loaded(&done.loaded_files);
                 done.reads.replay();
-                std::rc::Rc::clone(&done.orbitals)
+                (std::rc::Rc::clone(&done.orbitals), std::rc::Rc::clone(&done.composed))
             } else {
                 orbital_core_base::read_set::begin();
                 let loaded_import = match loader.load(&use_decl.from, source_path, chain) {
@@ -2653,6 +2656,7 @@ fn inline_orbital(
                     uses_config_sites.len(),
                     deferred_merges.len(),
                 );
+                let composed_mark = references.composed_names.len();
                 loader.begin_recording();
                 let inlined: Result<(), InlineError> = (|| {
                     // G1 (`docs/Almadar_Compiler_Gaps.md` §82): this loaded alias's OWN
@@ -2741,6 +2745,11 @@ fn inline_orbital(
                 drop_shadowed_auxiliaries(&mut inlined_orbitals);
                 share_orbitals(&mut inlined_orbitals);
                 let inlined_orbitals = std::rc::Rc::new(inlined_orbitals);
+                let mut composed: HashMap<String, Vec<(String, String)>> = HashMap::new();
+                for (orbital_name, shell, final_name) in &references.composed_names[composed_mark..] {
+                    composed.entry(orbital_name.clone()).or_default().push((shell.clone(), final_name.clone()));
+                }
+                let composed = std::rc::Rc::new(composed);
                 imports.insert(
                     import_key,
                     InlinedImport {
@@ -2751,9 +2760,10 @@ fn inline_orbital(
                         deferred_merges: deferred_merges[marks.3..].to_vec(),
                         loaded_files,
                         reads,
+                        composed: std::rc::Rc::clone(&composed),
                     },
                 );
-                inlined_orbitals
+                (inlined_orbitals, composed)
             };
 
         // The source label used in error messages is the `from` string from
@@ -2766,6 +2776,7 @@ fn inline_orbital(
             .get_mut(&use_decl.alias)
             .expect("registered alias")
             .source_path = Some(loader.canonical(&loaded_source));
+        ctx.aliases.get_mut(&use_decl.alias).expect("registered alias").composed = composed;
     }
 
     // `orbital X = Alias.orbitals.Y { … }` — resolve AFTER every alias in
@@ -2793,6 +2804,9 @@ fn inline_orbital(
             deferred_merges,
         )?;
         references.pairs.append(ctx.reference_pairs.get_mut());
+        references
+            .composed_names
+            .extend(ctx.composed_names.take().into_iter().map(|(shell, to)| (orbital.name.clone(), shell, to)));
         drain_knob_reads(&ctx, &orbital.name, references);
         for (type_name, file) in ctx.pulled_type_files.take() {
             loader.record_type_origin(&orbital.name, &type_name, file);

@@ -92,6 +92,7 @@ pub fn validate_all_emit_payloads(schema: &OrbitalSchema, ctx: &mut ValidationCo
                         guard: transition.guard.as_ref(),
                         entity_definitions: &ctx.entity_definitions,
                         registry: &ctx.service_registry,
+                        config: trait_def.config.as_ref(),
                     };
                     let mut found = ValidationResult::new();
                     for (j, effect) in effects.iter().enumerate() {
@@ -123,6 +124,7 @@ pub fn validate_all_emit_payloads(schema: &OrbitalSchema, ctx: &mut ValidationCo
                         guard: tick.guard.as_ref(),
                         entity_definitions: &ctx.entity_definitions,
                         registry: &ctx.service_registry,
+                        config: trait_def.config.as_ref(),
                     };
                     let mut found = ValidationResult::new();
                     for (j, effect) in tick.effects.iter().enumerate() {
@@ -424,6 +426,7 @@ struct EmitSite<'a> {
     guard: Option<&'a SExpression>,
     entity_definitions: &'a HashMap<String, EntityDefinition>,
     registry: &'a ServiceRegistryData,
+    config: Option<&'a orbital_core_base::collections::IndexMap<String, orbital_core_base::schema::ConfigField>>,
 }
 
 /// Check an effect and every effect nested in its `do` / `if` / `when` / `let` forms (`nested_effects` owns where
@@ -451,6 +454,7 @@ fn check_effect_tree(
             &type_ctx,
             site.schema,
             condition,
+            site.config,
         ));
     }
     // V2 Phase 0 P0.8: tie operator `effect.produces` to `emit: { success: "X" }` on the same call.
@@ -499,6 +503,7 @@ fn validate_emit_literal(
     type_ctx: &ExprReturnCtx<'_>,
     schema_types: &OrbitalSchema,
     guard: Option<&SExpression>,
+    config: Option<&orbital_core_base::collections::IndexMap<String, orbital_core_base::schema::ConfigField>>,
 ) -> ValidationResult {
     let mut result = ValidationResult::new();
 
@@ -514,7 +519,17 @@ fn validate_emit_literal(
     let Some(SExpression::String(event_name)) = arr.get(1) else {
         return result;
     };
-    let Some(schema) = emit_schemas.get(event_name.as_str()) else {
+    let knob_event = event_name
+        .strip_prefix("@config.")
+        .and_then(|knob| config?.get(knob)?.default.as_ref())
+        .and_then(|default| match default {
+            SExpression::String(name) => Some(name.as_str()),
+            _ => None,
+        });
+    let Some(schema) = emit_schemas
+        .get(event_name.as_str())
+        .or_else(|| knob_event.and_then(|name| emit_schemas.get(name)))
+    else {
         return result; // Unknown event handled by effect::validate_emit_against_declaration.
     };
 
@@ -1759,6 +1774,46 @@ mod tests {
             0,
             "control: a default answers it"
         );
+    }
+
+    fn knob_emit_findings(config: &str, value: &str) -> usize {
+        let json = persist_trait_json(
+            r#"{ "event": "BOARD_PRESSED", "payloadSchema": [{ "name": "x", "type": "number" }] }"#,
+            &format!(r#"["emit", "@config.pressed", {{ "x": {value} }}]"#),
+        )
+        .replace(
+            r#""name": "ThreadPostCreate","#,
+            &format!(r#""name": "ThreadPostCreate", "config": {{ "pressed": {config} }},"#),
+        );
+        let schema: OrbitalSchema = from_json_str(&json).expect("schema parses");
+        let mut ctx = ctx_with_seeded_entities(&schema);
+        validate_all_emit_payloads(&schema, &mut ctx);
+        ctx.result
+            .errors
+            .iter()
+            .filter(|e| e.code == ErrorCode::EmitPayloadFieldTypeMismatch)
+            .count()
+    }
+
+    const PRESSED_KNOB: &str = r#"{ "type": "event", "default": "BOARD_PRESSED" }"#;
+    const MAYBE_NUMBER: &str = r#"["str/to-number", "@entity.content"]"#;
+
+    #[test]
+    fn a_config_named_emit_is_checked_against_the_payload_its_knob_default_declares() {
+        assert_eq!(knob_emit_findings(PRESSED_KNOB, MAYBE_NUMBER), 1);
+    }
+
+    #[test]
+    fn a_config_named_emit_whose_value_is_defaulted_stays_clean() {
+        assert_eq!(
+            knob_emit_findings(PRESSED_KNOB, r#"["default", ["str/to-number", "@entity.content"], 0]"#),
+            0
+        );
+    }
+
+    #[test]
+    fn a_config_named_emit_whose_knob_has_no_decidable_value_is_not_checked() {
+        assert_eq!(knob_emit_findings(r#"{ "type": "event" }"#, MAYBE_NUMBER), 0);
     }
 
     fn null_member(nullable: bool, value: &str) -> usize {

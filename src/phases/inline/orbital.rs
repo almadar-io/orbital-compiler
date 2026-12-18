@@ -894,6 +894,12 @@ pub(crate) fn resolve_orbital_reference(
     for td in &kept {
         subs.insert(td.name.clone(), format!("{}{}", import_prefix(&local_name, obj), td.name));
     }
+    {
+        let inherited = ctx.get_entry(&alias)?.composed.get(&upstream.name).cloned().unwrap_or_default();
+        let mut pairs = ctx.composed_names.borrow_mut();
+        pairs.extend(kept.iter().filter_map(|td| subs.get(&td.name).map(|to| (td.name.clone(), to.clone()))));
+        pairs.extend(inherited.iter().filter_map(|(shell, mid)| subs.get(mid).map(|to| (shell.clone(), to.clone()))));
+    }
     subs.insert(upstream_entity.name.clone(), primary_final.clone());
     let mut entity_renames: orbital_core_base::collections::IndexMap<String, String> = orbital_core_base::collections::IndexMap::new();
     entity_renames.insert(upstream_entity.name.clone(), primary_final.clone());
@@ -1935,13 +1941,24 @@ pub(crate) fn resolve_orbital_reference(
             TraitReference::Reference { name, .. } => name.clone(),
         })
         .collect();
+    // A source may name a trait the imported orbital composed from a shell by the shell's own name; the pairs
+    // come from that orbital's own import resolution.
+    let composed_sources: HashMap<String, String> = ctx
+        .get_entry(&alias)?
+        .composed
+        .get(&upstream.name)
+        .into_iter()
+        .flatten()
+        .filter_map(|(shell, prefixed)| subs.get(prefixed).map(|to| (shell.clone(), to.clone())))
+        .collect();
     for entry in obj.listens.iter().flatten() {
         if let Some(orbital_core_base::schema::ListenSource::Trait { trait_name, .. }) =
             entry.listen.source.as_ref()
         {
             let imported = subs
                 .get(trait_name.as_str())
-                .is_some_and(|n| kept.iter().any(|td| &td.name == n));
+                .is_some_and(|n| kept.iter().any(|td| &td.name == n))
+                || composed_sources.contains_key(trait_name);
             if !imported && !body_trait_names.contains(trait_name) {
                 let mut candidates: Vec<&str> = kept
                     .iter()
@@ -1972,8 +1989,8 @@ pub(crate) fn resolve_orbital_reference(
             trait_id,
         }) = listen.source.as_mut()
         {
-            if let Some(imported) = subs.get(trait_name.as_str()) {
-                *trait_name = imported.clone();
+            if let Some(imported) = subs.get(trait_name.as_str()).or_else(|| composed_sources.get(trait_name.as_str())).cloned() {
+                *trait_name = imported;
                 *trait_id = None;
             }
         }
@@ -2010,6 +2027,7 @@ pub(crate) fn resolve_orbital_reference(
         let renamed = |listen: &orbital_core_base::schema::ListenDefinition| match &listen.source {
             Some(orbital_core_base::schema::ListenSource::Trait { trait_name, .. }) => subs
                 .get(trait_name.as_str())
+                .or_else(|| composed_sources.get(trait_name.as_str()).filter(|_| !sibling_names.contains(trait_name)))
                 .filter(|to| imported.contains(to.as_str()))
                 .cloned(),
             _ => None,
@@ -6576,6 +6594,138 @@ mod tests {
                 other => panic!("{source}: expected OrbitalRefListenSourceUnknown, got {:?}", other.map(|_| ())),
             }
         }
+    }
+
+    fn resolve_through_composed_upstream(source: &str) -> Result<Orbital, InlineError> {
+        resolve_through_upstream(source, true)
+    }
+
+    fn resolve_through_upstream(source: &str, recorded: bool) -> Result<Orbital, InlineError> {
+        let mut upstream = upstream_orbital(None);
+        for tr in upstream.traits.iter_mut() {
+            if let TraitReference::Inline(td) = tr {
+                Arc::make_mut(td).name = format!("UpOrbital{}", td.name);
+            }
+        }
+        let mut ctx = InlineContext::new();
+        ctx.add_alias("Up", &upstream);
+        if recorded {
+            let pairs = vec![("A".to_string(), "UpOrbitalA".to_string()), ("B".to_string(), "UpOrbitalB".to_string())];
+            ctx.aliases.get_mut("Up").expect("alias").composed =
+                std::rc::Rc::new(HashMap::from([("UpOrbital".to_string(), pairs)]));
+        }
+        let obj = ref_with_listens(
+            json!([{ "trait": "UpOrbitalB", "event": "GO", "source": { "kind": "trait", "trait": source }, "triggers": "PING" }]),
+            None,
+        );
+        let mut orbital = consumer_orbital("Local");
+        let mut diagnostics = Vec::new();
+        resolve_orbital_reference(
+            &mut orbital,
+            &obj,
+            &ctx,
+            &orbital_core_base::collections::IndexMap::new(),
+            &orbital_core_base::collections::IndexMap::new(),
+            &HashMap::new(),
+            None,
+            &mut diagnostics,
+            None,
+            &mut Vec::new(),
+        )?;
+        Ok(orbital)
+    }
+
+    #[test]
+    fn import_listens_source_naming_a_trait_the_imported_orbital_composes_resolves() {
+        let orbital = resolve_through_composed_upstream("A").expect("A is composed by the imported orbital");
+        let b = kept_trait(&orbital, "LocalUpOrbitalB");
+        assert!(b.listens.as_deref().map(Vec::as_slice).unwrap_or(&[]).iter().any(|l| matches!(
+            &l.source,
+            Some(orbital_core_base::schema::ListenSource::Trait { trait_name, .. }) if trait_name == "LocalUpOrbitalA"
+        )), "{:?}", b.listens);
+    }
+
+    #[test]
+    fn control_import_listens_source_naming_a_directly_authored_trait_by_its_unprefixed_name_still_fails() {
+        match resolve_through_upstream("A", false) {
+            Err(e @ InlineError::OrbitalRefListenSourceUnknown { .. }) => {
+                assert_eq!(e.structured_code(), "ORB_O_LISTEN_SOURCE_UNKNOWN");
+            }
+            other => panic!("expected OrbitalRefListenSourceUnknown, got {:?}", other.map(|_| ())),
+        }
+    }
+
+    #[test]
+    fn control_import_listens_source_the_imported_orbital_does_not_compose_still_fails() {
+        match resolve_through_composed_upstream("Nope") {
+            Err(e @ InlineError::OrbitalRefListenSourceUnknown { .. }) => {
+                assert_eq!(e.structured_code(), "ORB_O_LISTEN_SOURCE_UNKNOWN");
+            }
+            other => panic!("expected OrbitalRefListenSourceUnknown, got {:?}", other.map(|_| ())),
+        }
+    }
+
+    fn resolve_sibling_through_composed_upstream(source: &str, sibling_names: &[&str]) -> Result<Orbital, InlineError> {
+        let mut upstream = upstream_orbital(None);
+        for tr in upstream.traits.iter_mut() {
+            if let TraitReference::Inline(td) = tr {
+                Arc::make_mut(td).name = format!("UpOrbital{}", td.name);
+            }
+        }
+        let mut ctx = InlineContext::new();
+        ctx.add_alias("Up", &upstream);
+        let pairs = vec![("A".to_string(), "UpOrbitalA".to_string())];
+        ctx.aliases.get_mut("Up").expect("alias").composed =
+            std::rc::Rc::new(HashMap::from([("UpOrbital".to_string(), pairs)]));
+        let mut orbital = consumer_orbital("Local");
+        orbital.traits = vec![sibling_listening("Host", json!({ "kind": "trait", "trait": source }))];
+        for name in sibling_names {
+            orbital.traits.push(host_embedding(name, "B"));
+        }
+        let mut diagnostics = Vec::new();
+        resolve_orbital_reference(
+            &mut orbital,
+            &ref_with_listens(json!([]), None),
+            &ctx,
+            &orbital_core_base::collections::IndexMap::new(),
+            &orbital_core_base::collections::IndexMap::new(),
+            &HashMap::new(),
+            None,
+            &mut diagnostics,
+            None,
+            &mut Vec::new(),
+        )?;
+        Ok(orbital)
+    }
+
+    #[test]
+    fn body_trait_listen_naming_a_trait_the_imported_orbital_composes_resolves_to_its_final_name() {
+        let orbital = resolve_sibling_through_composed_upstream("A", &[]).expect("A is composed by the imported orbital");
+        let host = kept_trait(&orbital, "Host");
+        assert!(host.listens.as_deref().map(Vec::as_slice).unwrap_or(&[]).iter().any(|l| matches!(
+            &l.source,
+            Some(orbital_core_base::schema::ListenSource::Trait { trait_name, .. }) if trait_name == "LocalUpOrbitalA"
+        )), "{:?}", host.listens);
+    }
+
+    #[test]
+    fn control_body_trait_listen_naming_a_trait_the_imported_orbital_never_composed_still_fails() {
+        match resolve_sibling_through_composed_upstream("Nope", &[]) {
+            Err(e @ InlineError::OrbitalRefListenSourceUnknown { .. }) => {
+                assert_eq!(e.structured_code(), "ORB_O_LISTEN_SOURCE_UNKNOWN");
+            }
+            other => panic!("expected OrbitalRefListenSourceUnknown, got {:?}", other.map(|_| ())),
+        }
+    }
+
+    #[test]
+    fn control_body_trait_listen_naming_an_own_sibling_beats_the_composed_name() {
+        let orbital = resolve_sibling_through_composed_upstream("A", &["A"]).expect("own sibling A wins");
+        let host = kept_trait(&orbital, "Host");
+        assert!(host.listens.as_deref().map(Vec::as_slice).unwrap_or(&[]).iter().any(|l| matches!(
+            &l.source,
+            Some(orbital_core_base::schema::ListenSource::Trait { trait_name, .. }) if trait_name == "A"
+        )), "{:?}", host.listens);
     }
 
     #[test]

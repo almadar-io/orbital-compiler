@@ -116,6 +116,8 @@ pub(crate) struct AliasEntry {
     /// The name the imported behavior declares for itself: the scope its local type names are written in.
     pub(crate) behavior_name: String,
     pub(crate) source_path: Option<std::path::PathBuf>,
+    /// Per orbital of this import: the (shell trait name, final trait name) pairs its own import resolution recorded.
+    pub(crate) composed: std::rc::Rc<HashMap<String, Vec<(String, String)>>>,
 }
 
 /// Context for inlining references within an orbital
@@ -141,6 +143,8 @@ pub(crate) struct InlineContext {
     pub(crate) collect_references: bool,
     pub(crate) reference_pairs: std::cell::RefCell<Vec<super::ReferencePair>>,
     /// Type names a reference-form orbital took from its upstream, with the file that declares them.
+    /// (shell trait name, final trait name) pairs the reference being resolved composed, drained per orbital.
+    pub(crate) composed_names: std::cell::RefCell<Vec<(String, String)>>,
     pub(crate) pulled_type_files: std::cell::RefCell<Vec<(String, std::path::PathBuf)>>,
     /// The imported orbitals this orbital's call sites reference, as (alias, orbital name), in
     /// declaration order: `Alias.orbitals.Y`, the source orbital of each `Alias.traits.X`, and the
@@ -159,6 +163,7 @@ impl InlineContext {
             defer_config_subst: false,
             collect_references: false,
             reference_pairs: Default::default(),
+            composed_names: Default::default(),
             pulled_type_files: Default::default(),
             referenced_orbitals: Vec::new(),
             knob_reads: Default::default(),
@@ -234,6 +239,7 @@ impl InlineContext {
                 behavior_name: label.clone(),
                 source_label: label,
                 source_path: None,
+                composed: Default::default(),
             },
         );
     }
@@ -255,6 +261,7 @@ impl InlineContext {
                 behavior_name: source_label.clone(),
                 source_label,
                 source_path: None,
+                composed: Default::default(),
             },
         );
     }
