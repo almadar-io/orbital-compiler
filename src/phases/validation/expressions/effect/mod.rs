@@ -625,7 +625,7 @@ fn binding_base(
             .type_params
             .iter()
             .flatten()
-            .map(|param| param.name.clone())
+            .map(|param| param.name.to_string())
             .collect(),
         user: super::user_identity::identity_type(schema, &trait_def.name),
         config: orbital_config_of(schema, trait_def)

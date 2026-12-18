@@ -1626,13 +1626,27 @@ pub(crate) fn resolve_orbital_reference(
             }
             // Which upstream page this is: kept through nested imports, so the
             // per-locale imports of one page share it (their hreflang alternates).
-            pd.source_page = page_def.source_page.clone().or_else(|| page_def.id.clone());
+            pd.source_page = page_def
+                .source_page
+                .clone()
+                .or_else(|| page_def.id.clone().and_then(|id| orbital_core_base::schema::NonEmptyText::new(id).ok()));
             // The import's `roles {}` carries the upstream's nav roles into the consumer's
             // vocabulary; a modifier the import writes below is already the consumer's own.
             if let Some(nav_roles) = pd.roles.as_mut().filter(|_| !roles.is_empty()) {
-                let mut mapped: Vec<String> = Vec::new();
+                let mut mapped: Vec<orbital_core_base::schema::NonEmptyText> = Vec::new();
                 for role in nav_roles.iter() {
-                    for target in roles.get(role).cloned().unwrap_or_else(|| vec![role.clone()]) {
+                    let targets = match roles.get(role.as_str()) {
+                        Some(targets) => targets
+                            .iter()
+                            .map(|target| {
+                                orbital_core_base::schema::NonEmptyText::new(target.clone()).map_err(|e| {
+                                    super::InlineError::InvalidReference(format!("`roles` target for `{role}`: {e}"))
+                                })
+                            })
+                            .collect::<Result<Vec<_>, _>>()?,
+                        None => vec![role.clone()],
+                    };
+                    for target in targets {
                         if !mapped.contains(&target) {
                             mapped.push(target);
                         }
@@ -5154,7 +5168,7 @@ mod tests {
         let mut ctx = InlineContext::new();
         ctx.add_alias_multi("Up", vec![upstream], "notes".to_string());
         let mut orbital: Orbital = from_json_value(&json!({ "name": "Local", "entity": "Up.orbitals.NotesOrbital.entity", "traits": [] })).unwrap();
-        orbital.uses = Some(vec![UseDeclaration { lazy: None, from: "notes".to_string(), alias: "Up".to_string(), config: None }]);
+        orbital.uses = Some(vec![UseDeclaration { lazy: None, from: orbital_core_base::schema::NonEmptyText::lit("notes"), alias: orbital_core_base::schema::NonEmptyText::lit("Up"), config: None }]);
         let obj = OrbitalRefObject {
             reference: "Up.orbitals.NotesOrbital".to_string(),
             entities: Some(orbital_core_base::collections::IndexMap::from([("Learner".to_string(), "LearnerLearner".to_string())])),
@@ -5197,7 +5211,7 @@ mod tests {
         let mut ctx = InlineContext::new();
         ctx.add_alias_multi("Up", vec![upstream], "mentor".to_string());
         let mut orbital: Orbital = from_json_value(&json!({ "name": "Local", "entity": "Up.orbitals.MentorOrbital.entity", "traits": [] })).unwrap();
-        orbital.uses = Some(vec![UseDeclaration { lazy: None, from: "mentor".to_string(), alias: "Up".to_string(), config: None }]);
+        orbital.uses = Some(vec![UseDeclaration { lazy: None, from: orbital_core_base::schema::NonEmptyText::lit("mentor"), alias: orbital_core_base::schema::NonEmptyText::lit("Up"), config: None }]);
         let obj = OrbitalRefObject {
             reference: "Up.orbitals.MentorOrbital".to_string(),
             entities: Some(orbital_core_base::collections::IndexMap::from([
@@ -5241,7 +5255,7 @@ mod tests {
         ctx.add_alias_multi("Up", vec![upstream], "flight".to_string());
         let resolve = |only: &[&str]| {
             let mut orbital: Orbital = from_json_value(&json!({ "name": "Local", "entity": "Up.orbitals.FlightOrbital.entity", "traits": [] })).unwrap();
-            orbital.uses = Some(vec![UseDeclaration { lazy: None, from: "flight".to_string(), alias: "Up".to_string(), config: None }]);
+            orbital.uses = Some(vec![UseDeclaration { lazy: None, from: orbital_core_base::schema::NonEmptyText::lit("flight"), alias: orbital_core_base::schema::NonEmptyText::lit("Up"), config: None }]);
             let obj = OrbitalRefObject {
                 reference: "Up.orbitals.FlightOrbital".to_string(),
                 only: Some(only.iter().map(|n| n.to_string()).collect()),
@@ -5281,7 +5295,7 @@ mod tests {
         ctx.add_alias_multi("Up", vec![upstream], "doc".to_string());
         let resolve = |omit: &[&str]| {
             let mut orbital: Orbital = from_json_value(&json!({ "name": "Local", "entity": "Up.orbitals.DocOrbital.entity", "traits": [] })).unwrap();
-            orbital.uses = Some(vec![UseDeclaration { lazy: None, from: "doc".to_string(), alias: "Up".to_string(), config: None }]);
+            orbital.uses = Some(vec![UseDeclaration { lazy: None, from: orbital_core_base::schema::NonEmptyText::lit("doc"), alias: orbital_core_base::schema::NonEmptyText::lit("Up"), config: None }]);
             let obj = OrbitalRefObject {
                 reference: "Up.orbitals.DocOrbital".to_string(),
                 omit: Some(omit.iter().map(|n| n.to_string()).collect()),
@@ -5326,7 +5340,7 @@ mod tests {
         ctx.add_alias_multi("Up", vec![upstream], "queue".to_string());
         let resolve = |omit: &[&str]| {
             let mut orbital: Orbital = from_json_value(&json!({ "name": "Local", "entity": "Up.orbitals.QueueOrbital.entity", "traits": [] })).unwrap();
-            orbital.uses = Some(vec![UseDeclaration { lazy: None, from: "queue".to_string(), alias: "Up".to_string(), config: None }]);
+            orbital.uses = Some(vec![UseDeclaration { lazy: None, from: orbital_core_base::schema::NonEmptyText::lit("queue"), alias: orbital_core_base::schema::NonEmptyText::lit("Up"), config: None }]);
             let obj = OrbitalRefObject {
                 reference: "Up.orbitals.QueueOrbital".to_string(),
                 omit: Some(omit.iter().map(|n| n.to_string()).collect()),
@@ -5401,8 +5415,8 @@ mod tests {
         let mut consumer = pre.clone();
         consumer.uses = Some(vec![UseDeclaration {
             lazy: None,
-            from: STAGE_B_UPSTREAM_FROM.to_string(),
-            alias: "Up".to_string(),
+            from: orbital_core_base::schema::NonEmptyText::lit(STAGE_B_UPSTREAM_FROM),
+            alias: orbital_core_base::schema::NonEmptyText::lit("Up"),
             config: None,
         }]);
         consumer.reference = Some(obj.clone());
@@ -5610,8 +5624,8 @@ mod tests {
         // absent relative to the input `schema` the JS twin resolves.
         orbital.uses = Some(vec![UseDeclaration {
             lazy: None,
-            from: STAGE_B_UPSTREAM_FROM.to_string(),
-            alias: "Up".to_string(),
+            from: orbital_core_base::schema::NonEmptyText::lit(STAGE_B_UPSTREAM_FROM),
+            alias: orbital_core_base::schema::NonEmptyText::lit("Up"),
             config: None,
         }]);
         let mut entities = orbital_core_base::collections::IndexMap::new();
@@ -5968,8 +5982,8 @@ mod tests {
         let mut orbital = consumer_orbital("Local");
         orbital.uses = Some(vec![UseDeclaration {
             lazy: None,
-            from: STAGE_B_UPSTREAM_FROM.to_string(),
-            alias: "Up".to_string(),
+            from: orbital_core_base::schema::NonEmptyText::lit(STAGE_B_UPSTREAM_FROM),
+            alias: orbital_core_base::schema::NonEmptyText::lit("Up"),
             config: None,
         }]);
         let obj = OrbitalRefObject {
@@ -6308,8 +6322,8 @@ mod tests {
         // synthesized `schema` copy.
         orbital.uses = Some(vec![UseDeclaration {
             lazy: None,
-            from: STAGE_B_UPSTREAM_FROM.to_string(),
-            alias: "Up".to_string(),
+            from: orbital_core_base::schema::NonEmptyText::lit(STAGE_B_UPSTREAM_FROM),
+            alias: orbital_core_base::schema::NonEmptyText::lit("Up"),
             config: None,
         }]);
         // Simulate `orbital-lolo`'s lowering of a sibling trait declared in

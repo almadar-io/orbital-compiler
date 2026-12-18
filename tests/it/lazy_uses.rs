@@ -138,15 +138,15 @@ fn a_lazy_reference_is_split_out_and_its_pages_stay_on_the_importer() {
     assert_eq!(
         schema.lazy_pages,
         Some(vec![LazyPage {
-            path: "/blog/why".into(),
-            orbital: "BlogWhy".into(),
-            orb_ref: "lazy/BlogWhy.orb".into(),
+            path: orbital_core_base::schema::NonEmptyText::lit("/blog/why"),
+            orbital: orbital_core_base::schema::NonEmptyText::lit("BlogWhy"),
+            orb_ref: orbital_core_base::schema::NonEmptyText::lit("lazy/BlogWhy.orb"),
             links: Vec::new(),
             protocol: None,
-            after: Some("Home".into()),
-            places: vec!["BlogWhyPostView".into()],
+            after: Some(orbital_core_base::schema::NonEmptyText::lit("Home")),
+            places: vec![orbital_core_base::schema::NonEmptyText::lit("BlogWhyPostView")],
             traits: vec![LazyTrait {
-                name: "BlogWhyPostView".into(),
+                name: orbital_core_base::schema::NonEmptyText::lit("BlogWhyPostView"),
                 dispatch_mode: DispatchMode::PersistedAwaited,
                 listens: Vec::new(),
                 background_ticks: false
@@ -409,7 +409,7 @@ fn control_compile_file_resolves_against_its_own_path() {
 fn a_program_with_locales_records_where_each_loaded_behavior_lives() {
     let s = site(&[home(EAGER_USE, ""), blog(EAGER_USE, REMAP)], true);
     let mut schema = parse_file(&s.path).unwrap();
-    schema.locales = Some(vec!["en".into(), "ar".into()]);
+    schema.locales = Some(vec![orbital_core_base::schema::NonEmptyText::lit("en"), orbital_core_base::schema::NonEmptyText::lit("ar")]);
     inline_schema(&mut schema, &InlineConfig::default(), Some(&s.path)).expect("inline");
     let sources = schema
         .metadata
@@ -432,13 +432,13 @@ fn g_orb_616_a_program_that_declares_locales_keeps_its_own_and_a_bare_one_takes_
     let post = POST.replacen(r#""version": "1.0.0","#, r#""version": "1.0.0", "locales": ["en", "sl"],"#, 1);
     let s = site_with(&[home(EAGER_USE, ""), blog(EAGER_USE, REMAP)], Some(&post));
     let mut schema = parse_file(&s.path).unwrap();
-    schema.locales = Some(vec!["en".into(), "ar".into()]);
+    schema.locales = Some(vec![orbital_core_base::schema::NonEmptyText::lit("en"), orbital_core_base::schema::NonEmptyText::lit("ar")]);
     inline_schema(&mut schema, &InlineConfig::default(), Some(&s.path)).expect("inline");
-    assert_eq!(schema.locales, Some(vec!["en".into(), "ar".into()]), "the app's declared locales are the program's (owner 2026-12-01)");
+    assert_eq!(schema.locales, Some(vec![orbital_core_base::schema::NonEmptyText::lit("en"), orbital_core_base::schema::NonEmptyText::lit("ar")]), "the app's declared locales are the program's (owner 2026-12-01)");
 
     let mut bare = parse_file(&s.path).unwrap();
     inline_schema(&mut bare, &InlineConfig::default(), Some(&s.path)).expect("inline");
-    assert_eq!(bare.locales, Some(vec!["en".into(), "sl".into()]), "a locale-less root takes the atom's");
+    assert_eq!(bare.locales, Some(vec![orbital_core_base::schema::NonEmptyText::lit("en"), orbital_core_base::schema::NonEmptyText::lit("sl")]), "a locale-less root takes the atom's");
     assert!(bare.metadata.and_then(|m| m.message_sources).is_some());
 }
 
@@ -454,7 +454,7 @@ fn control_a_program_without_locales_records_no_message_sources() {
 fn the_importer_records_what_the_kernel_stub_needs_of_a_lazy_orbital() {
     let post = POST.replace(
         r#""linkedEntity": "PostState","#,
-        r#""linkedEntity": "PostState", "listens": [ { "event": "PING", "triggers": "PONG" } ], "ticks": [ { "name": "beat", "interval": 1000, "runsInBackground": true, "effects": [] } ],"#,
+        r#""linkedEntity": "PostState", "listens": [ { "event": "PING", "triggers": "PONG" } ], "ticks": [ { "name": "beat", "interval": 1000, "runsInBackground": true, "effects": [["log", "tick"]] } ],"#,
     );
     let s = site_with(&[home(LAZY_USE, ""), blog(LAZY_USE, REMAP)], Some(&post));
     let (schema, _) = split(&s).expect("split");
@@ -561,7 +561,7 @@ fn two_lazy_pages_that_keep_their_upstream_name_get_app_unique_trait_names() {
     let (schema, lazy) = split(&s).expect("split");
     let names: Vec<Vec<String>> = lazy.iter().map(lazy_trait_names).collect();
     assert_eq!(names, vec![vec!["IntroENBody".to_string(), "IntroENScreen".to_string()], vec!["IntroARBody".to_string(), "IntroARScreen".to_string()]]);
-    let places: Vec<Vec<String>> = schema.lazy_pages.iter().flatten().map(|p| p.places.clone()).collect();
+    let places: Vec<Vec<String>> = schema.lazy_pages.iter().flatten().map(|p| p.places.iter().map(|t| t.to_string()).collect()).collect();
     assert_eq!(places, vec![vec!["IntroENScreen".to_string()], vec!["IntroARScreen".to_string()]]);
     let embeds = serde_json::to_string(&lazy[0].schema).unwrap();
     assert!(embeds.contains("@trait.IntroENBody"), "the page's own @trait embed follows the rename: {embeds}");

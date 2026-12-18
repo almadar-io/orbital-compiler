@@ -37,6 +37,16 @@ pub(crate) fn parse_reference(reference: &str) -> Result<ParsedReference, Inline
     }
 
     let alias = parts[0].to_string();
+    if !orbital_core_base::schema::is_pascal(&alias) {
+        return Err(InlineError::InvalidReference(reference.to_string()));
+    }
+    let named = |name: &str| -> Result<String, InlineError> {
+        if orbital_core_base::schema::is_pascal(name) {
+            Ok(name.to_string())
+        } else {
+            Err(InlineError::InvalidReference(reference.to_string()))
+        }
+    };
 
     match parts[1] {
         "entity" => {
@@ -51,7 +61,7 @@ pub(crate) fn parse_reference(reference: &str) -> Result<ParsedReference, Inline
             }
             Ok(ParsedReference::Trait {
                 alias,
-                name: parts[2].to_string(),
+                name: named(parts[2])?,
             })
         }
         "pages" => {
@@ -60,7 +70,7 @@ pub(crate) fn parse_reference(reference: &str) -> Result<ParsedReference, Inline
             }
             Ok(ParsedReference::Page {
                 alias,
-                name: parts[2].to_string(),
+                name: named(parts[2])?,
             })
         }
         "theme" => {
@@ -84,11 +94,33 @@ pub(crate) fn parse_reference(reference: &str) -> Result<ParsedReference, Inline
             }
             Ok(ParsedReference::Orbital {
                 alias,
-                name: parts[2].to_string(),
+                name: named(parts[2])?,
             })
         }
         _ => Err(InlineError::InvalidReference(reference.to_string())),
     }
+}
+
+/// A reference's override map (`events`, `fields`, `type_args`) as the plain strings the rewriters read.
+pub(crate) fn plain_text_map(
+    map: &orbital_core_base::collections::IndexMap<orbital_core_base::schema::NonEmptyText, orbital_core_base::schema::NonEmptyText>,
+) -> orbital_core_base::collections::IndexMap<String, String> {
+    map.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+}
+
+/// Plain strings written back into a reference's override map.
+pub(crate) fn non_empty_text_map(
+    map: &orbital_core_base::collections::IndexMap<String, String>,
+) -> Result<
+    orbital_core_base::collections::IndexMap<orbital_core_base::schema::NonEmptyText, orbital_core_base::schema::NonEmptyText>,
+    InlineError,
+> {
+    use orbital_core_base::schema::NonEmptyText;
+    let text = |value: &str| {
+        NonEmptyText::new(value.to_string())
+            .map_err(|e| InlineError::InvalidReference(format!("override map entry `{value}`: {e}")))
+    };
+    map.iter().map(|(k, v)| Ok((text(k)?, text(v)?))).collect()
 }
 
 // ============================================================================

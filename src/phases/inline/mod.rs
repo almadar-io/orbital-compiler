@@ -431,6 +431,7 @@ impl InlineError {
             InlineError::EntityFieldDisagrees { .. } => O_ENTITY_FIELD_DISAGREES.code,
             InlineError::TypeImportRefused { .. } => T_TYPE_IMPORT_REFUSED.code,
             InlineError::DuplicateUseAlias { .. } => "ORB_O_DUPLICATE_USE_ALIAS",
+            InlineError::InvalidReference(_) => "ORB_GEN_INVALID_REFERENCE",
             InlineError::OrbitalRefListenTargetUnknown { .. } => O_LISTEN_TARGET_UNKNOWN.code,
             InlineError::OrbitalRefListenSourceUnknown { .. } => O_LISTEN_SOURCE_UNKNOWN.code,
             InlineError::LazyEagerRef { .. } => LAZY_EAGER_REF.code,
@@ -1028,7 +1029,7 @@ fn inline_in_scope(
             .iter()
             .flatten()
             .filter(|u| u.lazy == Some(true))
-            .map(|u| u.alias.clone())
+            .map(|u| u.alias.to_string())
             .collect();
         let orbital_name = orbital.name.clone();
         let authored: Option<HashSet<String>> = orbital
@@ -1412,7 +1413,9 @@ fn rename_payload_field_tokens(
         if entities {
             if let Some(to) = f.entity.as_deref().and_then(|e| subs.get(e)) {
                 used.insert(to.clone());
-                f.entity = Some(to.clone());
+                if let Ok(entity) = orbital_core_base::schema::NonEmptyText::new(to.clone()) {
+                    f.entity = Some(entity);
+                }
             }
             if let Some(projection) = f.projected_from.as_mut() {
                 if let Some(to) = subs.get(&projection.type_name) {
@@ -2455,7 +2458,7 @@ fn inline_orbital(
     for (i, decl) in orbital.uses.iter().flatten().enumerate() {
         if !aliases.insert(decl.alias.as_str()) {
             return Err(InlineError::DuplicateUseAlias {
-                alias: decl.alias.clone(),
+                alias: decl.alias.to_string(),
                 path: format!("orbitals[name={}].uses[{}]", orbital.name, i),
             });
         }
@@ -2570,8 +2573,8 @@ fn inline_orbital(
         if ctx.collect_references {
             ctx.reference_pairs.borrow_mut().push(ReferencePair {
                 kind: ReferenceKind::Uses,
-                alias: use_decl.alias.clone(),
-                name: use_decl.alias.clone(),
+                alias: use_decl.alias.to_string(),
+                name: use_decl.alias.to_string(),
                 path: match orbital_index {
                     Some(i) => format!("orbitals[{i}]"),
                     None => format!("orbitals[name={}]", orbital.name),
@@ -2587,7 +2590,7 @@ fn inline_orbital(
             };
             uses_config_sites.push(orbital::UsesConfigSite {
                 path,
-                alias: use_decl.alias.clone(),
+                alias: use_decl.alias.to_string(),
             });
         }
 
@@ -2604,7 +2607,7 @@ fn inline_orbital(
             // last hop here (whole-string token only, provenance stamped) so
             // the imported shells never see the literal token.
             orbital::forward_consumer_app_knobs(&mut folded, schema_config);
-            alias_schema_configs.insert(use_decl.alias.clone(), folded);
+            alias_schema_configs.insert(use_decl.alias.to_string(), folded);
         }
 
         // An imported behavior inlines the same way wherever it is used with the
@@ -2612,7 +2615,7 @@ fn inline_orbital(
         // override) and reused. Its own reference-form orbitals resolve
         // `@config.X` against the alias config folded with that override.
         let alias_config: Option<orbital_core_base::collections::IndexMap<String, ConfigField>> = alias_schema_configs
-            .get(&use_decl.alias)
+            .get(use_decl.alias.as_str())
             .cloned()
             .or_else(|| loaded_schema_config.clone());
         let import_key = match use_decl.config.as_ref() {
@@ -2773,10 +2776,10 @@ fn inline_orbital(
         ctx.add_alias_multi(&use_decl.alias, inlined_orbitals, written_import_label(&use_decl.from, source_path));
         ctx.set_behavior_name(&use_decl.alias, loader.load(&use_decl.from, source_path, chain)?.schema.name.clone());
         ctx.aliases
-            .get_mut(&use_decl.alias)
+            .get_mut(use_decl.alias.as_str())
             .expect("registered alias")
             .source_path = Some(loader.canonical(&loaded_source));
-        ctx.aliases.get_mut(&use_decl.alias).expect("registered alias").composed = composed;
+        ctx.aliases.get_mut(use_decl.alias.as_str()).expect("registered alias").composed = composed;
     }
 
     // `orbital X = Alias.orbitals.Y { … }` — resolve AFTER every alias in
@@ -2984,8 +2987,8 @@ fn inline_orbital(
                                 .unwrap_or_default();
                             if let Some(renames) = field_renames {
                                 for old_name in renames.keys() {
-                                    referenced_fields.remove(old_name);
-                                    written_fields.remove(old_name);
+                                    referenced_fields.remove(old_name.as_str());
+                                    written_fields.remove(old_name.as_str());
                                 }
                             }
                             if let Some(local) =
@@ -3222,7 +3225,7 @@ fn inline_orbital(
                             }
                             if let Some(renames) = field_renames {
                                 for old_name in renames.keys() {
-                                    referenced.remove(old_name);
+                                    referenced.remove(old_name.as_str());
                                 }
                             }
                             travel_by_name
@@ -3395,13 +3398,15 @@ fn inline_orbital(
             {
                 if let Ok(ParsedReference::Trait { alias, name }) = parse_reference(ref_str) {
                     let Some(source) = ctx.get_trait_orbital(&alias, &name, ref_id.as_deref()) else { continue };
+                    let events_plain = events.as_ref().map(context::plain_text_map);
+                    let fields_plain = fields.as_ref().map(context::plain_text_map);
                     let renames = ObligationRenames {
                         source,
                         trait_name: &name,
                         local_name: local_name.as_deref().unwrap_or(&name),
                         entity_to: linked_entity.as_deref(),
-                        events: events.as_ref(),
-                        fields: fields.as_ref(),
+                        events: events_plain.as_ref(),
+                        fields: fields_plain.as_ref(),
                         held: &held,
                         deferred: &deferred,
                     };
@@ -3428,13 +3433,13 @@ fn inline_orbital(
     {
         let mut obligations: Vec<ExpectDeclaration> = Vec::new();
         for use_decl in orbital.uses.iter().flatten() {
-            if let Some(entry) = ctx.aliases.get(&use_decl.alias) {
+            if let Some(entry) = ctx.aliases.get(use_decl.alias.as_str()) {
                 for (index, spec) in entry.orbitals.iter().enumerate().filter(|(_, o)| o.is_spec()) {
                     obligations.extend(spec.expects.iter().flatten().cloned());
                     if let (true, Some(file)) = (ctx.collect_references, entry.source_path.clone()) {
                         ctx.reference_pairs.borrow_mut().push(ReferencePair {
                             kind: ReferenceKind::Spec,
-                            alias: use_decl.alias.clone(),
+                            alias: use_decl.alias.to_string(),
                             name: spec.name.clone(),
                             path: match orbital_index {
                                 Some(i) => format!("orbitals[{i}]"),
@@ -3525,7 +3530,8 @@ fn inline_orbital(
                     // Inherit forward: fill only the params THIS reference
                     // left unset, from the source's own still-unconsumed
                     // `type_args`.
-                    let mut effective_args = type_args.clone().unwrap_or_default();
+                    let mut effective_args: orbital_core_base::collections::IndexMap<String, String> =
+                        type_args.as_ref().map(context::plain_text_map).unwrap_or_default();
                     let call_site_values: HashSet<String> = effective_args.values().cloned().collect();
                     let source_scope = ctx.local_types_for_trait_orbital(&alias, &name, ref_id.as_deref());
                     if let Some(source_def) = source_def {
@@ -3539,7 +3545,7 @@ fn inline_orbital(
                         }
                     }
                     if !effective_args.is_empty() {
-                        *type_args = Some(effective_args.clone());
+                        *type_args = Some(context::non_empty_text_map(&effective_args)?);
                     }
 
                     if source_types.is_empty() {
@@ -3554,9 +3560,9 @@ fn inline_orbital(
                         effective_args.values().cloned().collect();
                     if let Some(source_def) = source_def {
                         if let Some(params) = &source_def.type_params {
-                            candidates.extend(params.iter().filter_map(|p| p.default.clone()).map(|d| match &source_scope {
-                                Some(local) => local.rename_text(&d),
-                                None => d,
+                            candidates.extend(params.iter().filter_map(|p| p.default.as_ref()).map(|d| match &source_scope {
+                                Some(local) => local.rename_text(d.as_str()),
+                                None => d.to_string(),
                             }));
                         }
                     }
@@ -3634,7 +3640,7 @@ fn inline_orbital(
             TraitReference::Inline(td) => td
                 .source_behavior
                 .as_ref()
-                .map(|sb| (sb.alias.clone(), sb.original_name.clone(), None)),
+                .map(|sb| (sb.alias.to_string(), sb.original_name.to_string(), None)),
             _ => None,
         };
         if let Some((alias, name, ref_id)) = source {
@@ -3682,7 +3688,7 @@ fn inline_orbital(
             let Some(renames) = td
                 .source_behavior
                 .as_ref()
-                .and_then(|source| alias_type_renames.get(&source.alias))
+                .and_then(|source| alias_type_renames.get(source.alias.as_str()))
             else {
                 continue;
             };
@@ -4001,7 +4007,9 @@ fn reconcile_event_id_renames(schema: &mut OrbitalSchema) {
                                 site.owner != owner && site.old_id == *id && site.new_key == name
                             });
                             if let (Some((_, new_id)), None) = (hits.next(), hits.next()) {
-                                *slot = Some(new_id.clone());
+                                if let Ok(new_id) = orbital_core_base::schema::NonEmptyText::new(new_id.clone()) {
+                                    *slot = Some(new_id);
+                                }
                             }
                         }
                     }
@@ -4058,36 +4066,36 @@ fn reconcile_event_id_renames(schema: &mut OrbitalSchema) {
 }
 
 fn swap_instance_event_ids(td: &mut TraitDefinition, subs: &HashMap<&str, &str>) {
-    let swap = |slot: &mut Option<String>| {
-        if let Some(to) = slot.as_deref().and_then(|id| subs.get(id)) {
-            *slot = Some((*to).to_string());
+    fn swap<T: event_id_hygiene::IdSlot>(subs: &HashMap<&str, &str>, slot: &mut Option<T>) {
+        if let Some(to) = slot.as_ref().and_then(|id| subs.get(id.id())).and_then(|to| T::make(to)) {
+            *slot = Some(to);
         }
-    };
+    }
     td.state_machine.edit(|machine| {
         for ev in machine.events.iter_mut().flatten() {
-            swap(&mut ev.id);
+            swap(subs, &mut ev.id);
         }
         for t in machine.transitions.iter_mut() {
-            swap(&mut t.event_id);
+            swap(subs, &mut t.event_id);
         }
     });
     if let Some(emits) = td.emits.as_mut() {
         emits.edit(|emits| {
             for e in emits.iter_mut() {
-                swap(&mut e.event_id);
+                swap(subs, &mut e.event_id);
             }
         });
     }
     if let Some(listens) = td.listens.as_mut() {
         listens.edit(|listens| {
             for l in listens.iter_mut() {
-                swap(&mut l.event_id);
-                swap(&mut l.triggers_id);
+                swap(subs, &mut l.event_id);
+                swap(subs, &mut l.triggers_id);
             }
         });
     }
     for cf in td.config.iter_mut().flat_map(|c| c.values_mut()) {
-        swap(&mut cf.ref_id);
+        swap(subs, &mut cf.ref_id);
     }
 }
 
@@ -4227,11 +4235,11 @@ fn collect_declared_ids(schema: &OrbitalSchema) -> HashSet<String> {
 fn collect_referenced_ids(schema: &OrbitalSchema) -> HashSet<String> {
     use orbital_core_base::schema::{EntityRef, ListenSource, PageRef, TraitReference};
     let mut out = HashSet::new();
-    let add = |id: &Option<String>, out: &mut HashSet<String>| {
+    fn add<T: AsRef<str>>(id: &Option<T>, out: &mut HashSet<String>) {
         if let Some(id) = id {
-            out.insert(id.clone());
+            out.insert(id.as_ref().to_string());
         }
-    };
+    }
 
     fn field_relations(field: &orbital_core_base::schema::FieldDefinition, out: &mut HashSet<String>) {
         if let Some(rel) = &field.relation {
@@ -6000,6 +6008,23 @@ mod tests {
     }
 
     #[test]
+    fn reference_alias_and_name_must_be_pascal_case() {
+        for bad in ["lower.traits.Name", "Alias.traits.lower", "Alias.pages.lower", "Alias.orbitals.lower"] {
+            let error = parse_reference(bad).expect_err(bad);
+            assert!(matches!(error, InlineError::InvalidReference(_)), "{bad}: {error:?}");
+            assert_eq!(error.structured_code(), "ORB_GEN_INVALID_REFERENCE");
+        }
+        assert!(matches!(
+            parse_reference("Alias.traits.Name"),
+            Ok(ParsedReference::Trait { .. })
+        ));
+        assert!(matches!(
+            parse_reference("Alias.orbitals.Name"),
+            Ok(ParsedReference::Orbital { .. })
+        ));
+    }
+
+    #[test]
     fn inline_service_object_invalid_reference_format_errors() {
         // An Object whose `reference` is not in the
         // `Alias.services.Name` format must surface as InvalidReference.
@@ -6750,7 +6775,7 @@ mod tests {
             listens: None,
             state_machine: StateMachine {
                 states: vec![StateDefinition {
-                    name: "closed".to_string(),
+                    name: orbital_core_base::schema::NonEmptyText::lit("closed"),
                     is_initial: Some(true),
                     is_terminal: None,
                     description: None,
@@ -7025,7 +7050,7 @@ mod tests {
             listens: None,
             state_machine: StateMachine {
                 states: vec![StateDefinition {
-                    name: "closed".to_string(),
+                    name: orbital_core_base::schema::NonEmptyText::lit("closed"),
                     is_initial: Some(true),
                     is_terminal: None,
                     description: None,
@@ -8675,7 +8700,7 @@ mod tests {
     /// Builds the consumer schema: one orbital with primary entity
     /// `HostEntity` (`id`, `stars`), composing `Pickup.traits.Pickup ->
     /// HostEntity` with an optional call-site `fields` rename.
-    fn pickup_consumer_schema(field_rename: Option<orbital_core_base::collections::IndexMap<String, String>>) -> OrbitalSchema {
+    fn pickup_consumer_schema(field_rename: Option<orbital_core_base::collections::IndexMap<orbital_core_base::schema::NonEmptyText, orbital_core_base::schema::NonEmptyText>>) -> OrbitalSchema {
         let host_entity = EntityDefinition {
             timestamps: None,
             soft_delete: None,
@@ -8727,8 +8752,8 @@ mod tests {
             id: None,
             uses: Some(vec![orbital_core_base::schema::UseDeclaration {
                 lazy: None,
-                from: "./pickup.orb".to_string(),
-                alias: "Pickup".to_string(),
+                from: orbital_core_base::schema::NonEmptyText::lit("./pickup.orb"),
+                alias: orbital_core_base::schema::NonEmptyText::lit("Pickup"),
                 config: None,
             }]),
             expects: None,
@@ -8785,8 +8810,8 @@ mod tests {
             uses.iter()
                 .map(|(alias, from)| orbital_core_base::schema::UseDeclaration {
                     lazy: None,
-                    from: from.to_string(),
-                    alias: alias.to_string(),
+                    from: orbital_core_base::schema::NonEmptyText::new(from.to_string()).expect("from"),
+                    alias: orbital_core_base::schema::NonEmptyText::new(alias.to_string()).expect("alias"),
                     config: None,
                 })
                 .collect(),
@@ -9328,7 +9353,7 @@ mod tests {
         write_pickup_atom(dir.path());
 
         let mut rename = orbital_core_base::collections::IndexMap::new();
-        rename.insert("pickups".to_string(), "stars".to_string());
+        rename.insert(orbital_core_base::schema::NonEmptyText::lit("pickups"), orbital_core_base::schema::NonEmptyText::lit("stars"));
         let mut schema = pickup_consumer_schema(Some(rename));
 
         let config = InlineConfig {
@@ -9481,8 +9506,8 @@ mod tests {
     fn toolkit_uses_decl() -> orbital_core_base::schema::UseDeclaration {
         orbital_core_base::schema::UseDeclaration {
             lazy: None,
-            from: "./toolkit.orb".to_string(),
-            alias: "Toolkit".to_string(),
+            from: orbital_core_base::schema::NonEmptyText::lit("./toolkit.orb"),
+            alias: orbital_core_base::schema::NonEmptyText::lit("Toolkit"),
             config: None,
         }
     }
@@ -10105,8 +10130,8 @@ mod tests {
     fn refs_uses_decl() -> orbital_core_base::schema::UseDeclaration {
         orbital_core_base::schema::UseDeclaration {
             lazy: None,
-            from: "./refs.orb".to_string(),
-            alias: "Refs".to_string(),
+            from: orbital_core_base::schema::NonEmptyText::lit("./refs.orb"),
+            alias: orbital_core_base::schema::NonEmptyText::lit("Refs"),
             config: None,
         }
     }
@@ -10494,8 +10519,8 @@ mod tests {
             id: None,
             uses: Some(vec![orbital_core_base::schema::UseDeclaration {
                 lazy: None,
-                from: "./board.orb".to_string(),
-                alias: "Board".to_string(),
+                from: orbital_core_base::schema::NonEmptyText::lit("./board.orb"),
+                alias: orbital_core_base::schema::NonEmptyText::lit("Board"),
                 config: None,
             }]),
             expects: None,

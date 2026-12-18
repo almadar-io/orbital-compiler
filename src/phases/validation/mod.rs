@@ -572,8 +572,8 @@ fn collect_names(schema: &OrbitalSchema, ctx: &mut ValidationContext) {
     // Like an `expects page`, the path is known and the INIT payload belongs
     // to the behavior that owns it.
     for lazy in schema.lazy_pages.iter().flatten() {
-        ctx.page_paths.insert(lazy.path.clone());
-        ctx.page_init_payloads.entry(lazy.path.clone()).or_default();
+        ctx.page_paths.insert(lazy.path.to_string());
+        ctx.page_init_payloads.entry(lazy.path.to_string()).or_default();
     }
 
     ctx.entity_definitions = entity_definitions_of(schema);

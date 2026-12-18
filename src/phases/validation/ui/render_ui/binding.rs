@@ -1350,7 +1350,7 @@ mod array_into_record_tests {
             description: None,
             properties: None,
             type_when: None,
-            entity,
+            entity: entity.map(|e| orbital_core_base::schema::NonEmptyText::new(e).expect("entity name")),
             projected_from: None,
             items: None,
             relation: None,

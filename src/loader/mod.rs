@@ -1193,11 +1193,11 @@ impl ExternalOrbitalLoader {
     /// The program's locales: the ones it declares (an app's languages are its own; a used behavior's other
     /// languages are left out, owner 2026-12-01), else every loaded behavior's declared locales in first-seen
     /// order; `None` when neither the program nor any behavior declares any.
-    pub fn composed_locales(&self, root: Option<&[String]>) -> Option<Vec<String>> {
+    pub fn composed_locales(&self, root: Option<&[orbital_core_base::schema::NonEmptyText]>) -> Option<Vec<orbital_core_base::schema::NonEmptyText>> {
         if let Some(own) = root.filter(|own| !own.is_empty()) {
             return Some(own.to_vec());
         }
-        let mut out: Vec<String> = Vec::new();
+        let mut out: Vec<orbital_core_base::schema::NonEmptyText> = Vec::new();
         let mut declared = root.is_some();
         self.each_touched_schema(&mut |loaded| {
             if let Some(locales) = &loaded.schema.locales {
@@ -1295,7 +1295,7 @@ pub fn anchor_relative_uses(schema: &mut OrbitalSchema, file: &Path) {
         for decl in orbital.uses.iter_mut().flatten() {
             if decl.from.starts_with("./") || decl.from.starts_with("../") {
                 let mut anchored = PathBuf::new();
-                for component in dir.join(&decl.from).components() {
+                for component in dir.join(decl.from.as_str()).components() {
                     match component {
                         std::path::Component::ParentDir => {
                             anchored.pop();
@@ -1304,7 +1304,10 @@ pub fn anchor_relative_uses(schema: &mut OrbitalSchema, file: &Path) {
                         other => anchored.push(other),
                     }
                 }
-                decl.from = anchored.display().to_string();
+                decl.from = match orbital_core_base::schema::NonEmptyText::new(anchored.display().to_string()) {
+                    Ok(from) => from,
+                    Err(_) => continue,
+                };
             }
         }
     }

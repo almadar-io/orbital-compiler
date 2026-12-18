@@ -1029,7 +1029,7 @@ pub(crate) fn apply_post_subst_overrides_to_trait(
 ) -> Result<(), InlineError> {
     if let Some(new_listens) = listens {
         let delivered = |l: &orbital_core_base::schema::ListenDefinition| {
-            l.triggers.clone().unwrap_or_else(|| l.event.clone())
+            l.triggers.as_ref().unwrap_or(&l.event).to_string()
         };
         let keyed: Vec<String> = trait_def
             .listens
@@ -1092,7 +1092,7 @@ fn stamp_call_site_triggers(
             .iter()
             .flatten()
             .find(|ev| ev.key == trigger)
-            .and_then(|ev| ev.id.clone());
+            .and_then(|ev| ev.id.as_ref().and_then(|id| orbital_core_base::schema::NonEmptyText::new(id.clone()).ok()));
     }
 }
 
@@ -1662,7 +1662,7 @@ pub(crate) fn sibling_trait_refs_of(
                         .map(Vec::as_slice)
                         .unwrap_or_default();
                     let depends = listens.iter().any(|listen| {
-                        if !config_events.contains(&listen.event) {
+                        if !config_events.contains(listen.event.as_str()) {
                             return false;
                         }
                         match resolve_event_ref(listen.source.as_ref(), Some(&orbital.name), None) {
@@ -1877,7 +1877,7 @@ pub(crate) fn inline_traits(
             };
             listens.iter().filter_map(|listen| match &listen.source {
                 Some(orbital_core_base::schema::ListenSource::Trait { trait_name, .. }) => {
-                    Some((trait_name.clone(), listen.event.clone()))
+                    Some((trait_name.clone(), listen.event.to_string()))
                 }
                 _ => None,
             })
@@ -2095,11 +2095,7 @@ pub(crate) fn inline_traits(
                                 TraitReference::Inline(td) => ctx.trait_origin(td, &alias),
                                 _ => None,
                             };
-                            let provenance = SourceBehaviorMetadata {
-                                behavior: source_label,
-                                alias: alias.clone(),
-                                original_name: name.clone(),
-                            };
+                            let provenance = source_behavior_of(&source_label, &alias, &name)?;
                             match inlined {
                                 TraitReference::Inline(trait_def) => {
                                     let upstream_declaration =
@@ -2297,14 +2293,16 @@ pub(crate) fn inline_traits(
                                     let ref_config_arg = (!effective_ref_config.is_empty())
                                         .then_some(&effective_ref_config);
                                     let source_linked_entity = trait_def.linked_entity.clone();
+                                    let events_plain = events_override.as_ref().map(super::context::plain_text_map);
+                                    let fields_plain = fields_override.as_ref().map(super::context::plain_text_map);
                                     let knob_reads = apply_overrides_to_trait(
                                         &mut trait_def,
                                         linked_entity.as_ref(),
                                         entity_ids,
                                         ref_config_arg,
                                         name_override.as_deref(),
-                                        events_override.as_ref(),
-                                        fields_override.as_ref(),
+                                        events_plain.as_ref(),
+                                        fields_plain.as_ref(),
                                         ctx.defer_config_subst,
                                         recorder,
                                         Some(&ctx.get_types_for_trait_orbital(
@@ -2389,7 +2387,7 @@ pub(crate) fn inline_traits(
                                     // same timing 3-I's `linkedEntity` default
                                     // already relies on. That pass clears this
                                     // field after consuming it.
-                                    trait_def.type_args = type_args_override.clone();
+                                    trait_def.type_args = type_args_override.as_ref().map(super::context::plain_text_map);
                                     // Call-site `[client]`/`[server]` overrides the atom's declared dispatch.
                                     trait_def.dispatch =
                                         (*call_site_dispatch).or(trait_def.dispatch);
@@ -2409,7 +2407,7 @@ pub(crate) fn inline_traits(
                                             .filter(|(from, to)| {
                                                 from != to && !from.is_empty() && !to.is_empty()
                                             })
-                                            .map(|(from, to)| (from.clone(), to.clone()))
+                                            .map(|(from, to)| (from.to_string(), to.to_string()))
                                             .collect();
                                         if !pruned.is_empty() {
                                             event_renames_by_trait
@@ -2442,7 +2440,7 @@ pub(crate) fn inline_traits(
                                         local.trait_definition(&mut trait_def);
                                     }
                                     // The call-site `::` args are the composer's own names, never the behavior's.
-                                    trait_def.type_args = type_args_override.clone();
+                                    trait_def.type_args = type_args_override.as_ref().map(super::context::plain_text_map);
                                     trait_def.source_behavior = Some(provenance);
                                     trait_def.source_entity_definition =
                                         source_entity_def.map(|mut entity| {
@@ -2607,7 +2605,7 @@ pub(crate) fn inline_traits(
                 TraitReference::Inline(td) => td.source_behavior.as_ref().map(|sb| {
                     (
                         td.name.clone(),
-                        (sb.alias.clone(), sb.original_name.clone()),
+                        (sb.alias.to_string(), sb.original_name.to_string()),
                     )
                 }),
                 _ => None,
@@ -2709,7 +2707,7 @@ pub(crate) fn inline_traits(
                         td.source_behavior
                             .as_ref()
                             .filter(|sb| sb.alias == alias)
-                            .map(|sb| sb.original_name.clone())
+                            .map(|sb| sb.original_name.to_string())
                             .unwrap_or_else(|| td.name.clone()),
                     ),
                     _ => None,
@@ -2788,11 +2786,7 @@ pub(crate) fn inline_traits(
             // Provenance + source entity, mirroring the main ref path so Studio
             // and the mock generator treat the pulled sibling like any ref.
             if let Ok(entry) = ctx.get_entry(&alias) {
-                sibling_def.source_behavior = Some(SourceBehaviorMetadata {
-                    behavior: entry.source_label.clone(),
-                    alias: alias.clone(),
-                    original_name: sibling_name.clone(),
-                });
+                sibling_def.source_behavior = Some(source_behavior_of(&entry.source_label, &alias, &sibling_name)?);
             }
             // Sibling pulls come from an `@trait.<Sibling>` string literal in
             // render-ui — there is no ref object here, so no `ref_id` to try.
@@ -2977,8 +2971,10 @@ pub(crate) fn inline_traits(
                         };
                         if let Some(source_name) = source_name {
                             if let Some(subs) = event_renames_by_trait.get(source_name.as_str()) {
-                                if let Some(new_event) = subs.get(&listen.event) {
-                                    listen.event = new_event.clone();
+                                if let Some(new_event) = subs.get(listen.event.as_str()) {
+                                    if let Ok(new_event) = orbital_core_base::schema::NonEmptyText::new(new_event.clone()) {
+                                        listen.event = new_event;
+                                    }
                                 }
                             }
                         }
@@ -3196,7 +3192,7 @@ mod entity_id_reader_tests {
             listens: None,
             state_machine: StateMachine {
                 states: vec![StateDefinition {
-                    name: "s".to_string(),
+                    name: orbital_core_base::schema::NonEmptyText::lit("s"),
                     is_initial: Some(true),
                     is_terminal: None,
                     description: None,
@@ -3367,7 +3363,7 @@ mod entity_id_reader_tests {
             listens: None,
             state_machine: StateMachine {
                 states: vec![StateDefinition {
-                    name: "idle".to_string(),
+                    name: orbital_core_base::schema::NonEmptyText::lit("idle"),
                     is_initial: Some(true),
                     is_terminal: None,
                     description: None,
@@ -4813,4 +4809,16 @@ mod call_site_listen_tests {
             Some("LivePlanner")
         );
     }
+}
+
+fn source_behavior_of(behavior: &str, alias: &str, original_name: &str) -> Result<SourceBehaviorMetadata, InlineError> {
+    let text = |value: &str, what: &str| {
+        orbital_core_base::schema::NonEmptyText::new(value.to_string())
+            .map_err(|e| InlineError::InvalidReference(format!("source behavior {what}: {e}")))
+    };
+    Ok(SourceBehaviorMetadata {
+        behavior: text(behavior, "behavior")?,
+        alias: text(alias, "alias")?,
+        original_name: text(original_name, "original name")?,
+    })
 }

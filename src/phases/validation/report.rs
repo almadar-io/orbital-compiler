@@ -321,7 +321,7 @@ fn used_secret_findings(session: &InlineSession) -> Vec<Finding> {
 /// The `ORB_I18N_*` rules over a program's own `i18n/t` calls and its catalogs.
 fn catalog_findings(schema: &OrbitalSchema, path: &Path) -> Vec<Finding> {
     use orbital_core_base::messages::{check_catalogs, CatalogIssue};
-    let declared = schema.locales.clone().unwrap_or_default();
+    let declared: Vec<String> = schema.locales.iter().flatten().map(ToString::to_string).collect();
     let mut catalogs = std::collections::BTreeMap::new();
     let mut issues = Vec::new();
     let carried = schema.messages.as_ref();
@@ -354,7 +354,7 @@ fn catalog_findings(schema: &OrbitalSchema, path: &Path) -> Vec<Finding> {
         return Vec::new();
     };
     let knob_keys = orbital_core_base::messages::config_message_keys(schema);
-    issues.extend(check_catalogs(&program, &knob_keys, &schema.name, schema.locales.as_deref(), &catalogs));
+    issues.extend(check_catalogs(&program, &knob_keys, &schema.name, schema.locales.is_some().then_some(declared.as_slice()), &catalogs));
     issues
         .into_iter()
         .map(|issue| Finding::new(issue.code().to_string(), "locales".to_string(), issue.message(), None))

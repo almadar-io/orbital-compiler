@@ -860,7 +860,7 @@ mod render_ui_pattern_contract_reference_tests {
             listens: None,
             state_machine: StateMachine {
                 states: vec![StateDefinition {
-                    name: "idle".to_string(),
+                    name: orbital_core_base::schema::NonEmptyText::lit("idle"),
                     is_initial: Some(true),
                     is_terminal: None,
                     description: None,

@@ -9,7 +9,7 @@
 use super::compose_behaviors::ComposeError;
 use std::sync::Arc;
 use orbital_core_base::schema::{
-    EmitDefinition, EventScope, ListenDefinition, Orbital, TraitDefinition, TraitReference,
+    EmitDefinition, EventScope, ListenDefinition, NonEmptyText, Orbital, TraitDefinition, TraitReference,
 };
 use serde::{Deserialize, Serialize};
 
@@ -123,9 +123,13 @@ pub fn apply_event_wiring(
             }
             let listens = target_trait.listens.as_mut().expect("just initialized");
             if !has_listen(listens, &entry.event, &entry.triggers) {
+                let text = |value: &str, field: &str| {
+                    NonEmptyText::new(value.to_string())
+                        .map_err(|e| ComposeError::InvalidArgument(format!("event wiring `{field}`: {e}")))
+                };
                 listens.push(ListenDefinition {
-                    event: entry.event.clone(),
-                    triggers: Some(entry.triggers.clone()),
+                    event: text(&entry.event, "event")?,
+                    triggers: Some(text(&entry.triggers, "triggers")?),
                     scope: Some(EventScope::External),
                     description: None,
                     synonyms: None,

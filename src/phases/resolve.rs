@@ -190,7 +190,7 @@ impl<'a> Resolver<'a> {
             .clone()
             .unwrap_or_else(|| "1.0.0".to_string());
         let mut module = OirModule::new(&self.schema.name, version);
-        module.locales = self.schema.locales.clone().unwrap_or_default();
+        module.locales = self.schema.locales.iter().flatten().map(ToString::to_string).collect();
         module.site = self.schema.site.clone();
         module.sign_up = self.schema.sign_up;
         module.description = self.schema.description.clone();
@@ -399,7 +399,7 @@ use orbital_core_base::schema::types::NavEntry;
 fn theme_data_key(theme: &ThemeRef) -> String {
     match theme {
         ThemeRef::Reference(name) => name.clone(),
-        ThemeRef::Inline(def) => def.name.clone(),
+        ThemeRef::Inline(def) => def.name.to_string(),
     }
 }
 
@@ -1098,9 +1098,9 @@ impl<'a> Resolver<'a> {
         for state in &sm.states {
             let is_initial = initial_state_name == Some(&state.name);
             let mut oir_state = if is_initial {
-                OirState::initial(&state.name)
+                OirState::initial(state.name.as_str())
             } else {
-                OirState::new(&state.name)
+                OirState::new(state.name.as_str())
             };
             oir_state.time_bound_ms = state.time_bound_ms;
             oir_trait.states.push(oir_state);
@@ -1213,8 +1213,8 @@ impl<'a> Resolver<'a> {
         if let Some(listens) = &trait_def.listens {
             for listen in listens {
                 // triggers defaults to the event name if not specified
-                let triggers = listen.triggers.as_deref().unwrap_or(&listen.event);
-                let mut oir = OirListener::new(&listen.event, triggers);
+                let triggers = listen.triggers.as_deref().unwrap_or(listen.event.as_str());
+                let mut oir = OirListener::new(listen.event.as_str(), triggers);
                 // Map the structured ListenSource into the OIR's source_* fields
                 // so the codegen can emit source-filtered `eventBus.on(…)` hooks.
                 if let Some(src) = &listen.source {
@@ -1425,7 +1425,7 @@ impl<'a> Resolver<'a> {
             }
         };
 
-        let mut oir_tick = OirTick::new(&tick.name, interval);
+        let mut oir_tick = OirTick::new(tick.name.as_str(), interval);
         oir_tick.background = tick.background;
         oir_tick.while_visible = tick.while_visible;
         oir_tick.applies_to = tick.applies_to.clone().unwrap_or_default();
@@ -1451,9 +1451,9 @@ impl<'a> Resolver<'a> {
         oir_page.label = page.label.clone();
         oir_page.access = page.access;
         oir_page.indexing = page.indexing;
-        oir_page.source_page = page.source_page.clone();
-        oir_page.translation_of = page.translation_of.clone();
-        oir_page.image = page.image.clone();
+        oir_page.source_page = page.source_page.as_ref().map(ToString::to_string);
+        oir_page.translation_of = page.translation_of.as_ref().map(ToString::to_string);
+        oir_page.image = page.image.as_ref().map(ToString::to_string);
         oir_page.is_initial = page.is_initial == Some(true);
         oir_page.is_not_found = page.is_not_found == Some(true);
         oir_page.title = page.title.clone();
@@ -2326,7 +2326,7 @@ mod tests {
                 relation: None,
             }]).into()),
             type_when: None,
-            entity: Some("Note".to_string()),
+            entity: Some(orbital_core_base::schema::NonEmptyText::lit("Note")),
             projected_from: None,
             relation: None,
             items: None,
@@ -2384,7 +2384,7 @@ mod tests {
                 relation: None,
             }]).into()),
             type_when: None,
-            entity: Some("Ghost".to_string()),
+            entity: Some(orbital_core_base::schema::NonEmptyText::lit("Ghost")),
             projected_from: None,
             relation: None,
             items: None,
@@ -3426,7 +3426,7 @@ mod tests {
         interval: orbital_core_base::schema::StringOrNumber,
     ) -> orbital_core_base::schema::TickDefinition {
         orbital_core_base::schema::TickDefinition {
-            name: "testTick".to_string(),
+            name: orbital_core_base::schema::NonEmptyText::lit("testTick"),
             interval: Some(interval),
             at: None,
             guard: None,

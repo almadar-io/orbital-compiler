@@ -5,7 +5,7 @@
 
 use super::inline::InlineError;
 use super::{resolve_schema_with_inline, CompileResult, CompilerOptions};
-use orbital_core_base::schema::{LazyPage, LazyTrait, Orbital, OrbitalSchema, PageRef, TraitReference};
+use orbital_core_base::schema::{LazyPage, LazyTrait, NonEmptyText, Orbital, OrbitalSchema, PageRef, TraitReference};
 use std::path::Path;
 
 /// One `uses lazy` orbital of a program, recorded before the program resolves.
@@ -326,39 +326,48 @@ fn store_lazy(lazy: &mut [ResolvedLazy], options: &CompilerOptions, source_path:
 
 /// Records the pages of a resolved lazy behavior on its importer.
 pub fn record_lazy_pages(importer: &mut OrbitalSchema, plan: &LazyPlan, resolved: &OrbitalSchema) -> Result<(), InlineError> {
-    let links = crate::phases::validation::page::reachability_targets(resolved);
-    let traits: Vec<LazyTrait> = resolved
-        .orbitals
+    let text = |value: &str, what: &str| {
+        NonEmptyText::new(value.to_string()).map_err(|e| InlineError::InvalidReference(format!("lazy {what}: {e}")))
+    };
+    let links = crate::phases::validation::page::reachability_targets(resolved)
         .iter()
-        .flat_map(|o| o.traits.iter())
-        .filter_map(|t| match t {
-            TraitReference::Inline(def) => Some(LazyTrait {
-                name: def.name.clone(),
-                dispatch_mode: def.dispatch_mode(None, &orbital_core_base::runs_on::Residence::none()),
-                listens: def.listens.iter().flat_map(|l| l.iter()).cloned().collect(),
-                background_ticks: def.ticks_in_background_at_rest(),
-            }),
-            _ => None,
-        })
-        .collect();
-    let pages: Vec<LazyPage> = resolved
-        .orbitals
-        .iter()
-        .flat_map(|o| o.pages.iter().flatten())
-        .filter_map(|p| match p {
-            PageRef::Inline(def) => Some(LazyPage {
-                path: def.path.clone(),
-                orbital: plan.orbital.clone(),
-                orb_ref: plan.orb_ref.clone(),
-                links: links.clone(),
-                protocol: def.protocol.clone(),
-                after: plan.after.clone(),
-                places: def.traits.iter().flatten().filter_map(|t| t.trait_name().map(str::to_string)).collect(),
-                traits: traits.clone(),
-            }),
-            _ => None,
-        })
-        .collect();
+        .map(|link| text(link, "link"))
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut traits: Vec<LazyTrait> = Vec::new();
+    for def in resolved.orbitals.iter().flat_map(|o| o.traits.iter()).filter_map(|t| match t {
+        TraitReference::Inline(def) => Some(def),
+        _ => None,
+    }) {
+        traits.push(LazyTrait {
+            name: text(&def.name, "trait name")?,
+            dispatch_mode: def.dispatch_mode(None, &orbital_core_base::runs_on::Residence::none()),
+            listens: def.listens.iter().flat_map(|l| l.iter()).cloned().collect(),
+            background_ticks: def.ticks_in_background_at_rest(),
+        });
+    }
+    let orbital = text(&plan.orbital, "orbital")?;
+    let orb_ref = text(&plan.orb_ref, "orb_ref")?;
+    let after = plan.after.as_deref().map(|after| text(after, "after")).transpose()?;
+    let mut pages: Vec<LazyPage> = Vec::new();
+    for def in resolved.orbitals.iter().flat_map(|o| o.pages.iter().flatten()).filter_map(|p| match p {
+        PageRef::Inline(def) => Some(def),
+        _ => None,
+    }) {
+        let mut places = Vec::new();
+        for place in def.traits.iter().flatten().filter_map(|t| t.trait_name()) {
+            places.push(text(place, "place")?);
+        }
+        pages.push(LazyPage {
+            path: text(&def.path, "path")?,
+            orbital: orbital.clone(),
+            orb_ref: orb_ref.clone(),
+            links: links.clone(),
+            protocol: def.protocol.clone(),
+            after: after.clone(),
+            places,
+            traits: traits.clone(),
+        });
+    }
     if pages.is_empty() {
         return Err(InlineError::LazyNoPages { orbital: plan.orbital.clone() });
     }
@@ -407,8 +416,8 @@ fn prelower_lazy_imports(schema: &OrbitalSchema, plan: &[LazyPlan], inline: &sup
     for orbital in schema.orbitals.iter().filter(|o| plan.iter().any(|p| p.orbital == o.name)) {
         let alias = reference_alias(orbital).unwrap_or_default();
         for u in orbital.uses.iter().flatten().filter(|u| u.alias == alias) {
-            if !imports.contains(&u.from) {
-                imports.push(u.from.clone());
+            if !imports.iter().any(|import| import == u.from.as_str()) {
+                imports.push(u.from.to_string());
             }
         }
     }

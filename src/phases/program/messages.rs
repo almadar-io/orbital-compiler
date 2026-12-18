@@ -25,7 +25,7 @@ pub fn merged_catalogs(
             let file = program_dir
                 .join(dir)
                 .join("locales")
-                .join(locale)
+                .join(locale.as_str())
                 .join(format!("{name}.json"));
             let text = match orbital_core_base::read_set::read_to_string(&file) {
                 Ok(text) => text,
@@ -38,7 +38,7 @@ pub fn merged_catalogs(
                 merged.insert(format!("{name}{NAMESPACE_SEPARATOR}{key}"), message);
             }
         }
-        out.insert(locale.clone(), merged);
+        out.insert(locale.to_string(), merged);
     }
     Ok(out)
 }
@@ -67,7 +67,7 @@ mod tests {
     fn program(locales: Option<Vec<&str>>, sources: &[(&str, &str)]) -> OrbitalSchema {
         let mut schema: OrbitalSchema =
             from_json_value(&serde_json::json!({ "name": "site", "orbitals": [] })).unwrap();
-        schema.locales = locales.map(|l| l.into_iter().map(String::from).collect());
+        schema.locales = locales.map(|l| l.into_iter().map(|locale| orbital_core_base::schema::NonEmptyText::new(locale.to_string()).expect("locale")).collect());
         schema.metadata = Some(SchemaMetadata {
             message_sources: Some(
                 sources

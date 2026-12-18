@@ -963,9 +963,9 @@ mod tests {
         // identity shape, even though `name` exists on the default shape.
         let mut t = empty_trait("T", None);
         t.source_behavior = Some(orbital_core_base::schema::SourceBehaviorMetadata {
-            behavior: "std-browse".to_string(),
-            alias: "Browse".to_string(),
-            original_name: "BrowseList".to_string(),
+            behavior: orbital_core_base::schema::NonEmptyText::lit("std-browse"),
+            alias: orbital_core_base::schema::NonEmptyText::lit("Browse"),
+            original_name: orbital_core_base::schema::NonEmptyText::lit("BrowseList"),
         });
         let entities: HashMap<String, EntityDefinition> = HashMap::new();
         let ctx = BindingContext {
@@ -1011,6 +1011,7 @@ mod tests {
             BindingType::Unknown
         );
     }
+
 
     #[test]
     fn resolves_default_operator_coalesce() {

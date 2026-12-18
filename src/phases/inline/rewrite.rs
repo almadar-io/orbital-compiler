@@ -2732,8 +2732,8 @@ pub(crate) fn rewrite_payload_entity_refs(
         for field in fields.iter_mut() {
             field.field_type = rewrite_entity_in_type_string(&field.field_type, entity_subs);
             if let Some(entity) = field.entity.as_ref() {
-                if let Some(renamed) = entity_subs.get(entity) {
-                    field.entity = Some(renamed.clone());
+                if let Some(renamed) = entity_subs.get(entity.as_str()) {
+                    field.entity = entity_text(renamed).or(field.entity.take());
                 }
             }
             if let Some(projection) = field.projected_from.as_mut() {
@@ -3010,8 +3010,8 @@ pub(crate) fn try_resolve_type_param_sentinels(
     let mut subs: HashMap<String, ParamSub> = HashMap::new();
     let mut declared_names: HashSet<String> = HashSet::new();
     for p in &declared {
-        declared_names.insert(p.name.clone());
-        let arg_value = type_args.as_ref().and_then(|m| m.get(&p.name));
+        declared_names.insert(p.name.to_string());
+        let arg_value = type_args.as_ref().and_then(|m| m.get(p.name.as_str()));
         let sub = match arg_value {
             Some(v) => resolve_type_arg_value(v, entities_by_name, types_by_name),
             None => p
@@ -3021,7 +3021,7 @@ pub(crate) fn try_resolve_type_param_sentinels(
                 .or_else(|| (p.kind == "Entity").then(|| entity_def.map(|e| ParamSub::Entity(e.clone()))).flatten()),
         };
         if let Some(sub) = sub {
-            subs.insert(p.name.clone(), sub);
+            subs.insert(p.name.to_string(), sub);
         }
     }
     let mut changed = false;
@@ -3573,7 +3573,7 @@ fn resolve_sentinel_fields(
     let mut changed = false;
     for field in fields.iter_mut() {
         if matches!(field.field_type.as_str(), "object" | "[object]")
-            && resolve_payload_entity_schema(
+            && resolve_field_entity_schema(
                 &mut field.entity,
                 &mut field.properties,
                 entities_by_name,
@@ -3623,7 +3623,7 @@ fn resolve_sentinel_fields(
                 // outer `-> Entity` rebind) picks it up for free through
                 // the SAME `rewrite_payload_entity_refs` walk that already
                 // renames the literal-annotation marker.
-                field.entity = Some(entity.name.clone());
+                field.entity = entity_text(&entity.name);
                 field.items = None;
                 changed = true;
             }
@@ -3662,7 +3662,7 @@ fn resolve_sentinel_fields(
                         // Same class as the `@entity` self-ref stamp above —
                         // an Entity-kind type-param substitution flattens to
                         // `object`/`[object]` too and needs the SAME marker.
-                        field.entity = Some(entity.name.clone());
+                        field.entity = entity_text(&entity.name);
                         field.items = None;
                     }
                     ParamSub::Struct(_, alias) => {
@@ -3717,7 +3717,7 @@ fn resolve_sentinel_fields(
                     "object".to_string()
                 };
                 field.properties = Some(entity_fields_to_payload_fields(entity).into());
-                field.entity = Some(entity.name.clone());
+                field.entity = entity_text(&entity.name);
                 field.items = None;
                 changed = true;
             }
@@ -3908,8 +3908,8 @@ impl EventScopeRenames {
         self.renamed_from.insert(from.to_string());
     }
 
-    fn to_for(&self, id: Option<&String>) -> Option<&String> {
-        id.and_then(|id| self.to_by_id.get(id))
+    fn to_for<T: AsRef<str>>(&self, id: Option<&T>) -> Option<&String> {
+        id.and_then(|id| self.to_by_id.get(id.as_ref()))
     }
 }
 
@@ -3989,11 +3989,13 @@ pub(crate) fn rewrite_trait_event_fields(
                 };
                 if event_in_scope {
                     if let Some(to) = scope.to_for(listen.event_id.as_ref()) {
-                        listen.event = to.clone();
+                        if let Ok(to) = orbital_core_base::schema::NonEmptyText::new(to.clone()) {
+                            listen.event = to;
+                        }
                     }
                 }
                 if let Some(to) = scope.to_for(listen.triggers_id.as_ref()) {
-                    listen.triggers = Some(to.clone());
+                    listen.triggers = orbital_core_base::schema::NonEmptyText::new(to.clone()).ok().or(listen.triggers.take());
                 }
             }
         });
@@ -6323,8 +6325,8 @@ mod payload_entity_marker_tests {
         use orbital_core_base::ir::OirType;
         let mut td = generic_trait(json!({}));
         td.type_params = Some(vec![orbital_core_base::schema::TraitTypeParamDef {
-            name: "e".to_string(),
-            kind: "Type".to_string(),
+            name: orbital_core_base::schema::NonEmptyText::lit("e"),
+            kind: orbital_core_base::schema::NonEmptyText::lit("Type"),
             default: None,
         }]);
         resolve_type_param_sentinels(
@@ -6349,8 +6351,8 @@ mod payload_entity_marker_tests {
             { "name": "rows", "type": "[$r]", "items": { "name": "", "type": "$r" } }
         ]));
         td.type_params = Some(vec![orbital_core_base::schema::TraitTypeParamDef {
-            name: "r".to_string(),
-            kind: "Entity".to_string(),
+            name: orbital_core_base::schema::NonEmptyText::lit("r"),
+            kind: orbital_core_base::schema::NonEmptyText::lit("Entity"),
             default: None,
         }]);
         let note = entity_fixture("Note");
@@ -6373,9 +6375,9 @@ mod payload_entity_marker_tests {
         let make = |default: Option<&str>| {
             let mut td = trait_with_payload_fields(json!([{ "name": "request", "type": "$r" }]));
             td.type_params = Some(vec![orbital_core_base::schema::TraitTypeParamDef {
-                name: "r".to_string(),
-                kind: "Entity".to_string(),
-                default: default.map(str::to_string),
+                name: orbital_core_base::schema::NonEmptyText::lit("r"),
+                kind: orbital_core_base::schema::NonEmptyText::lit("Entity"),
+                default: default.map(|d| orbital_core_base::schema::NonEmptyText::new(d.to_string()).expect("default")),
             }]);
             td
         };
@@ -7203,4 +7205,23 @@ mod unchanged_rewrite_tests {
         assert!(copy.emits.is_none() && copy.listens.is_none());
         assert!(!orbital_core_base::value::Shared::ptr_eq(&source.state_machine, &copy.state_machine));
     }
+}
+
+fn entity_text(name: &str) -> Option<orbital_core_base::schema::NonEmptyText> {
+    orbital_core_base::schema::NonEmptyText::new(name.to_string()).ok()
+}
+
+fn resolve_field_entity_schema(
+    field_entity: &mut Option<orbital_core_base::schema::NonEmptyText>,
+    payload_schema: &mut Option<orbital_core_base::value::Shared<Vec<PayloadField>>>,
+    entities_by_name: &HashMap<String, EntityDefinition>,
+    entity_def: Option<&EntityDefinition>,
+    subs: &HashMap<String, ParamSub>,
+    declared_names: &HashSet<String>,
+    explicit_args: Option<&orbital_core_base::collections::IndexMap<String, String>>,
+) -> bool {
+    let mut slot = field_entity.as_ref().map(ToString::to_string);
+    let resolved = resolve_payload_entity_schema(&mut slot, payload_schema, entities_by_name, entity_def, subs, declared_names, explicit_args);
+    *field_entity = slot.and_then(|name| entity_text(&name));
+    resolved
 }

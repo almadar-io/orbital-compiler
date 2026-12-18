@@ -111,7 +111,7 @@ fn a_pages_remap_keeps_every_modifier() {
     let me = page(&schema, "/me");
     assert_eq!(me.access, Some(PageAccess::Authenticated));
     assert_eq!(me.indexing, Some(PageIndexing::Noindex));
-    assert_eq!(me.title, Some(PageMeta::message("up:meta.account")));
+    assert_eq!(me.title, Some(PageMeta::message(orbital_core_base::schema::NonEmptyText::lit("up:meta.account"))));
     let about = page(&schema, "/about-us");
     assert_eq!(
         about.description,
@@ -177,7 +177,7 @@ fn the_oir_carries_page_modifiers_and_site() {
         .find(|p| p.path == "/account")
         .expect("account page");
     assert_eq!(account.access, Some(PageAccess::Authenticated));
-    assert_eq!(account.title, Some(PageMeta::message("up:meta.account")));
+    assert_eq!(account.title, Some(PageMeta::message(orbital_core_base::schema::NonEmptyText::lit("up:meta.account"))));
     let site = module.site.expect("site");
     assert_eq!(site.origin.as_deref(), Some("https://example.org"));
     assert_eq!(site.sign_in.as_deref(), Some("/login"));
@@ -303,7 +303,7 @@ fn a_pages_remap_entry_declares_the_pages_nav_entry() {
     assert_eq!(me.icon.as_deref(), Some("user"));
     assert_eq!(
         me.roles,
-        Some(vec!["owner".to_string(), "manager".to_string()])
+        Some(vec![orbital_core_base::schema::NonEmptyText::lit("owner"), orbital_core_base::schema::NonEmptyText::lit("manager")])
     );
     // control: an entry without a nav declaration leaves its page out of the nav
     assert_eq!(page(&schema, "/about").label, None);
@@ -317,7 +317,7 @@ fn a_page_reference_declares_its_nav_entry() {
     .expect("inline");
     let team = page(&schema, "/team");
     assert_eq!(team.label.as_deref(), Some("Team"));
-    assert_eq!(team.roles, Some(vec!["staff".to_string()]));
+    assert_eq!(team.roles, Some(vec![orbital_core_base::schema::NonEmptyText::lit("staff")]));
     assert_eq!(team.icon, None);
 }
 
@@ -483,7 +483,7 @@ fn an_imports_roles_remap_carries_an_upstream_pages_nav_roles() {
     );
     assert_eq!(
         page(&schema, "/account").roles,
-        Some(vec!["owner".to_string(), "manager".to_string(), "viewer".to_string()])
+        Some(vec![orbital_core_base::schema::NonEmptyText::lit("owner"), orbital_core_base::schema::NonEmptyText::lit("manager"), orbital_core_base::schema::NonEmptyText::lit("viewer")])
     );
 }
 
@@ -492,7 +492,7 @@ fn control_without_a_roles_remap_the_nav_roles_stay_the_upstreams() {
     let schema = inline_over_roled_upstream(r#"{ "ref": "Up.orbitals.AccountOrbital" }"#);
     assert_eq!(
         page(&schema, "/account").roles,
-        Some(vec!["approver".to_string(), "viewer".to_string()])
+        Some(vec![orbital_core_base::schema::NonEmptyText::lit("approver"), orbital_core_base::schema::NonEmptyText::lit("viewer")])
     );
 }
 
@@ -501,5 +501,5 @@ fn control_nav_roles_the_import_declares_itself_are_never_remapped() {
     let schema = inline_over_roled_upstream(
         r#"{ "ref": "Up.orbitals.AccountOrbital", "pages": { "/account": "/me" }, "roles": { "staff": ["owner"] }, "pageModifiers": { "/account": { "label": "Me", "roles": ["staff"] } } }"#,
     );
-    assert_eq!(page(&schema, "/me").roles, Some(vec!["staff".to_string()]));
+    assert_eq!(page(&schema, "/me").roles, Some(vec![orbital_core_base::schema::NonEmptyText::lit("staff")]));
 }

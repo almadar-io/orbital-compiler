@@ -771,7 +771,7 @@ fn rebound_row_fields(borrows_task: bool) -> (Option<String>, Vec<String>) {
             _ => None,
         })
         .expect("TaskRows.Loaded.data");
-    (field.entity.clone(), field.properties.iter().flatten().map(|p| p.name.clone()).collect())
+    (field.entity.as_ref().map(|e| e.to_string()), field.properties.iter().flatten().map(|p| p.name.clone()).collect())
 }
 
 #[test]

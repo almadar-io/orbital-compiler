@@ -21,7 +21,7 @@
 
 use orbital_core_base::json_value::{from_json_value};
 use orbital_core_base::schema::{
-    ConfigField, EntityRef, ExpectDeclaration, FieldDefinition, FieldType, OrbitalSchema,
+    ConfigField, EntityRef, ExpectDeclaration, FieldDefinition, FieldType, NonEmptyText, OrbitalSchema,
     PayloadField, SExpression, TraitReference,
 };
 use std::sync::Arc;
@@ -553,6 +553,9 @@ pub(crate) fn payload_field_of(f: &FieldDefinition) -> PayloadField {
 /// `object` / `[object]`, the row's fields in `properties`, and the `entity`
 /// marker naming the row (its only surviving identity once flattened).
 fn substitute_entity_sentinel(fields: &mut [PayloadField], row: &[PayloadField], entity: &str) {
+    let Ok(entity) = NonEmptyText::new(entity.to_string()) else {
+        return;
+    };
     for f in fields.iter_mut() {
         let shape = match f.field_type.as_str() {
             "@entity" => "object",
@@ -561,7 +564,7 @@ fn substitute_entity_sentinel(fields: &mut [PayloadField], row: &[PayloadField],
         };
         f.field_type = shape.to_string();
         f.properties = Some((row.to_vec()).into());
-        f.entity = Some(entity.to_string());
+        f.entity = Some(entity.clone());
         f.items = None;
     }
 }
@@ -590,6 +593,9 @@ fn substitute_named_entity_sentinels(
             continue;
         };
         let Some((row, entity)) = resolve(knob) else {
+            continue;
+        };
+        let Ok(entity) = NonEmptyText::new(entity) else {
             continue;
         };
         f.field_type = shape.to_string();

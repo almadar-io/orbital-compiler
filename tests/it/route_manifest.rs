@@ -13,10 +13,10 @@ fn module() -> OirModule {
     let mut home = OirPage::new("HomeEN", "/");
     home.access = Some(PageAccess::Public);
     home.indexing = Some(PageIndexing::Index);
-    home.title = Some(PageMeta::message("site:meta.home"));
+    home.title = Some(PageMeta::message(orbital_core_base::schema::NonEmptyText::lit("site:meta.home")));
     home.description = Some(PageMeta::Literal("Plain".into()));
     let mut home_ar = OirPage::new("HomeAR", "/ar");
-    home_ar.title = Some(PageMeta::message("site:meta.home"));
+    home_ar.title = Some(PageMeta::message(orbital_core_base::schema::NonEmptyText::lit("site:meta.home")));
     m.pages = vec![home, home_ar, OirPage::new("Docs", "/docs")];
     m.site = Some(SiteMeta {
         origin: Some("https://example.org".into()),
@@ -238,7 +238,10 @@ mod stamped_heads {
     use orbital_core_base::schema::types::{OrbitalSchema, PageRef};
 
     fn alt(locale: &str, path: &str) -> LocaleAlternate {
-        LocaleAlternate { locale: locale.into(), path: path.into() }
+        LocaleAlternate {
+            locale: orbital_core_base::schema::NonEmptyText::new(locale.to_string()).expect("locale"),
+            path: orbital_core_base::schema::NonEmptyText::new(path.to_string()).expect("path"),
+        }
     }
 
     fn schema(pages: &[&str]) -> OrbitalSchema {
@@ -332,7 +335,7 @@ mod share_image {
         home.access = Some(PageAccess::Public);
         home.image = page_image.map(str::to_string);
         m.pages = vec![home];
-        m.site = Some(SiteMeta { origin: origin.map(str::to_string), image: image.map(str::to_string), ..SiteMeta::default() });
+        m.site = Some(SiteMeta { origin: origin.map(str::to_string), image: image.map(|i| orbital_core_base::schema::NonEmptyText::new(i.to_string()).expect("image")), ..SiteMeta::default() });
         m
     }
 

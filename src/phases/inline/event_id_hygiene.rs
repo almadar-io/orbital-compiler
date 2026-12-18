@@ -282,7 +282,7 @@ fn uniquify_orbital(
             if let Some(listens) = td.listens.as_mut() {
                 listens.edit(|listens| {
                     for l in listens.iter_mut() {
-                        reresolve(&mut l.event_id, Some(&l.event), &colliding, &key_to_id);
+                        reresolve(&mut l.event_id, Some(l.event.as_str()), &colliding, &key_to_id);
                         reresolve(
                             &mut l.triggers_id,
                             l.triggers.as_deref(),
@@ -300,23 +300,46 @@ fn uniquify_orbital(
     });
 }
 
-fn swap_id(slot: &mut Option<String>, subs: &orbital_core_base::collections::IndexMap<String, String>) {
+pub(super) trait IdSlot: Sized {
+    fn id(&self) -> &str;
+    fn make(text: &str) -> Option<Self>;
+}
+
+impl IdSlot for String {
+    fn id(&self) -> &str {
+        self
+    }
+    fn make(text: &str) -> Option<Self> {
+        Some(text.to_string())
+    }
+}
+
+impl IdSlot for orbital_core_base::schema::NonEmptyText {
+    fn id(&self) -> &str {
+        self.as_str()
+    }
+    fn make(text: &str) -> Option<Self> {
+        Self::new(text.to_string()).ok()
+    }
+}
+
+fn swap_id<T: IdSlot>(slot: &mut Option<T>, subs: &orbital_core_base::collections::IndexMap<String, String>) {
     if let Some(id) = slot.as_ref() {
-        if let Some(new) = subs.get(id) {
-            *slot = Some(new.clone());
+        if let Some(new) = subs.get(id.id()).and_then(|new| T::make(new)) {
+            *slot = Some(new);
         }
     }
 }
 
-fn reresolve(
-    slot: &mut Option<String>,
+fn reresolve<T: IdSlot>(
+    slot: &mut Option<T>,
     name: Option<&str>,
     retired: &HashSet<String>,
     key_to_id: &orbital_core_base::collections::IndexMap<String, String>,
 ) {
     if let Some(id) = slot.as_ref() {
-        if retired.contains(id) {
-            *slot = name.and_then(|n| key_to_id.get(n).cloned());
+        if retired.contains(id.id()) {
+            *slot = name.and_then(|n| key_to_id.get(n).and_then(|id| T::make(id)));
         }
     }
 }

@@ -5,7 +5,7 @@ use std::sync::Arc;
 use super::rewrite::{rewrite_identifiers, stale_entity_rebind_subs};
 use super::InlineError;
 use orbital_core_base::schema::{
-    ConfigField, PageAccess, PageDefinition, PageModifiers, PageRef, PageRefObject, TraitReference,
+    ConfigField, NonEmptyText, PageAccess, PageDefinition, PageModifiers, PageRef, PageRefObject, TraitReference,
 };
 
 /// An import's explicit page modifiers over the upstream page's: each declared
@@ -219,7 +219,10 @@ pub(crate) fn inline_pages(
                                 // replaces the page's trait list entirely.
                                 if let PageRef::Inline(mut page_def) = inlined {
                                     page_def.source_page =
-                                        page_def.source_page.take().or_else(|| page_def.id.clone());
+                                        page_def
+                            .source_page
+                            .take()
+                            .or_else(|| page_def.id.clone().and_then(|id| NonEmptyText::new(id).ok()));
                                     apply_overrides_to_page(&mut page_def, obj)?;
                                     result.push(PageRef::Inline(page_def));
                                 } else {

@@ -145,7 +145,7 @@ fn schema_for_f1(strict_target_event: &str) -> OrbitalSchema {
         description: None,
         state_machine: StateMachine {
             states: vec![StateDefinition {
-                name: "idle".to_string(),
+                name: orbital_core_base::schema::NonEmptyText::lit("idle"),
                 is_initial: Some(true),
                 is_terminal: None,
                 description: None,

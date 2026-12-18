@@ -2900,7 +2900,7 @@ mod reference_binding_type_tests {
         // `count : number` bound to a knob declared `string`, no pattern-prop
         // site in the tree — falls back to the collapsed declared type, which
         // genuinely disagrees.
-        let result = run(&entity_trait_schema("string", "@entity.count", "[]"));
+        let result = run(&entity_trait_schema("string", "@entity.count", ""));
         let errs = mismatch_errors(&result);
         assert_eq!(errs.len(), 1, "{:?}", result.errors);
         assert!(
@@ -2913,7 +2913,7 @@ mod reference_binding_type_tests {
     #[test]
     fn entity_string_field_on_string_knob_is_silent() {
         // The negative pairing: same shape, compatible types.
-        let result = run(&entity_trait_schema("string", "@entity.title", "[]"));
+        let result = run(&entity_trait_schema("string", "@entity.title", ""));
         assert!(mismatch_errors(&result).is_empty(), "{:?}", result.errors);
     }
 

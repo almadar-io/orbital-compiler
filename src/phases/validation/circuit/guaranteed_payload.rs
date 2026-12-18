@@ -115,8 +115,8 @@ fn one_round(
             producers.unguaranteed.insert(
                 listen
                     .triggers
-                    .clone()
-                    .unwrap_or_else(|| listen.event.clone()),
+                    .as_ref()
+                    .map_or_else(|| listen.event.to_string(), ToString::to_string),
             );
         }
         for trait_ref in &orbital.traits {
@@ -126,8 +126,8 @@ fn one_round(
             for listen in td.listens.iter().flatten() {
                 let trigger = listen
                     .triggers
-                    .clone()
-                    .unwrap_or_else(|| listen.event.clone());
+                    .as_ref()
+                    .map_or_else(|| listen.event.to_string(), ToString::to_string);
                 if trigger == listen.event && listen.payload_mapping.is_none() {
                     continue;
                 }
@@ -138,7 +138,7 @@ fn one_round(
                         | ListenSource::Orbital { trait_name, .. },
                     ) => declared.get(&format!("{trait_name}.{}", listen.event)),
                     Some(ListenSource::Any) => None,
-                    None => declared.get(&listen.event),
+                    None => declared.get(listen.event.as_str()),
                 };
                 let Some(required) = emitter else {
                     producers.unguaranteed.insert(trigger);
@@ -147,7 +147,7 @@ fn one_round(
                 match &listen.payload_mapping {
                     None => producers.narrow(&trigger, required.clone()),
                     Some(mapping) => {
-                        let source = HashMap::from([(listen.event.clone(), required.clone())]);
+                        let source = HashMap::from([(listen.event.to_string(), required.clone())]);
                         let scope = Scope {
                             event: Some(listen.event.as_str()),
                             known: &source,

@@ -1889,7 +1889,7 @@ fn g5_events_rename_reaches_sourced_listen_and_rederives_the_shared_id() {
     let ledger = schema.ledger.as_ref().expect("schema is stamped");
     let entry = ledger
         .entries
-        .get(&final_id)
+        .get(final_id.as_str())
         .unwrap_or_else(|| panic!("ledger must carry a row for the id now in use: {final_id}"));
     assert_eq!(
         entry.cur_name, "ASSET_REVIEW_APPROVE",

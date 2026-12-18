@@ -36,7 +36,7 @@ fn make_trait_with_transition(
         description: None,
         state_machine: StateMachine {
             states: vec![StateDefinition {
-                name: "Browsing".to_string(),
+                name: orbital_core_base::schema::NonEmptyText::lit("Browsing"),
                 is_initial: Some(true),
                 is_terminal: None,
                 description: None,
@@ -74,7 +74,7 @@ fn make_trait_with_transition(
 fn make_trait_with_tick(effects: Vec<SExpression>) -> TraitDefinition {
     let mut t = make_trait_with_transition(None, vec![]);
     t.ticks = Some(vec![TickDefinition {
-        name: "test-tick".to_string(),
+        name: orbital_core_base::schema::NonEmptyText::lit("test-tick"),
         interval: Some(StringOrNumber::Number(1000.0)),
         at: None,
         guard: None,

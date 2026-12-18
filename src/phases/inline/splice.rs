@@ -616,7 +616,7 @@ mod tests {
             listens: None,
             state_machine: StateMachine {
                 states: vec![StateDefinition {
-                    name: "idle".to_string(),
+                    name: orbital_core_base::schema::NonEmptyText::lit("idle"),
                     is_initial: Some(true),
                     is_terminal: None,
                     description: None,
@@ -781,7 +781,7 @@ mod tests {
 
         let mut multi = base.clone();
         multi.state_machine.states.push(StateDefinition {
-            name: "open".to_string(),
+            name: orbital_core_base::schema::NonEmptyText::lit("open"),
             is_initial: None,
             is_terminal: None,
             description: None,
@@ -795,7 +795,7 @@ mod tests {
 
         let mut listening = base.clone();
         listening.listens = Some(vec![orbital_core_base::schema::ListenDefinition {
-            event: "E".to_string(),
+            event: orbital_core_base::schema::NonEmptyText::lit("E"),
             triggers: None,
             scope: None,
             description: None,
@@ -899,7 +899,7 @@ mod tests {
     fn stateful_wrapper_in_lambda_errors() {
         let mut stateful = render_only_trait("Modal", obj(vec![("type", s("modal"))]));
         stateful.state_machine.states.push(StateDefinition {
-            name: "open".to_string(),
+            name: orbital_core_base::schema::NonEmptyText::lit("open"),
             is_initial: None,
             is_terminal: None,
             description: None,

@@ -104,7 +104,7 @@ fn schema_with_effects(
         description: None,
         state_machine: StateMachine {
             states: vec![StateDefinition {
-                name: "idle".to_string(),
+                name: orbital_core_base::schema::NonEmptyText::lit("idle"),
                 is_initial: Some(true),
                 is_terminal: None,
                 description: None,

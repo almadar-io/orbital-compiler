@@ -198,7 +198,12 @@ impl LocalTypes {
             .flatten()
             .for_each(|param| {
                 if let Some(default) = param.default.as_mut() {
-                    self.rename_in_place(default);
+                    let renamed = self.rename_text(default.as_str());
+                    if renamed != default.as_str() {
+                        if let Ok(renamed) = orbital_core_base::schema::NonEmptyText::new(renamed) {
+                            *default = renamed;
+                        }
+                    }
                 }
             });
         definition

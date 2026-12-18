@@ -361,10 +361,10 @@ fn validate_state_machine(trait_def: &TraitDefinition, path: &str, ctx: &mut Val
     // Check for duplicate state names
     let mut seen = HashSet::new();
     for state in &sm.states {
-        if !seen.insert(&state.name) {
+        if !seen.insert(state.name.as_str()) {
             ctx.add_error(ValidationError::duplicate(
                 format!("{}.stateMachine.states", path),
-                &state.name,
+                state.name.as_str(),
             ));
         }
     }
@@ -843,7 +843,7 @@ mod tests {
 
     fn create_state(name: &str, is_initial: bool) -> StateDefinition {
         StateDefinition {
-            name: name.to_string(),
+            name: orbital_core_base::schema::NonEmptyText::new(name.to_string()).expect("state name"),
             is_initial: if is_initial { Some(true) } else { None },
             is_terminal: None,
             description: None,
@@ -910,7 +910,7 @@ mod tests {
     fn a_tick_may_only_name_states_its_trait_declares() {
         use orbital_core_base::schema::{StringOrNumber, TickDefinition};
         let tick_in = |states: &[&str]| TickDefinition {
-            name: "beat".to_string(),
+            name: orbital_core_base::schema::NonEmptyText::lit("beat"),
             interval: Some(StringOrNumber::Number(100.0)),
             at: None,
             guard: None,

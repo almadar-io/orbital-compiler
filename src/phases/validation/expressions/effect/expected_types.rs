@@ -323,7 +323,7 @@ mod tests {
 
     #[test]
     fn expected_models_lists_each_record_alias_in_name_order_and_skips_a_union() {
-        let models = expected_models(&ladder(serde_json::json!(null)));
+        let models = expected_models(&ladder(serde_json::json!(["set", "@entity.note", "x"])));
         assert_eq!(models.get("Tag"), Some(&vec!["label".to_string()]));
         assert_eq!(models.get("Pair"), Some(&vec!["a".to_string(), "b".to_string()]), "name order, not declared order");
         assert_eq!(models.get("Matched"), None, "control: a union alias is not a record");

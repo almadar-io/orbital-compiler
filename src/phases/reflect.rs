@@ -131,7 +131,7 @@ fn drop_unreachable_failures(td: &mut orbital_core_base::schema::TraitDefinition
         emits.edit(|emits| emits.retain(|e| !is_dead(&e.event)));
     }
     if let Some(listens) = td.listens.as_mut() {
-        listens.edit(|listens| listens.retain(|l| l.source.is_some() || !is_dead(&l.event)));
+        listens.edit(|listens| listens.retain(|l| l.source.is_some() || !is_dead(l.event.as_str())));
     }
     td.state_machine.edit(|machine| machine.transitions.retain(|t| !is_dead(&t.event)));
 }
@@ -430,7 +430,7 @@ mod tests {
         };
         (
             td.emits.iter().flat_map(|e| e.iter()).map(|e| e.event.clone()).collect(),
-            td.listens.iter().flat_map(|l| l.iter()).map(|l| l.event.clone()).collect(),
+            td.listens.iter().flat_map(|l| l.iter()).map(|l| l.event.to_string()).collect(),
             td.state_machine.transitions.iter().map(|t| t.event.clone()).collect(),
         )
     }

@@ -329,7 +329,7 @@ pub fn route_manifest(
             obj.insert("description".into(), description.into());
         }
         if let Some(image) = head.image {
-            obj.insert("image".into(), image.into());
+            obj.insert("image".into(), image.into_string().into());
         }
         if !head.alternates.is_empty() {
             obj.insert("alternates".into(), serde_json::to_value(&head.alternates).map_err(|e| e.to_string())?);
@@ -384,13 +384,17 @@ pub fn page_heads(
                 }
             },
         };
+        let image = image
+            .map(orbital_core_base::schema::NonEmptyText::new)
+            .transpose()
+            .map_err(|e| format!("route {}: image: {e}", page.path))?;
         let locale = oir.locale_of_path(&page.path);
         let resolve = |meta: &PageMeta| -> Result<String, String> {
             match meta {
                 PageMeta::Literal(s) => Ok(s.clone()),
                 PageMeta::Message(PageMessage(_, key)) => locale
                     .and_then(|l| catalogs.get(l))
-                    .and_then(|c| c.get(key))
+                    .and_then(|c| c.get(key.as_str()))
                     .cloned()
                     .ok_or_else(|| format!("route {}: no {} message for `{key}`", page.path, locale.unwrap_or("default-locale"))),
             }

@@ -283,8 +283,8 @@ fn resolve_schema_with_imports(
         };
         let mut aliases: HashMap<String, ResolvedImport> = HashMap::new();
         for u in &uses {
-            if let Some(ri) = by_from.get(&u.from) {
-                aliases.insert(u.alias.clone(), ri.clone());
+            if let Some(ri) = by_from.get(u.from.as_str()) {
+                aliases.insert(u.alias.to_string(), ri.clone());
             }
         }
         if aliases.is_empty() {
@@ -410,7 +410,7 @@ fn load_imports(
     let mut visiting: HashSet<(String, String)> = HashSet::new();
     for orbital in &schema.orbitals {
         for u in orbital.uses.iter().flatten() {
-            if by_from.contains_key(&u.from) {
+            if by_from.contains_key(u.from.as_str()) {
                 continue;
             }
             let mut chain = ImportChain::new();
@@ -449,7 +449,7 @@ fn load_imports(
                 })
                 .collect();
             let entity_id = first_orbital_entity_id(&loaded.schema);
-            let from = u.from.clone();
+            let from = u.from.to_string();
 
             for name in reexport_names {
                 if reverse.contains_key(&(IdKind::Trait, name.clone())) {
@@ -555,8 +555,8 @@ mod tests {
             id: None,
             uses: Some(vec![UseDeclaration {
                 lazy: None,
-                from: from.to_string(),
-                alias: alias.to_string(),
+                from: orbital_core_base::schema::NonEmptyText::new(from.to_string()).expect("from"),
+                alias: orbital_core_base::schema::NonEmptyText::new(alias.to_string()).expect("alias"),
                 config: None,
             }]),
             expects: None,
