@@ -1203,6 +1203,10 @@ fn split_pages_keeps_a_lazy_orbitals_entity_in_an_eager_stub_of_its_orbital() {
     assert!(part.auxiliary_entities.is_none());
     let total = entity_count(&schema, "AboutState") + lazy.iter().map(|l| entity_count(&l.schema, "AboutState")).sum::<usize>();
     assert_eq!(total, 1);
+    let entity_id = stub.entity.as_inline().and_then(|d| d.id.clone()).expect("a stamped entity");
+    let importer = schema.ledger.as_ref().expect("the importer keeps a ledger");
+    let part_ledger = lazy[0].schema.ledger.as_ref().expect("the part carries its rows");
+    assert!(importer.entries.contains_key(&entity_id) && !part_ledger.entries.contains_key(&entity_id), "the entity's row stays with its eager stub");
 }
 
 #[test]
