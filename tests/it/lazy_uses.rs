@@ -1114,7 +1114,9 @@ fn split_pages_moves_every_page_after_the_first_into_a_lazy_part() {
     let s = site_with(&[home("", ""), about()], None);
     let options = CompilerOptions { split_pages: true, ..CompilerOptions::default() };
     let (schema, lazy) = resolve_program_with_path(parse_file(&s.path).expect("parses"), &options, Some(&s.path)).expect("resolves");
-    assert_eq!(schema.orbitals.iter().map(|o| o.name.as_str()).collect::<Vec<_>>(), vec!["Home"]);
+    assert_eq!(schema.orbitals.iter().map(|o| o.name.as_str()).collect::<Vec<_>>(), vec!["Home", "About"]);
+    let stub = schema.orbitals.iter().find(|o| o.name == "About").expect("About's eager stub");
+    assert!(stub.traits.is_empty() && stub.pages.iter().flatten().next().is_none(), "the stub holds only the entity");
     assert_eq!(lazy.len(), 1);
     assert_eq!(lazy[0].orbital, "About");
     assert!(schema.lazy_pages.as_ref().expect("lazy pages").iter().any(|p| p.path == "/about"));
@@ -1150,7 +1152,7 @@ fn split_pages_keeps_the_first_route_page_not_a_protocol_page_eager() {
     let s = site_with(&[boot(), home("", ""), about()], None);
     let options = CompilerOptions { split_pages: true, ..CompilerOptions::default() };
     let (schema, lazy) = resolve_program_with_path(parse_file(&s.path).expect("parses"), &options, Some(&s.path)).expect("resolves");
-    assert_eq!(schema.orbitals.iter().map(|o| o.name.as_str()).collect::<Vec<_>>(), vec!["Boot", "Home"]);
+    assert_eq!(schema.orbitals.iter().map(|o| o.name.as_str()).collect::<Vec<_>>(), vec!["Boot", "Home", "About"]);
     assert_eq!(lazy.len(), 1);
     assert_eq!(lazy[0].orbital, "About");
 }

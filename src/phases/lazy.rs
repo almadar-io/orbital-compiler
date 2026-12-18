@@ -263,13 +263,7 @@ fn lazy_only_entities<'a>(schema: &'a OrbitalSchema, plan: &[LazyPlan]) -> std::
 /// The plan orbitals whose entity another orbital references, and so stays in the importer as a stub: an importer
 /// orbital and a lazy part orbital with the same name are stub + part, and the part's entity is `Reference("<name>.entity")`.
 fn stub_lazy_entities(schema: &OrbitalSchema, plan: &[LazyPlan]) -> std::collections::HashSet<String> {
-    let lazy_entities = lazy_only_entities(schema, plan);
-    schema
-        .orbitals
-        .iter()
-        .flat_map(referenced_entities)
-        .filter_map(|e| lazy_entities.get(&e).map(|owner| (*owner).to_string()))
-        .collect()
+    lazy_only_entities(schema, plan).into_values().map(str::to_string).collect()
 }
 
 fn check_lazy_plan(schema: &OrbitalSchema, plan: &[LazyPlan], stubbed: &std::collections::HashSet<String>) -> Result<(), InlineError> {
