@@ -6051,7 +6051,7 @@ mod payload_entity_marker_tests {
     #[test]
     fn recorded_shape_rewrite_is_memoised_per_declaration_text() {
         let declaration = r#"{"version":1,"name":"Item","type":{"kind":"reference","entity":"Item"}}"#;
-        let expr = || serde_json::from_value::<SExpression>(json!(["do", ["let", [["x", "any", declaration]], "x"], ["let", [["y", "any", declaration]], "y"]])).unwrap();
+        let expr = || orbital_core_base::json_value::from_json_value::<SExpression>(&json!(["do", ["let", [["x", "any", declaration]], "x"], ["let", [["y", "any", declaration]], "y"]])).unwrap();
         let rename = |shape: &mut orbital_core_base::ir::types::DeclaredShape| {
             shape.name = Some("Renamed".to_string());
             true

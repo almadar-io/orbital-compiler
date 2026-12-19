@@ -107,7 +107,7 @@ fn every_value_the_settle_loop_computes_has_a_type() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "tool: prints the settle loop on demand"]
 fn print_the_settle_loop() {
     let module = settle_loop();
     for (index, function) in module.functions.iter().enumerate() {

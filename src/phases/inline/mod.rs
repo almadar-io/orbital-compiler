@@ -8977,7 +8977,7 @@ mod tests {
         write_disagreeing_entity_organism(dir, "body");
         let atom_path = dir.join("atom.orb");
         let mut atom: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(&atom_path).expect("atom.orb")).expect("atom json");
+            orbital_core_base::json_value::from_json_str(&std::fs::read_to_string(&atom_path).expect("atom.orb")).expect("atom json");
         atom["orbitals"][0]["traits"][0]["stateMachine"]["transitions"][0]["effects"] = effects;
         std::fs::write(&atom_path, atom.to_string()).expect("atom.orb");
     }

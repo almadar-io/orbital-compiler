@@ -337,7 +337,7 @@ fn an_input_of_another_shape_is_refused_before_the_island_runs() {
 /// Writes the 83 x 300 settle loop's island, its input bytes and the engine's answer to `ISLAND_BENCH_DIR`, for timing
 /// in a browser's wasm engine.
 #[test]
-#[ignore]
+#[ignore = "tool: writes the settle-loop bench on demand"]
 fn write_the_settle_loop_bench() {
     let dir =
         std::path::PathBuf::from(std::env::var("ISLAND_BENCH_DIR").expect("ISLAND_BENCH_DIR"));
@@ -636,7 +636,7 @@ fn a_second_install_adds_to_the_islands_and_keeps_those_installed() {
 /// Writes the browser host's island fixture to `ISLAND_FIXTURE_DIR`: the program's islands asset, one input it
 /// settles with the engine's answer as tagged numbers, and one input it traps on.
 #[test]
-#[ignore]
+#[ignore = "tool: writes the browser host fixture on demand"]
 fn write_the_browser_host_fixture() {
     let dir =
         std::path::PathBuf::from(std::env::var("ISLAND_FIXTURE_DIR").expect("ISLAND_FIXTURE_DIR"));
@@ -700,7 +700,7 @@ fn write_the_browser_host_fixture() {
 /// Prints the fingerprint, operator and length of each effect `let` value named `settled` in the client program at
 /// `ISLAND_PROGRAM`, read as the kernel reads it, beside the keys the compiler gives that program.
 #[test]
-#[ignore]
+#[ignore = "tool: prints the settled fingerprints of a client program"]
 fn print_the_settled_fingerprints_of_a_client_program() {
     let path = std::env::var("ISLAND_PROGRAM").expect("ISLAND_PROGRAM");
     let bytes = std::fs::read(&path).expect("reads");
@@ -754,7 +754,7 @@ fn collect_bound(json: &serde_json::Value, name: &str, out: &mut Vec<serde_json:
 /// Reads the resolved program at `ISLAND_SOURCE` (a compile's `resolved.orb`) and prints, for each effect `let` value named
 /// `settled`, its fingerprint and whether it compiles to an island or why not.
 #[test]
-#[ignore]
+#[ignore = "tool: prints why each settle loop compiles or not"]
 fn print_why_each_settle_loop_of_a_program_compiles_or_not() {
     let path = std::path::PathBuf::from(std::env::var("ISLAND_SOURCE").expect("ISLAND_SOURCE"));
     let mut schema =
