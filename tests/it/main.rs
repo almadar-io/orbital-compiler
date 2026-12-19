@@ -21,7 +21,6 @@ mod expects_page_slice;
 mod expression_lowering;
 mod external_input_oir;
 mod gate_type_value_enforcement;
-mod hot_loops;
 mod host_effects_validation;
 mod http_validation;
 mod identity_flag_lowering;

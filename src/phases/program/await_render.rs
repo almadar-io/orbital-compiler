@@ -364,7 +364,6 @@ pub trait AwaitRenderTree: Sized {
     fn name(&self) -> Option<&str>;
     fn elements_mut(&mut self) -> Option<&mut [Self]>;
     fn insert_await_render(&mut self, renders: &[AwaitRender]);
-    fn insert_hot_loops(&mut self, loops: &[crate::island::HotLoop]);
 }
 
 impl AwaitRenderTree for serde_json::Value {
@@ -380,11 +379,6 @@ impl AwaitRenderTree for serde_json::Value {
     fn insert_await_render(&mut self, renders: &[AwaitRender]) {
         if let (Some(obj), Ok(v)) = (self.as_object_mut(), serde_json::to_value(renders)) {
             obj.insert("awaitRender".to_string(), v);
-        }
-    }
-    fn insert_hot_loops(&mut self, loops: &[crate::island::HotLoop]) {
-        if let (Some(obj), Ok(v)) = (self.as_object_mut(), serde_json::to_value(loops)) {
-            obj.insert("hotLoops".to_string(), v);
         }
     }
 }
@@ -411,12 +405,6 @@ impl AwaitRenderTree for orbital_core_base::value::Value {
     fn insert_await_render(&mut self, renders: &[AwaitRender]) {
         if let (Self::Object(fields), Ok(v)) = (self, orbital_core_base::value_serialize::to_canonical_value(renders)) {
             fields.insert("awaitRender".into(), v);
-            fields.sort_keys();
-        }
-    }
-    fn insert_hot_loops(&mut self, loops: &[crate::island::HotLoop]) {
-        if let (Self::Object(fields), Ok(v)) = (self, orbital_core_base::value_serialize::to_canonical_value(loops)) {
-            fields.insert("hotLoops".into(), v);
             fields.sort_keys();
         }
     }

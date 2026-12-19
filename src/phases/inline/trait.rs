@@ -3211,7 +3211,6 @@ mod entity_id_reader_tests {
                     )]),
                     ensures: None,
                     await_render: None,
-                    hot: false,
                 }],
             }
             .into(),
@@ -3397,7 +3396,6 @@ mod entity_id_reader_tests {
                     )]),
                     ensures: None,
                     await_render: None,
-                    hot: false,
                 }],
             }
             .into(),

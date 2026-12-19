@@ -90,7 +90,6 @@ fn schema_with_effects(effects: Vec<SExpression>) -> OrbitalSchema {
                 effects: Some(effects),
                 ensures: None,
                 await_render: None,
-                hot: false,
             }],
         }
         .into(),

@@ -5315,7 +5315,6 @@ mod tests {
                 ].into())]),
                 ensures: None,
                 await_render: None,
-                hot: false,
             });
 
         let linked = "CartItem".to_string();
@@ -6822,7 +6821,6 @@ mod tests {
                         effects: None,
                         ensures: None,
                         await_render: None,
-                        hot: false,
                     },
                     TransitionDefinition {
                         event_id: Some("evt_close".to_string()),
@@ -6833,7 +6831,6 @@ mod tests {
                         effects: None,
                         ensures: None,
                         await_render: None,
-                        hot: false,
                     },
                 ],
             }.into(),
@@ -7083,7 +7080,6 @@ mod tests {
                     ].into())]),
                     ensures: None,
                     await_render: None,
-                    hot: false,
                 }],
             }.into(),
             ticks: None,
@@ -7361,7 +7357,6 @@ mod tests {
                         effects: Some(vec![SExpression::Array(vec![s("fetch"), s("Source")].into())]),
                         ensures: None,
                         await_render: None,
-                        hot: false,
                     },
                     TransitionDefinition {
                         event_id: None,
@@ -7377,7 +7372,6 @@ mod tests {
                         ].into())]),
                         ensures: None,
                         await_render: None,
-                        hot: false,
                     },
                 ],
             }.into(),
@@ -10830,7 +10824,6 @@ mod tests {
                 ]),
                 ensures: None,
                 await_render: None,
-                hot: false,
             });
 
         let own = trait_referenced_fields_of_entity(&trait_def, &bound, true);
