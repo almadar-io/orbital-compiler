@@ -67,7 +67,7 @@ use orbital::{
     resolve_orbital_reference, SiblingImportInfo,
 };
 pub use orbital::{OrbitalRefDiagnostic, UsesConfigSite};
-pub(crate) use orbital::{expected_entity_names, expected_entity_shape, is_expected_entity};
+pub(crate) use orbital::{expected_entity_names, expected_entity_shape};
 use rewrite::{apply_inline_config_defaults, take_config_gated_os_uses, trait_ref_name};
 use service::inline_services;
 use splice::splice_lambda_trait_refs;

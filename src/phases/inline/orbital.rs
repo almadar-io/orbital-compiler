@@ -50,20 +50,7 @@ pub(crate) fn take_os_grants(orbital: &mut Orbital, grants: Option<&orbital_core
     orbital.os_grants.get_or_insert_with(Default::default).union(grants);
 }
 
-/// Every entity name the orbital's `expects` declarations license, a named `expects entity [identity]` included.
-pub(crate) fn expected_entity_names(orbital: &Orbital) -> Vec<&str> {
-    orbital
-        .expects
-        .iter()
-        .flatten()
-        .filter_map(|e| match e {
-            ExpectDeclaration::Entity { name, .. } => Some(name.as_str()),
-            ExpectDeclaration::Identity { name: Some(name), .. } => Some(name.as_str()),
-            ExpectDeclaration::Identity { name: None, .. } | ExpectDeclaration::Page { .. } => None,
-            _ => None,
-        })
-        .collect()
-}
+pub(crate) use orbital_core_eval::type_scope::declared_types::expected_entity_names;
 
 /// Each record the orbital borrows through `expects entity` (or a named identity), with the field shape it declares.
 pub(crate) fn expected_entity_shapes(orbital: &Orbital) -> Vec<(&str, &[orbital_core_base::schema::FieldDefinition])> {
@@ -79,11 +66,6 @@ pub(crate) fn expected_entity_shapes(orbital: &Orbital) -> Vec<(&str, &[orbital_
             _ => None,
         })
         .collect()
-}
-
-/// Whether an orbital of the program promises an entity of this name through `expects entity`.
-pub(crate) fn is_expected_entity(schema: &orbital_core_base::schema::OrbitalSchema, name: &str) -> bool {
-    schema.orbitals.iter().any(|orbital| expected_entity_names(orbital).contains(&name))
 }
 
 /// What resolving one `orbital X = Alias.orbitals.Y { … }` reference hands the schema-level passes that run
