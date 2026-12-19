@@ -1,0 +1,161 @@
+//! The shared pieces of the island tests: the seeded generator, the bit-exact comparison, and the wasmi host that
+//! runs an island with the kernel's own imports.
+
+use orbital_core_base::ir::expr::OirBindingRoot;
+use orbital_core_base::ir::layout::PathStep;
+use orbital_core_base::ir::step::island::{decode, encode, ANSWER};
+use orbital_core_base::value::Value;
+use orbital_compiler::island::Island;
+use std::collections::BTreeMap;
+
+pub(crate) struct Seed(pub(crate) u64);
+
+impl Seed {
+    pub(crate) fn next(&mut self) -> u64 {
+        self.0 = self
+            .0
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        self.0 >> 33
+    }
+    pub(crate) fn below(&mut self, n: u64) -> u64 {
+        self.next() % n.max(1)
+    }
+    pub(crate) fn number(&mut self, scale: f64) -> Value {
+        if self.below(3) == 0 {
+            Value::Int(self.below(scale as u64) as i64)
+        } else {
+            Value::Number((self.below(10_000) as f64 / 10_000.0) * scale)
+        }
+    }
+}
+
+pub(crate) fn input_value(free: &BTreeMap<String, Value>, root: &OirBindingRoot, steps: &[PathStep]) -> Value {
+    let name = match (root, steps) {
+        (OirBindingRoot::Local(name), []) => name.clone(),
+        (OirBindingRoot::Payload, [PathStep::Key { key }]) => key.clone(),
+        other => panic!("an input the test does not give: {other:?}"),
+    };
+    free.get(&name)
+        .unwrap_or_else(|| panic!("no value for {name}"))
+        .clone()
+}
+
+pub(crate) fn run(island: &Island, free: &BTreeMap<String, Value>) -> Result<Value, String> {
+    let values: Vec<Value> = island
+        .inputs
+        .iter()
+        .map(|input| input_value(free, &input.root, &input.steps))
+        .collect();
+    let pairs: Vec<(&Value, &_)> = values
+        .iter()
+        .zip(island.inputs.iter().map(|input| &input.machine))
+        .collect();
+    let bytes = encode(&pairs).ok_or("an input does not fit its shape")?;
+    let engine = wasmi::Engine::default();
+    let module = wasmi::Module::new(&engine, &island.wasm[..]).map_err(|e| e.to_string())?;
+    let mut store = wasmi::Store::new(&engine, ());
+    let mut linker = wasmi::Linker::<()>::new(&engine);
+    linker
+        .func_wrap("kernel", "pow", |a: f64, b: f64| -> f64 { orbital_core_eval::evaluator::islands::pow(a, b) })
+        .map_err(|e| e.to_string())?;
+    let instance = linker
+        .instantiate(&mut store, &module)
+        .and_then(|pre| pre.start(&mut store))
+        .map_err(|e| e.to_string())?;
+    let memory = instance.get_memory(&store, "memory").ok_or("no memory")?;
+    let pages = (bytes.len() as u64).div_ceil(65536);
+    let have = memory.size(&store) as u64;
+    if pages > have {
+        memory
+            .grow(&mut store, (pages - have) as u32)
+            .map_err(|e| e.to_string())?;
+    }
+    memory
+        .write(&mut store, 0, &bytes)
+        .map_err(|e| e.to_string())?;
+    let run = instance
+        .get_typed_func::<i32, i32>(&store, "run")
+        .map_err(|e| e.to_string())?;
+    run.call(&mut store, bytes.len().next_multiple_of(8) as i32)
+        .map_err(|e| format!("trap: {e}"))?;
+    let data = memory.data(&store);
+    let at = u32::from_le_bytes(
+        data[ANSWER as usize..ANSWER as usize + 4]
+            .try_into()
+            .expect("a word"),
+    );
+    decode(data, at, &island.output).ok_or_else(|| "the answer does not decode".to_string())
+}
+
+pub(crate) fn same(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Number(x), Value::Number(y)) => {
+            x.to_bits() == y.to_bits() || (x.is_nan() && y.is_nan())
+        }
+        (Value::Int(x), Value::Int(y)) => x == y,
+        (Value::Array(x), Value::Array(y)) => {
+            x.len() == y.len() && x.view().iter().zip(y.view().iter()).all(|(p, q)| same(&p, &q))
+        }
+        (Value::Object(x), Value::Object(y)) => {
+            x.len() == y.len()
+                && x.iter()
+                    .all(|(k, p)| y.get(k.as_str()).is_some_and(|q| same(p, q)))
+        }
+        _ => a == b,
+    }
+}
+
+/// `same`, and every record's fields in the same order.
+pub(crate) fn same_in_order(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Array(x), Value::Array(y)) => {
+            x.len() == y.len() && x.view().iter().zip(y.view().iter()).all(|(p, q)| same_in_order(&p, &q))
+        }
+        (Value::Object(x), Value::Object(y)) => {
+            x.len() == y.len()
+                && x.iter()
+                    .zip(y.iter())
+                    .all(|((k, p), (l, q))| k == l && same_in_order(p, q))
+        }
+        _ => same(a, b),
+    }
+}
+
+pub(crate) struct Wasmi {
+    pub(crate) modules: BTreeMap<String, Vec<u8>>,
+    pub(crate) runs: std::rc::Rc<std::cell::Cell<usize>>,
+}
+
+impl orbital_core_eval::evaluator::islands::IslandRunner for Wasmi {
+    fn run(&self, key: &str, input: &[u8]) -> Option<Vec<u8>> {
+        self.runs.set(self.runs.get() + 1);
+        let engine = wasmi::Engine::default();
+        let module = wasmi::Module::new(&engine, &self.modules.get(key)?[..]).ok()?;
+        let mut store = wasmi::Store::new(&engine, ());
+        let mut linker = wasmi::Linker::<()>::new(&engine);
+        linker
+            .func_wrap("kernel", "pow", |a: f64, b: f64| -> f64 { orbital_core_eval::evaluator::islands::pow(a, b) })
+            .ok()?;
+        let instance = linker
+            .instantiate(&mut store, &module)
+            .ok()?
+            .start(&mut store)
+            .ok()?;
+        let memory = instance.get_memory(&store, "memory")?;
+        let pages = (input.len() as u64).div_ceil(65536);
+        let have = memory.size(&store) as u64;
+        if pages > have {
+            memory.grow(&mut store, (pages - have) as u32).ok()?;
+        }
+        memory.write(&mut store, 0, input).ok()?;
+        let run = instance.get_typed_func::<i32, i32>(&store, "run").ok()?;
+        run.call(&mut store, input.len().next_multiple_of(8) as i32)
+            .ok()?;
+        let top = match instance.get_global(&store, "heap")?.get(&store) {
+            wasmi::Val::I32(top) => top as usize,
+            _ => return None,
+        };
+        Some(memory.data(&store)[..top].to_vec())
+    }
+}

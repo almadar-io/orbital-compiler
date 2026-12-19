@@ -6,7 +6,7 @@ license = "FSL-1.1-ALv2"
 description = "Compiler for Orbital schemas to Rust code"
 
 [dependencies]
-wasm-encoder = "0.228"
+orbital-core-codegen = { git = "https://github.com/almadar-io/orbital-core", branch = "main" }
 orbital-core-base = { git = "https://github.com/almadar-io/orbital-core", branch = "main" }
 orbital-core-eval = { git = "https://github.com/almadar-io/orbital-core", branch = "main" }
 serde = { version = "1.0", features = ["derive", "rc"] }

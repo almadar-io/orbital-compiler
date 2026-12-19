@@ -1,0 +1,146 @@
+//! Each operator the island emitter lowers answers what the walker answers, to the bit and the int-or-float tag, over
+//! seeded inputs mixing Int and Number; where the walker fails, the island traps.
+
+use super::island_harness::{run, same, Seed};
+use orbital_compiler::island::{compile_island, Island};
+use orbital_core_base::ir::step::lower::{table_mode, RootLayouts, StepTypes};
+use orbital_core_base::ir::step::lower_step_typed;
+use orbital_core_base::ir::expr::OirBindingRoot;
+use orbital_core_base::ir::{OirExpr, OirType};
+use orbital_core_base::schema::SExpression;
+use orbital_core_base::value::Value;
+use orbital_core_eval::evaluator::context::BindingContextBuilder;
+use std::collections::BTreeMap;
+
+/// The kind of value an operator argument takes.
+#[derive(Clone, Copy)]
+enum Arg {
+    /// An Int or a Number, tag known only at run time.
+    Num,
+    /// A Number the island sees as a float: the input plus a float literal.
+    Float,
+    /// A list of numbers.
+    List,
+}
+
+/// The local reads of an expression typed by name: a number, or a list of numbers.
+struct Locals(BTreeMap<String, OirType>);
+
+impl StepTypes for Locals {
+    fn of(&self, node: &OirExpr) -> Option<OirType> {
+        match node {
+            OirExpr::Binding { binding } => match &binding.root {
+                OirBindingRoot::Local(name) if binding.path.is_empty() => self.0.get(name.as_str()).cloned(),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+    fn params(&self, _: &OirExpr) -> Option<Vec<Option<OirType>>> {
+        None
+    }
+}
+
+/// One operator over locals `a0, a1, ...`: its source, the module its island compiles from, and the island.
+struct Case {
+    source: SExpression,
+    island: Result<Island, String>,
+    module: orbital_core_base::ir::step::StepModule,
+}
+
+fn case(operator: &str, args: &[Arg]) -> Case {
+    let mut types = BTreeMap::new();
+    let mut operands = Vec::new();
+    for (i, arg) in args.iter().enumerate() {
+        let name = format!("a{i}");
+        let (ty, operand) = match arg {
+            Arg::Num => (OirType::Number, serde_json::json!(format!("@{name}"))),
+            Arg::Float => (OirType::Number, serde_json::json!(["+", format!("@{name}"), 0.5])),
+            Arg::List => (
+                OirType::Array { inner: Box::new(OirType::Number) },
+                serde_json::json!(format!("@{name}")),
+            ),
+        };
+        types.insert(name, ty);
+        operands.push(operand);
+    }
+    let mut call = vec![serde_json::json!(operator)];
+    call.extend(operands);
+    let source: SExpression = serde_json::from_value(serde_json::Value::Array(call)).expect("an expression");
+    let lowered = orbital_compiler::phases::resolve::resolve_sexpr_standalone(&source).expect("lowers");
+    let module = lower_step_typed(&lowered, &RootLayouts::default(), &table_mode, &Locals(types)).expect("lowers to steps");
+    let island = compile_island(&module, &|_| None);
+    Case { source, island, module }
+}
+
+fn value_for(seed: &mut Seed, arg: Arg) -> Value {
+    match arg {
+        Arg::Num | Arg::Float => match seed.below(6) {
+            0 => Value::Int(seed.below(40) as i64 - 20),
+            1 => Value::Number(0.0),
+            2 => Value::Number(-(seed.below(1000) as f64) / 8.0),
+            _ => seed.number(100.0),
+        },
+        Arg::List => Value::array((0..seed.below(6)).map(|_| seed.number(50.0)).collect::<Vec<_>>()),
+    }
+}
+
+/// Walker against island over 20 seeded inputs: both answer the same bits, or both fail.
+fn differential(operator: &str, args: &[Arg]) {
+    let case = case(operator, args);
+    let island = case.island.unwrap_or_else(|why| panic!("{operator} does not compile: {why}"));
+    let _ = &case.module;
+    let mut seed = Seed(operator.bytes().fold(7u64, |h, b| h.wrapping_mul(31).wrapping_add(b as u64)));
+    for round in 0..20 {
+        let free: BTreeMap<String, Value> = args
+            .iter()
+            .enumerate()
+            .map(|(i, arg)| (format!("a{i}"), value_for(&mut seed, *arg)))
+            .collect();
+        let mut ctx = BindingContextBuilder::new();
+        for (name, value) in &free {
+            ctx = ctx.local(name, value.clone());
+        }
+        let walked = orbital_core_eval::evaluator::eval_expr(&case.source, &ctx.build()).map_err(|e| e.to_string());
+        let ran = run(&island, &free);
+        match (&walked, &ran) {
+            (Ok(w), Ok(r)) => assert!(same(w, r), "{operator} round {round} {free:?}: walker {w} island {r}"),
+            (Err(_), Err(_)) => {}
+            _ => panic!("{operator} round {round} {free:?}: walker {walked:?} island {ran:?}"),
+        }
+    }
+}
+
+#[test]
+fn arithmetic_answers_what_the_walker_answers() {
+    for operator in ["+", "*", "-"] {
+        differential(operator, &[Arg::Num, Arg::Num]);
+        differential(operator, &[Arg::Num, Arg::Float]);
+    }
+    for operator in ["+", "*"] {
+        differential(operator, &[Arg::Num, Arg::Float, Arg::Num]);
+    }
+    differential("/", &[Arg::Num, Arg::Num]);
+}
+
+#[test]
+fn comparisons_answer_what_the_walker_answers() {
+    for operator in [">=", ">", "<=", "<"] {
+        differential(operator, &[Arg::Num, Arg::Num]);
+    }
+}
+
+#[test]
+fn math_answers_what_the_walker_answers() {
+    differential("math/max", &[Arg::Float, Arg::Float]);
+    differential("math/min", &[Arg::Float, Arg::Float, Arg::Float]);
+    differential("math/sqrt", &[Arg::Num]);
+    differential("math/pow", &[Arg::Num, Arg::Num]);
+    differential("math/clamp", &[Arg::Num, Arg::Num, Arg::Num]);
+}
+
+#[test]
+fn lists_answer_what_the_walker_answers() {
+    differential("array/nth", &[Arg::List, Arg::Num]);
+    differential("array/range", &[Arg::Num, Arg::Float]);
+}
