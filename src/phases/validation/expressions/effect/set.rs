@@ -2,7 +2,7 @@
 
 use super::super::{ErrorCode, ValidationError, ValidationResult};
 use orbital_core_base::schema::{EntityDefinition, OrbitalSchema, SExpression};
-pub(crate) use orbital_core_eval::type_scope::binding_ctx::{entity_field_type_map, field_type_map, BindingTypes, EntityFieldMeta, ExprReturnCtx};
+pub(crate) use orbital_core_eval::type_scope::binding_ctx::{entity_field_type_map, BindingTypes, EntityFieldMeta, ExprReturnCtx};
 use std::collections::HashMap;
 
 /// SET-EMITS-PAYLOAD type backstop (raw-`.orb` defense-in-depth).

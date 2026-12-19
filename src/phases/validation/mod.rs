@@ -264,15 +264,6 @@ pub fn is_std_trait(name: &str) -> bool {
     STD_TRAITS.contains(&name) || name.starts_with("std/")
 }
 
-/// Field type in the lowercase kind vocabulary `set_value_type_compatible`
-/// speaks (the serde spelling IS that vocabulary).
-pub(crate) fn field_type_str(field: &orbital_core_base::schema::FieldDefinition) -> String {
-    serde_json::to_value(&field.field_type)
-        .ok()
-        .and_then(|v| v.as_str().map(String::from))
-        .unwrap_or_default()
-}
-
 /// Iterate every inline trait definition in the schema, yielding the trait and
 /// its canonical validation path (`orbitals[i].traits[j]`).
 ///

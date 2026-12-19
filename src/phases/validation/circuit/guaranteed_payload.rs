@@ -1,5 +1,6 @@
 //! The payload fields every producer of an event guarantees. Owned by `orbital_core_eval::type_scope::guaranteed_payload`.
 
+#[cfg(test)]
 pub(crate) use orbital_core_eval::type_scope::guaranteed_payload::guaranteed_payload_fields;
 #[cfg(test)]
 pub(crate) use orbital_core_eval::type_scope::guaranteed_payload::RUNS;
