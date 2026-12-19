@@ -371,7 +371,7 @@ fn installed() -> std::rc::Rc<std::cell::Cell<usize>> {
     let runner = Wasmi {
         modules: specs
             .iter()
-            .map(|spec| (spec.key.clone(), spec.wasm.clone()))
+            .map(|spec| (spec.key.clone(), (spec.wasm.clone(), spec.calls.clone())))
             .collect(),
         runs: runs.clone(),
     };
@@ -466,7 +466,7 @@ fn a_second_install_adds_to_the_islands_and_keeps_those_installed() {
     let again = Wasmi {
         modules: islands_of(&force_sim_schema())
             .into_iter()
-            .map(|spec| (spec.key, spec.wasm))
+            .map(|spec| (spec.key, (spec.wasm, spec.calls)))
             .collect(),
         runs: runs.clone(),
     };

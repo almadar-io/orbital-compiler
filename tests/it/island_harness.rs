@@ -3,7 +3,7 @@
 
 use orbital_core_base::ir::expr::OirBindingRoot;
 use orbital_core_base::ir::layout::PathStep;
-use orbital_core_base::ir::step::island::{decode, encode, ANSWER};
+use orbital_core_base::ir::step::island::{decode, encode, IslandCall, ANSWER};
 use orbital_core_base::value::Value;
 use orbital_compiler::island::Island;
 use std::collections::BTreeMap;
@@ -43,15 +43,16 @@ pub(crate) fn input_value(free: &BTreeMap<String, Value>, root: &OirBindingRoot,
 
 /// The kernel imports an island links: `pow`, and `call`, which applies an operator through the walker's own
 /// `apply_values` and writes its answer where the island's `alloc` puts it (EXEC-EVAL-14).
-pub(crate) fn kernel_linker(engine: &wasmi::Engine) -> Result<wasmi::Linker<()>, wasmi::Error> {
+pub(crate) fn kernel_linker(engine: &wasmi::Engine, calls: Vec<IslandCall>) -> Result<wasmi::Linker<()>, wasmi::Error> {
     let mut linker = wasmi::Linker::<()>::new(engine);
     linker.func_wrap("kernel", "pow", |a: f64, b: f64| -> f64 { orbital_core_eval::evaluator::islands::pow(a, b) })?;
-    linker.func_wrap("kernel", "call", |mut caller: wasmi::Caller<'_, ()>, op: i32, args: i32| -> i32 {
+    linker.func_wrap("kernel", "call", move |mut caller: wasmi::Caller<'_, ()>, index: i32, args: i32| -> i32 {
         let answered = (|| {
+            let call = calls.get(usize::try_from(index).ok()?)?;
             let memory = caller.get_export("memory")?.into_memory()?;
             let alloc = caller.get_export("alloc")?.into_func()?.typed::<i32, i32>(&caller).ok()?;
             let snapshot = memory.data(&caller).to_vec();
-            let (origin, bytes) = orbital_core_eval::evaluator::islands::answer_call(&snapshot, op as u32, args as u32, &mut |size| {
+            let (origin, bytes) = orbital_core_eval::evaluator::islands::answer_call(&snapshot, call, args as u32, &mut |size| {
                 alloc.call(&mut caller, size as i32).ok().map(|at| at as u32)
             })?;
             memory.write(&mut caller, origin as usize, &bytes).ok()?;
@@ -76,7 +77,7 @@ pub(crate) fn run(island: &Island, free: &BTreeMap<String, Value>) -> Result<Val
     let engine = wasmi::Engine::default();
     let module = wasmi::Module::new(&engine, &island.wasm[..]).map_err(|e| e.to_string())?;
     let mut store = wasmi::Store::new(&engine, ());
-    let linker = kernel_linker(&engine).map_err(|e| e.to_string())?;
+    let linker = kernel_linker(&engine, island.calls.clone()).map_err(|e| e.to_string())?;
     let instance = linker
         .instantiate(&mut store, &module)
         .and_then(|pre| pre.start(&mut store))
@@ -141,7 +142,7 @@ pub(crate) fn same_in_order(a: &Value, b: &Value) -> bool {
 }
 
 pub(crate) struct Wasmi {
-    pub(crate) modules: BTreeMap<String, Vec<u8>>,
+    pub(crate) modules: BTreeMap<String, (Vec<u8>, Vec<IslandCall>)>,
     pub(crate) runs: std::rc::Rc<std::cell::Cell<usize>>,
 }
 
@@ -149,9 +150,10 @@ impl orbital_core_eval::evaluator::islands::IslandRunner for Wasmi {
     fn run(&self, key: &str, input: &[u8]) -> Option<Vec<u8>> {
         self.runs.set(self.runs.get() + 1);
         let engine = wasmi::Engine::default();
-        let module = wasmi::Module::new(&engine, &self.modules.get(key)?[..]).ok()?;
+        let (wasm, calls) = self.modules.get(key)?;
+        let module = wasmi::Module::new(&engine, &wasm[..]).ok()?;
         let mut store = wasmi::Store::new(&engine, ());
-        let linker = kernel_linker(&engine).ok()?;
+        let linker = kernel_linker(&engine, calls.clone()).ok()?;
         let instance = linker
             .instantiate(&mut store, &module)
             .ok()?

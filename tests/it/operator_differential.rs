@@ -21,6 +21,8 @@ enum Arg {
     Float,
     /// A list of numbers.
     List,
+    /// A string.
+    Str,
 }
 
 /// The local reads of an expression typed by name: a number, or a list of numbers.
@@ -60,6 +62,7 @@ fn case(operator: &str, args: &[Arg]) -> Case {
                 OirType::Array { inner: Box::new(OirType::Number) },
                 serde_json::json!(format!("@{name}")),
             ),
+            Arg::Str => (OirType::String, serde_json::json!(format!("@{name}"))),
         };
         types.insert(name, ty);
         operands.push(operand);
@@ -82,6 +85,10 @@ fn value_for(seed: &mut Seed, arg: Arg) -> Value {
             _ => seed.number(100.0),
         },
         Arg::List => Value::array((0..seed.below(6)).map(|_| seed.number(50.0)).collect::<Vec<_>>()),
+        Arg::Str => {
+            let words = ["", "a", "Héllo", "mixed Case", "مرحبا", "  pad  "];
+            Value::String(words[seed.below(words.len() as u64) as usize].into())
+        }
     }
 }
 
@@ -152,5 +159,19 @@ fn operators_called_through_the_kernel_answer_what_the_walker_answers() {
     }
     for operator in ["math/mod", "math/atan2", "math/hypot"] {
         differential(operator, &[Arg::Num, Arg::Num]);
+    }
+}
+
+#[test]
+fn generic_list_operators_called_through_the_kernel_answer_what_the_walker_answers() {
+    for operator in ["array/sum", "array/len", "array/first", "array/last", "array/reverse"] {
+        differential(operator, &[Arg::List]);
+    }
+}
+
+#[test]
+fn string_operators_called_through_the_kernel_answer_what_the_walker_answers() {
+    for operator in ["str/len", "str/upper", "str/lower", "str/trim"] {
+        differential(operator, &[Arg::Str]);
     }
 }

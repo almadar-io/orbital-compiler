@@ -194,6 +194,7 @@ fn spec_of(
         inputs: island.inputs,
         output: island.output,
         wasm: island.wasm,
+        calls: island.calls,
     })
 }
 
