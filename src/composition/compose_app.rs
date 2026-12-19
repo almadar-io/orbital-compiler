@@ -52,9 +52,19 @@ fn str_of<'v>(v: &'v Value, key: &str) -> Option<&'v str> {
 
 fn arr_of<'v>(v: &'v Value, key: &str) -> &'v [Value] {
     v.get(key)
-        .and_then(Value::as_array)
-        .map(Vec::as_slice)
+        .and_then(Value::as_boxed_list)
         .unwrap_or(&[])
+}
+
+fn elem_of<'v>(v: &'v Value, key: &str, i: usize) -> Option<&'v Value> {
+    v.get(key).and_then(Value::as_boxed_list).and_then(|a| a.get(i))
+}
+
+fn elem_of_mut<'v>(v: &'v mut Value, key: &str, i: usize) -> Option<&'v mut Value> {
+    v.get_mut(key)
+        .and_then(Value::as_list_mut)
+        .and_then(orbital_core_base::array_data::ArrayData::as_boxed_mut)
+        .and_then(|a| a.get_mut(i))
 }
 
 fn is_schema(v: &Value) -> bool {
@@ -92,15 +102,15 @@ fn take_definitions(files: &mut [Value]) -> Vec<Value> {
             out.push(file.clone());
             continue;
         }
-        if let Value::Array(items) = file["orbitals"].take() {
+        if let Some(items) = file["orbitals"].take().as_boxed_list().map(<[Value]>::to_vec) {
             let stubs = items
                 .iter()
                 .map(|o| match o.get("name") {
                     Some(name) => json!({ "name": name }),
                     None => json!({}),
                 })
-                .collect();
-            file["orbitals"] = Value::Array(stubs);
+                .collect::<Vec<Value>>();
+            file["orbitals"] = Value::array(stubs);
             out.extend(items);
         }
     }
@@ -268,16 +278,18 @@ fn first_free_route(slug: &str, taken: &HashSet<String>) -> String {
 
 fn rewrite_inline_trait_name(node: &mut Value, old: &str, new: &str) {
     match node {
-        Value::Array(items) => items
-            .iter_mut()
-            .for_each(|i| rewrite_inline_trait_name(i, old, new)),
+        Value::Array(_) => {
+            for i in node.as_list_mut().and_then(orbital_core_base::array_data::ArrayData::as_boxed_mut).into_iter().flatten() {
+                rewrite_inline_trait_name(i, old, new);
+            }
+        }
         Value::Object(o) => {
             for key in ["name", "ref", "trait"] {
                 if o.get(key).and_then(Value::as_str) == Some(old) {
                     o.insert(key.to_string().into(), Value::string(new.to_string()));
                 }
             }
-            if let Some(Value::Array(traits)) = o.get_mut("traits") {
+            if let Some(traits) = o.get_mut("traits").and_then(Value::as_list_mut).and_then(orbital_core_base::array_data::ArrayData::as_boxed_mut) {
                 for t in traits.iter_mut() {
                     if t.as_str() == Some(old) {
                         *t = Value::string(new.to_string());
@@ -294,7 +306,10 @@ fn rewrite_inline_trait_name(node: &mut Value, old: &str, new: &str) {
 
 fn rewrite_own_route(node: &mut Value, old: &str, new: &str) {
     match node {
-        Value::Array(items) => {
+        Value::Array(_) => {
+            let Some(items) = node.as_list_mut().and_then(orbital_core_base::array_data::ArrayData::as_boxed_mut) else {
+                return;
+            };
             if items.first().and_then(Value::as_str) == Some("navigate")
                 && items.get(1).and_then(Value::as_str) == Some(old)
             {
@@ -327,11 +342,12 @@ fn merged_shape(existing: Option<&Value>, incoming: Option<&Value>) -> Result<Op
 fn rewrite_trait_refs_in_tree(node: &Value, renames: &HashMap<String, String>) -> Value {
     match node {
         Value::String(s) => Value::string(rewrite_trait_ref_token(s, renames)),
-        Value::Array(items) => Value::Array(
-            items
+        Value::Array(_) => Value::array(
+            node.as_boxed_list()
+                .unwrap_or_default()
                 .iter()
                 .map(|i| rewrite_trait_refs_in_tree(i, renames))
-                .collect(),
+                .collect::<Vec<Value>>(),
         ),
         Value::Object(o) => Value::Object(
             o.iter()
@@ -413,7 +429,7 @@ pub fn dedupe_composed_surface(orbitals: &mut [Value]) -> Value {
             .cloned()
             .chain(own_page_names.iter().cloned())
             .collect();
-        if let Some(Value::Array(pages)) = node.get_mut("pages") {
+        if let Some(pages) = node.get_mut("pages").and_then(Value::as_list_mut).and_then(orbital_core_base::array_data::ArrayData::as_boxed_mut) {
             for p in pages.iter_mut() {
                 let (Some(_), Some(page_name)) =
                     (str_of(p, "path"), str_of(p, "name").map(str::to_string))
@@ -506,7 +522,10 @@ fn is_field_binding(node: &Value, ctx: &FieldBinding) -> bool {
                 || (ctx.scope_entity_name == Some(ctx.entity_name)
                     && *s == format!("@entity.{}", ctx.field))
         }
-        Value::Array(a) if a.len() == 3 && a[0].as_str() == Some("object/get") => {
+        Value::Array(_)
+            if node.as_boxed_list().is_some_and(|a| a.len() == 3 && a[0].as_str() == Some("object/get")) =>
+        {
+            let a = node.as_boxed_list().unwrap_or_default();
             let (target, key) = (a[1].as_str(), a[2].as_str());
             (ctx.is_identity && target == Some("@user") && key == Some(ctx.field))
                 || (target == Some(format!("@{}", ctx.entity_name).as_str())
@@ -523,7 +542,8 @@ const EQUALITY_OPS: [&str; 6] = ["=", "==", "!=", "!==", "eq", "neq"];
 
 fn collect_field_comparison_literals(node: &Value, ctx: &FieldBinding, out: &mut BTreeSet<String>) {
     match node {
-        Value::Array(a) => {
+        Value::Array(_) => {
+            let a = node.as_boxed_list().unwrap_or_default();
             let op = a.first().and_then(Value::as_str);
             if op.is_some_and(|o| EQUALITY_OPS.contains(&o)) {
                 let args = &a[1..];
@@ -564,7 +584,7 @@ fn entity_field_of(s: &str) -> Option<&str> {
 
 fn is_user_id_token(node: &Value) -> bool {
     node.as_str() == Some("@user.id")
-        || node.as_array().is_some_and(|a| {
+        || node.as_boxed_list().is_some_and(|a| {
             a.first().and_then(Value::as_str) == Some("object/get")
                 && a.get(1).and_then(Value::as_str) == Some("@user")
                 && a.get(2).and_then(Value::as_str) == Some("id")
@@ -574,11 +594,13 @@ fn is_user_id_token(node: &Value) -> bool {
 fn entity_field_binding(node: &Value) -> Option<String> {
     match node {
         Value::String(s) => entity_field_of(s).map(str::to_string),
-        Value::Array(a)
-            if a.first().and_then(Value::as_str) == Some("object/get")
-                && a.get(1).and_then(Value::as_str) == Some("@entity") =>
+        Value::Array(_)
+            if node.as_boxed_list().is_some_and(|a| {
+                a.first().and_then(Value::as_str) == Some("object/get")
+                    && a.get(1).and_then(Value::as_str) == Some("@entity")
+            }) =>
         {
-            a.get(2).and_then(Value::as_str).map(str::to_string)
+            node.as_boxed_list().unwrap_or_default().get(2).and_then(Value::as_str).map(str::to_string)
         }
         _ => None,
     }
@@ -586,7 +608,8 @@ fn entity_field_binding(node: &Value) -> Option<String> {
 
 fn collect_owner_compared_fields(node: &Value, out: &mut BTreeSet<String>) {
     match node {
-        Value::Array(a) => {
+        Value::Array(_) => {
+            let a = node.as_boxed_list().unwrap_or_default();
             let op = a.first().and_then(Value::as_str);
             if matches!(op, Some("=") | Some("==")) {
                 let args = &a[1..];
@@ -623,7 +646,8 @@ fn is_persist_write(a: &[Value]) -> bool {
 
 fn collect_owner_stamped_fields(node: &Value, out: &mut BTreeMap<String, BTreeSet<String>>) {
     match node {
-        Value::Array(a) => {
+        Value::Array(_) => {
+            let a = node.as_boxed_list().unwrap_or_default();
             if is_persist_write(a) {
                 if let (Some(entity), Some(payload)) =
                     (a.get(2).and_then(Value::as_str), persist_payload(a))
@@ -648,7 +672,8 @@ fn collect_owner_stamped_fields(node: &Value, out: &mut BTreeMap<String, BTreeSe
 
 fn collect_persisted_fields(node: &Value, entity_name: &str, out: &mut BTreeSet<String>) {
     match node {
-        Value::Array(a) => {
+        Value::Array(_) => {
+            let a = node.as_boxed_list().unwrap_or_default();
             if is_persist_write(a) && a.get(2).and_then(Value::as_str) == Some(entity_name) {
                 if let Some(payload) = persist_payload(a) {
                     out.extend(payload.keys().map(|k| k.to_string()));
@@ -671,7 +696,7 @@ fn collect_persisted_fields(node: &Value, entity_name: &str, out: &mut BTreeSet<
 fn field_vocabulary(field: &Value) -> Option<Vec<String>> {
     if let Some(values) = field
         .get("values")
-        .and_then(Value::as_array)
+        .and_then(Value::as_boxed_list)
         .filter(|v| !v.is_empty())
     {
         return Some(
@@ -694,10 +719,10 @@ fn with_unioned_vocabulary(field: &Value, missing: &[String]) -> Value {
     let mut out = field.clone();
     if field
         .get("values")
-        .and_then(Value::as_array)
+        .and_then(Value::as_boxed_list)
         .is_some_and(|v| !v.is_empty())
     {
-        if let Some(Value::Array(values)) = out.get_mut("values") {
+        if let Some(values) = out.get_mut("values").and_then(Value::as_list_mut).and_then(orbital_core_base::array_data::ArrayData::as_boxed_mut) {
             values.extend(missing.iter().map(|m| Value::string(m.clone())));
         }
         return out;
@@ -877,7 +902,7 @@ fn rewrite_demoted_identity_expects(
     }
     let mut rewrites = Vec::new();
     for def in orbitals.iter_mut() {
-        let Some(expects) = def.get("expects").and_then(Value::as_array).cloned() else {
+        let Some(expects) = def.get("expects").and_then(Value::as_boxed_list).map(<[Value]>::to_vec) else {
             continue;
         };
         let def_name = str_of(def, "name").unwrap_or("").to_string();
@@ -896,7 +921,7 @@ fn rewrite_demoted_identity_expects(
             viewer_shape = merged_shape(viewer_shape.as_ref(), e.get("shape"))?;
             mutated = true;
             rewrites.push(json!({ "orbitalName": def_name, "entityName": name }));
-            let Some(shape) = e.get("shape").and_then(Value::as_array) else {
+            let Some(shape) = e.get("shape").and_then(Value::as_boxed_list) else {
                 next.push(json!({ "kind": "entity", "name": name }));
                 continue;
             };
@@ -1060,7 +1085,7 @@ fn retarget_demoted_owner_relations(
                 }
             }
         }
-        if let Some(Value::Array(aux)) = def.get_mut("auxiliaryEntities") {
+        if let Some(aux) = def.get_mut("auxiliaryEntities").and_then(Value::as_list_mut).and_then(orbital_core_base::array_data::ArrayData::as_boxed_mut) {
             for er in aux.iter_mut() {
                 if is_entity_reference_any(er) {
                     continue;
@@ -1178,13 +1203,15 @@ fn collect_owned_surface(
     traits: &mut BTreeSet<String>,
 ) {
     match node {
-        Value::Array(a) => a
+        Value::Array(_) => node
+            .as_boxed_list()
+            .unwrap_or_default()
             .iter()
             .for_each(|x| collect_owned_surface(x, pages, traits)),
         Value::Object(o) => {
             for p in o
                 .get("pages")
-                .and_then(Value::as_array)
+                .and_then(Value::as_boxed_list)
                 .into_iter()
                 .flatten()
             {
@@ -1199,7 +1226,7 @@ fn collect_owned_surface(
             }
             for t in o
                 .get("traits")
-                .and_then(Value::as_array)
+                .and_then(Value::as_boxed_list)
                 .into_iter()
                 .flatten()
             {
@@ -1224,7 +1251,7 @@ fn narrow_nav_items_to_owned_pages(orbitals: &mut [Value], owned: &BTreeSet<Stri
         let orbital_name = str_of(orbital, "name")
             .map(str::to_string)
             .unwrap_or_else(|| format!("orbital-{i}"));
-        let Some(Value::Array(traits)) = orbital.get_mut("traits") else {
+        let Some(traits) = orbital.get_mut("traits").and_then(Value::as_list_mut).and_then(orbital_core_base::array_data::ArrayData::as_boxed_mut) else {
             continue;
         };
         for t in traits.iter_mut() {
@@ -1241,7 +1268,7 @@ fn narrow_nav_items_to_owned_pages(orbitals: &mut [Value], owned: &BTreeSet<Stri
                 }
                 let mut kept = Vec::new();
                 let mut dropped = Vec::new();
-                for item in entry["default"].as_array().cloned().unwrap_or_default() {
+                for item in entry["default"].as_boxed_list().map(<[Value]>::to_vec).unwrap_or_default() {
                     match nav_item_href(&item) {
                         Some(href) if !owned.contains(href) => dropped.push(href.to_string()),
                         _ => kept.push(item),
@@ -1320,8 +1347,7 @@ fn narrow_config_nav_items(config: &Value, owned: &BTreeSet<String>) -> (Value, 
         }
         let mut dropped = Vec::new();
         let kept: Vec<Value> = field["default"]
-            .as_array()
-            .cloned()
+            .as_boxed_list().map(<[Value]>::to_vec)
             .unwrap_or_default()
             .into_iter()
             .filter(|item| match nav_item_href(item) {
@@ -1343,7 +1369,8 @@ fn narrow_config_nav_items(config: &Value, owned: &BTreeSet<String>) -> (Value, 
 
 fn collect_linked_paths(node: &Value, out: &mut HashSet<String>) {
     match node {
-        Value::Array(a) => {
+        Value::Array(_) => {
+            let a = node.as_boxed_list().unwrap_or_default();
             if a.first().and_then(Value::as_str) == Some("navigate") {
                 if let Some(t) = a.get(1).and_then(Value::as_str) {
                     out.insert(t.to_string());
@@ -1394,7 +1421,7 @@ fn link_landing_pages(
         return (config.clone(), Vec::new());
     }
     let (knob, field) = nav_knobs[0];
-    let list = field["default"].as_array().cloned().unwrap_or_default();
+    let list = field["default"].as_boxed_list().map(<[Value]>::to_vec).unwrap_or_default();
     let mut linked = HashSet::new();
     collect_linked_paths(&Value::array(orbitals.to_vec()), &mut linked);
     collect_linked_paths(config, &mut linked);
@@ -1555,7 +1582,8 @@ fn move_routes(node: &Value, roots: &BTreeSet<String>, base: &str, in_pages: boo
     };
     let hit = |v: &str| roots.iter().any(|r| under_root(v, r));
     match node {
-        Value::Array(a) => {
+        Value::Array(_) => {
+            let a = node.as_boxed_list().unwrap_or_default();
             let mut out: Vec<Value> = a
                 .iter()
                 .map(|x| move_routes(x, roots, base, in_pages))
@@ -1604,7 +1632,7 @@ fn rename_collection(file: &Value, from: &str, to: &str) -> Value {
         {
             swap(&mut o["entity"]);
         }
-        if let Some(Value::Array(aux)) = o.get_mut("auxiliaryEntities") {
+        if let Some(aux) = o.get_mut("auxiliaryEntities").and_then(Value::as_list_mut).and_then(orbital_core_base::array_data::ArrayData::as_boxed_mut) {
             for e in aux.iter_mut().filter(|e| !is_entity_reference_any(e)) {
                 swap(e);
             }
@@ -1643,7 +1671,8 @@ fn rename_token(value: &str, from: &str, to: &str) -> String {
 fn rename_entity_walk(node: &Value, from: &str, to: &str) -> Value {
     match node {
         Value::String(s) => Value::string(rename_token(s, from, to)),
-        Value::Array(a) => {
+        Value::Array(_) => {
+            let a = node.as_boxed_list().unwrap_or_default();
             let mut out: Vec<Value> = a.iter().map(|x| rename_entity_walk(x, from, to)).collect();
             let op = a.first().and_then(Value::as_str);
             if matches!(op, Some("fetch" | "spawn"))
@@ -1798,7 +1827,7 @@ fn rename_entity_in(
 ) -> Value {
     let mut tree = orbital.clone();
     if let Some(atom_of) = atom_trait_of {
-        if let Some(Value::Array(traits)) = tree.get("traits").cloned().as_ref() {
+        if let Some(traits) = tree.get("traits").and_then(Value::as_boxed_list).map(<[Value]>::to_vec) {
             tree["traits"] = Value::Array(
                 traits
                     .iter()
@@ -1813,11 +1842,11 @@ fn rename_entity_in(
                     .collect(),
             );
         }
-        if let Some(Value::Array(pages)) = tree.get("pages").cloned().as_ref() {
+        if let Some(pages) = tree.get("pages").and_then(Value::as_boxed_list).map(<[Value]>::to_vec) {
             tree["pages"] = Value::Array(
                 pages
                     .iter()
-                    .map(|page| match page.get("traits").and_then(Value::as_array) {
+                    .map(|page| match page.get("traits").and_then(Value::as_boxed_list) {
                         Some(pts) if page.is_object() => {
                             let mut p = page.clone();
                             p["traits"] = Value::Array(
@@ -1864,7 +1893,7 @@ fn ledger_rename(ledger: &Value, id: &str, to: &str, at: &str) -> Value {
 fn declaration_ids(orbitals: &[Value], name: &str) -> Vec<String> {
     fn visit(node: &Value, name: &str, out: &mut Vec<String>) {
         match node {
-            Value::Array(a) => a.iter().for_each(|x| visit(x, name, out)),
+            Value::Array(_) => node.as_boxed_list().unwrap_or_default().iter().for_each(|x| visit(x, name, out)),
             Value::Object(o) => {
                 if o.get("name").and_then(Value::as_str) == Some(name)
                     && o.get("fields").is_some_and(Value::is_array)
@@ -2197,7 +2226,7 @@ fn rename_nav_hrefs(config: &Value, from: &str, to: &str) -> Value {
         if !is_nav_items_field(field) {
             continue;
         }
-        let items = field["default"].as_array().cloned().unwrap_or_default();
+        let items = field["default"].as_boxed_list().map(<[Value]>::to_vec).unwrap_or_default();
         if !items.iter().any(|i| nav_item_href(i) == Some(from)) {
             continue;
         }
@@ -2218,10 +2247,12 @@ fn rename_nav_hrefs(config: &Value, from: &str, to: &str) -> Value {
 
 fn rename_listen_sources(node: &Value, orbital: &str, from: &str, to: &str) -> Value {
     match node {
-        Value::Array(a) => Value::Array(
-            a.iter()
+        Value::Array(_) => Value::array(
+            node.as_boxed_list()
+                .unwrap_or_default()
+                .iter()
                 .map(|x| rename_listen_sources(x, orbital, from, to))
-                .collect(),
+                .collect::<Vec<Value>>(),
         ),
         Value::Object(o) => {
             let mut out: Map = o
@@ -2242,7 +2273,8 @@ fn rename_listen_sources(node: &Value, orbital: &str, from: &str, to: &str) -> V
 
 fn rename_route_links(node: &Value, from: &str, to: &str) -> Value {
     match node {
-        Value::Array(a) => {
+        Value::Array(_) => {
+            let a = node.as_boxed_list().unwrap_or_default();
             let mut out: Vec<Value> = a.iter().map(|x| rename_route_links(x, from, to)).collect();
             if a.first().and_then(Value::as_str) == Some("navigate")
                 && a.get(1).and_then(Value::as_str) == Some(from)
@@ -2306,7 +2338,7 @@ fn config_forward_tokens(entry: &Value) -> Vec<String> {
     fn walk(v: &Value, out: &mut Vec<String>) {
         match v {
             Value::String(s) if s.starts_with(CONFIG_FORWARD_PREFIX) => out.push(s.to_string()),
-            Value::Array(a) => a.iter().for_each(|x| walk(x, out)),
+            Value::Array(_) => v.as_boxed_list().unwrap_or_default().iter().for_each(|x| walk(x, out)),
             Value::Object(o) => o.values().for_each(|x| walk(x, out)),
             _ => {}
         }
@@ -2380,14 +2412,13 @@ fn union_organism_configs(sources: &[Value]) -> Option<Value> {
             if !is_nav_items_field(&held) || !is_nav_items_field(field) {
                 continue;
             }
-            let held_list = held["default"].as_array().cloned().unwrap_or_default();
+            let held_list = held["default"].as_boxed_list().map(<[Value]>::to_vec).unwrap_or_default();
             let listed: HashSet<String> = held_list
                 .iter()
                 .filter_map(|i| nav_item_href(i).map(str::to_string))
                 .collect();
             let added: Vec<Value> = field["default"]
-                .as_array()
-                .cloned()
+                .as_boxed_list().map(<[Value]>::to_vec)
                 .unwrap_or_default()
                 .into_iter()
                 .filter(|i| nav_item_href(i).is_none_or(|h| !listed.contains(h)))
@@ -2688,7 +2719,7 @@ fn with_upstream_os_grants(
         .into_iter()
         .map(|mut f| {
             let app_level = if is_schema(&f) { f.as_object_mut().and_then(|o| o.shift_remove("osGrants")) } else { None };
-            match f.get_mut("orbitals").and_then(Value::as_array_mut) {
+            match f.get_mut("orbitals").and_then(Value::as_list_mut).and_then(orbital_core_base::array_data::ArrayData::as_boxed_mut) {
                 Some(orbitals) => {
                     orbitals.iter_mut().try_for_each(grant)?;
                     if let Some(app_level) = &app_level {
@@ -2752,7 +2783,7 @@ pub fn compose_app_from_owned_files(
     let (inbound, egress) = declared_reach(&files, lookups.imported_program_of);
     let mut surface = compose_orbital_surface_owned(files, lookups, &options.now)?;
     let orbitals = match surface["orbitals"].take() {
-        Value::Array(items) => items.into_inner(),
+        Value::Array(items) => items.into_inner().into_vec(),
         _ => Vec::new(),
     };
     let composed = compose_behaviors(ComposeBehaviorsInput {
@@ -2985,7 +3016,7 @@ fn reads_config_knob(node: &Value, knob: &str) -> bool {
             .strip_prefix(CONFIG_FORWARD_PREFIX)
             .and_then(|rest| rest.strip_prefix(knob))
             .is_some_and(|tail| tail.is_empty() || tail.starts_with('.')),
-        Value::Array(a) => a.iter().any(|x| reads_config_knob(x, knob)),
+        Value::Array(_) => node.as_boxed_list().unwrap_or_default().iter().any(|x| reads_config_knob(x, knob)),
         Value::Object(o) => o.values().any(|x| reads_config_knob(x, knob)),
         _ => false,
     }
@@ -3038,11 +3069,11 @@ pub fn apply_compose_overrides(schema: &mut Value, overrides: &Value) -> Result<
         };
         // (orbital index, trait index): None names the orbital itself.
         let mut found: Vec<(usize, Option<usize>)> = Vec::new();
-        for (oi, orbital) in schema.get("orbitals").and_then(Value::as_array).into_iter().flatten().enumerate() {
+        for (oi, orbital) in schema.get("orbitals").and_then(Value::as_boxed_list).into_iter().flatten().enumerate() {
             if str_of(orbital, "name") == Some(trait_name) {
                 found.push((oi, None));
             }
-            for (ti, t) in orbital.get("traits").and_then(Value::as_array).into_iter().flatten().enumerate() {
+            for (ti, t) in orbital.get("traits").and_then(Value::as_boxed_list).into_iter().flatten().enumerate() {
                 if str_of(t, "name") == Some(trait_name) {
                     found.push((oi, Some(ti)));
                 }
@@ -3053,17 +3084,21 @@ pub fn apply_compose_overrides(schema: &mut Value, overrides: &Value) -> Result<
             [one] => *one,
             many => return Err(format!("override \"{key}\" is ambiguous: {} traits or orbitals are named {trait_name}", many.len())),
         };
-        let owner = str_of(&schema["orbitals"][oi], "name").unwrap_or_default().to_string();
-        let orbital = &mut schema["orbitals"][oi];
+        let owner = elem_of(&schema, "orbitals", oi).and_then(|o| str_of(o, "name")).unwrap_or_default().to_string();
+        let Some(orbital) = elem_of_mut(schema, "orbitals", oi) else {
+            return Err(format!("override \"{key}\" names no orbital {trait_name} in the composed program"));
+        };
         let declared = match ti {
             None => orbital.get("config").and_then(|c| c.get(knob)),
-            Some(ti) => orbital["traits"][ti].get("config").and_then(|c| c.get(knob)),
+            Some(ti) => elem_of(orbital, "traits", ti).and_then(|t| t.get("config")).and_then(|c| c.get(knob)),
         }
         .is_some_and(Value::is_object);
-        let forwarded = ti.is_some_and(|ti| orbital["traits"][ti]["config"][knob].get("forwardedFrom").is_some());
+        let forwarded = ti.is_some_and(|ti| {
+            elem_of(orbital, "traits", ti).is_some_and(|t| t["config"][knob].get("forwardedFrom").is_some())
+        });
         let read = match ti {
             None => orbital_knob_is_read(orbital, knob),
-            Some(ti) => body_reads_config_knob(&orbital["traits"][ti], knob, false),
+            Some(ti) => elem_of(orbital, "traits", ti).is_some_and(|t| body_reads_config_knob(t, knob, false)),
         };
         if declared && !forwarded && !read {
             return Err(format!(
@@ -3072,7 +3107,7 @@ pub fn apply_compose_overrides(schema: &mut Value, overrides: &Value) -> Result<
         }
         let field = match ti {
             None => orbital.get_mut("config").and_then(|c| c.get_mut(knob)),
-            Some(ti) => orbital["traits"][ti].get_mut("config").and_then(|c| c.get_mut(knob)),
+            Some(ti) => elem_of_mut(orbital, "traits", ti).and_then(|t| t.get_mut("config")).and_then(|c| c.get_mut(knob)),
         };
         let Some(field) = field.filter(|f| f.is_object()) else {
             return Err(format!("override \"{key}\" names no knob {knob} of {trait_name}"));
@@ -3102,7 +3137,7 @@ pub fn apply_compose_overrides(schema: &mut Value, overrides: &Value) -> Result<
         // An orbital knob was folded into the trait knobs that forward it when the program resolved; they follow it.
         if ti.is_none() {
             let forward = format!("@config.{knob}");
-            for t in orbital.get_mut("traits").and_then(Value::as_array_mut).into_iter().flatten() {
+            for t in orbital.get_mut("traits").and_then(Value::as_list_mut).and_then(orbital_core_base::array_data::ArrayData::as_boxed_mut).into_iter().flatten() {
                 for f in t.get_mut("config").and_then(Value::as_object_mut).into_iter().flat_map(|c| c.values_mut()) {
                     if f.get("forwardedFrom").and_then(Value::as_str) == Some(forward.as_str()) {
                         f["default"] = value.clone();
@@ -3124,6 +3159,10 @@ mod tests {
     }
 
     use super::*;
+
+    fn at(v: &Value, i: usize) -> &Value {
+        v.as_boxed_list().and_then(|a| a.get(i)).expect("a boxed list element")
+    }
     use std::path::PathBuf;
 
     fn fixtures() -> Vec<(String, Value)> {
@@ -3222,8 +3261,8 @@ mod tests {
         let now = "2026-01-01T00:00:00.000Z";
         let files = args
             .first()
-            .and_then(Value::as_array)
-            .cloned()
+            .and_then(Value::as_boxed_list)
+            .map(<[Value]>::to_vec)
             .unwrap_or_default();
         match str_of(golden, "fn").unwrap_or("") {
             "dedupeComposedSurface" => {
@@ -3266,8 +3305,8 @@ mod tests {
                             golden["result"],
                             result
                         ));
-                    } else if golden["argsAfter"][0].is_array()
-                        && Value::array(after) != golden["argsAfter"][0]
+                    } else if at(&golden["argsAfter"], 0).is_array()
+                        && Value::array(after) != *at(&golden["argsAfter"], 0)
                     {
                         failures.push(format!("{name}: the orbitals after differ"));
                     }
@@ -3301,8 +3340,8 @@ mod tests {
         ];
         let renames = dedupe_composed_surface(&mut orbitals);
         assert_eq!(renames["routes"], jv!([]), "{renames}");
-        assert_eq!(orbitals[1]["pages"][0]["address"]["path"], Value::from("/"));
-        assert_eq!(orbitals[1]["pages"][0]["path"], Value::from(""));
+        assert_eq!(at(&orbitals[1]["pages"], 0)["address"]["path"], Value::from("/"));
+        assert_eq!(at(&orbitals[1]["pages"], 0)["path"], Value::from(""));
     }
 
     #[test]
@@ -3312,7 +3351,7 @@ mod tests {
             orbital_with_pages("DocsOrbital", jv!([{ "name": "Docs", "path": "/", "traits": [] }])),
         ];
         let renames = dedupe_composed_surface(&mut orbitals);
-        assert_eq!(renames["routes"].as_array().map(Vec::len), Some(1), "{renames}");
+        assert_eq!(renames["routes"].as_boxed_list().map(<[Value]>::len), Some(1), "{renames}");
     }
 
     #[test]
@@ -3327,8 +3366,8 @@ mod tests {
                 ] }),
         ];
         dedupe_composed_surface(&mut orbitals);
-        assert_ne!(orbitals[1]["pages"][0]["path"], Value::from("/"));
-        assert_eq!(orbitals[1]["pages"][1]["address"]["path"], Value::from("/"));
+        assert_ne!(at(&orbitals[1]["pages"], 0)["path"], Value::from("/"));
+        assert_eq!(at(&orbitals[1]["pages"], 1)["address"]["path"], Value::from("/"));
     }
 
     #[test]
@@ -3416,7 +3455,7 @@ mod tests {
         let server = composable("server", "Http", Some(jv!({ "env": ["NODE_ENV"] })), Some(getenv("NODE_ENV")), None);
         let app = composable("app", "Notes", None, None, None);
         let composed = compose(&[app, server], None).unwrap();
-        let orbital = |name: &str| composed["orbitals"].as_array().unwrap().iter().find(|o| o["name"] == jv!(name)).unwrap().clone();
+        let orbital = |name: &str| composed["orbitals"].as_boxed_list().unwrap().iter().find(|o| o["name"] == jv!(name)).unwrap().clone();
         assert_eq!(orbital("Http")["osGrants"]["env"], jv!(["NODE_ENV"]), "the server's env grant stays on its orbital: {composed}");
         assert!(orbital("Notes").get("osGrants").is_none(), "a sibling orbital gains nothing: {}", orbital("Notes"));
         assert!(composed.get("osGrants").is_none(), "the app level declares nothing: {}", composed["osGrants"]);
@@ -3478,11 +3517,11 @@ mod tests {
     fn an_override_reaches_the_knob_and_its_grant() {
         let overrides = jv!({ "HttpTrait.port": 4100, "grants": { "net": [{ "target": "127.0.0.1:4100", "kinds": ["listen"] }] } });
         let composed = compose(&[knobbed()], Some(&overrides)).unwrap();
-        let t = &composed["orbitals"][0]["traits"][0];
+        let t = &at(&at(&composed["orbitals"], 0)["traits"], 0);
         assert_eq!(t["config"]["port"]["default"], jv!(4100), "{t}");
         assert_eq!(composed["osGrants"]["net"], jv!([{ "target": "127.0.0.1:4100", "kinds": ["listen"] }]));
         let plain = compose(&[knobbed()], None).unwrap();
-        assert_eq!(plain["orbitals"][0]["traits"][0]["config"]["port"]["default"], jv!(3000), "control: no overrides keeps the default");
+        assert_eq!(at(&at(&plain["orbitals"], 0)["traits"], 0)["config"]["port"]["default"], jv!(3000), "control: no overrides keeps the default");
         assert!(plain.get("osGrants").is_none(), "control: and widens no grant");
     }
 
@@ -3498,7 +3537,7 @@ mod tests {
         let mut program = knobbed();
         program["osGrants"] = jv!({ "kv": { "sessions": ["read"] } });
         let composed = compose(&[program], Some(&jv!({ "grants": { "kv": { "cache": ["read"] } } }))).unwrap();
-        assert_eq!(composed["orbitals"][0]["osGrants"]["kv"], jv!({ "sessions": ["read"] }), "control: the program's own kv stays on its orbital");
+        assert_eq!(at(&composed["orbitals"], 0)["osGrants"]["kv"], jv!({ "sessions": ["read"] }), "control: the program's own kv stays on its orbital");
         assert_eq!(composed["osGrants"]["kv"], jv!({ "cache": ["read"] }), "the override's kv survives compose");
         assert!(compose(&[knobbed()], Some(&jv!({ "grants": { "bogus": [] } }))).is_err(), "an unknown grant family is refused");
     }
@@ -3515,9 +3554,9 @@ mod tests {
         }] });
         let mut schema = program();
         apply_compose_overrides(&mut schema, &jv!({ "Api.port": 4100, "ApiHttp1.backlog": 32 })).unwrap();
-        assert_eq!(schema["orbitals"][0]["config"]["port"]["default"], jv!(4100), "{schema}");
-        assert_eq!(schema["orbitals"][0]["traits"][0]["config"]["backlog"]["default"], jv!(32), "control: a trait knob still lands on the trait");
-        assert_eq!(schema["orbitals"][0]["traits"][0]["config"]["port"]["default"], jv!(4100), "the trait knob forwarded from the orbital knob follows it");
+        assert_eq!(at(&schema["orbitals"], 0)["config"]["port"]["default"], jv!(4100), "{schema}");
+        assert_eq!(at(&at(&schema["orbitals"], 0)["traits"], 0)["config"]["backlog"]["default"], jv!(32), "control: a trait knob still lands on the trait");
+        assert_eq!(at(&at(&schema["orbitals"], 0)["traits"], 0)["config"]["port"]["default"], jv!(4100), "the trait knob forwarded from the orbital knob follows it");
         let mut same = jv!({ "orbitals": [{ "name": "Api", "config": { "port": { "type": "number", "default": 1 } },
             "traits": [{ "name": "Api", "config": { "port": { "type": "number", "default": 2 } } }] }] });
         let error = apply_compose_overrides(&mut same, &jv!({ "Api.port": 9 })).unwrap_err();
@@ -3535,7 +3574,7 @@ mod tests {
         let error = compose(&[program(jv!(["set", "@entity.id", "folded"]))], Some(&overrides)).unwrap_err();
         assert!(error.contains("override \"SeedTrait.seedRuntime\" sets a knob SeedTrait no longer reads"), "{error}");
         let live = compose(&[program(jv!(["when", "@config.seedRuntime", ["set", "@entity.id", "x"]]))], Some(&overrides)).unwrap();
-        assert_eq!(live["orbitals"][0]["traits"][0]["config"]["seedRuntime"]["default"], jv!(true), "control: a knob the trait still reads is set");
+        assert_eq!(at(&at(&live["orbitals"], 0)["traits"], 0)["config"]["seedRuntime"]["default"], jv!(true), "control: a knob the trait still reads is set");
         let path = compose(
             &[composable("seed", "Seed", None, Some(jv!(["set", "@entity.id", "@config.names.first"])), Some(jv!({ "names": { "type": "object", "default": { "first": "a" } } })))],
             Some(&jv!({ "SeedTrait.names": { "first": "b" } })),
@@ -3558,7 +3597,7 @@ mod tests {
         assert!(error.contains("override \"Api.port\" sets a knob Api no longer reads"), "{error}");
         let mut live = program(jv!([["set", "@entity.port", "@config.port"]]));
         apply_compose_overrides(&mut live, &jv!({ "Api.port": 4100 })).unwrap();
-        assert_eq!(live["orbitals"][0]["traits"][0]["config"]["port"]["default"], jv!(4100), "control: the forwarding trait reads its knob, so the orbital knob is live");
+        assert_eq!(at(&at(&live["orbitals"], 0)["traits"], 0)["config"]["port"]["default"], jv!(4100), "control: the forwarding trait reads its knob, so the orbital knob is live");
     }
 
     #[test]

@@ -234,7 +234,7 @@ fn same(a: &Value, b: &Value) -> bool {
         }
         (Value::Int(x), Value::Int(y)) => x == y,
         (Value::Array(x), Value::Array(y)) => {
-            x.len() == y.len() && x.iter().zip(y.iter()).all(|(p, q)| same(p, q))
+            x.len() == y.len() && x.view().iter().zip(y.view().iter()).all(|(p, q)| same(&p, &q))
         }
         (Value::Object(x), Value::Object(y)) => {
             x.len() == y.len()
@@ -249,7 +249,7 @@ fn same(a: &Value, b: &Value) -> bool {
 fn same_in_order(a: &Value, b: &Value) -> bool {
     match (a, b) {
         (Value::Array(x), Value::Array(y)) => {
-            x.len() == y.len() && x.iter().zip(y.iter()).all(|(p, q)| same_in_order(p, q))
+            x.len() == y.len() && x.view().iter().zip(y.view().iter()).all(|(p, q)| same_in_order(&p, &q))
         }
         (Value::Object(x), Value::Object(y)) => {
             x.len() == y.len()
@@ -290,7 +290,7 @@ fn where_the_engine_fails_the_island_traps() {
     let mut free = inputs(3, 6, 4);
     free.insert("n".to_string(), Value::Number(f64::INFINITY));
     free.insert("iterations".to_string(), Value::Int(1));
-    let mut rigs = free["rigs"].as_array().expect("rigs").clone();
+    let mut rigs = free["rigs"].as_boxed_list().expect("rigs").to_vec();
     rigs[1] = record(vec![
         ("fixed", Value::Bool(false)),
         ("r", Value::Number(1.0)),
@@ -358,7 +358,7 @@ fn write_the_settle_loop_bench() {
     std::fs::write(dir.join("island.wasm"), &island.wasm).expect("writes");
     std::fs::write(dir.join("inputs.bin"), encode(&pairs).expect("fits")).expect("writes");
     let mut bits = Vec::new();
-    for motion in expected.as_array().expect("motions").iter() {
+    for motion in expected.as_list().expect("motions").iter() {
         for key in ["x", "y", "vx", "vy"] {
             let field = motion.get(key).expect("field").clone();
             let (tag, payload) = match field {
@@ -564,7 +564,7 @@ fn control_without_islands_installed_the_kernel_only_evaluates() {
 fn where_the_island_traps_the_kernel_answers_evaluations_error() {
     let runs = installed();
     let mut free = inputs(3, 6, 1);
-    let mut rigs = free["rigs"].as_array().expect("rigs").clone();
+    let mut rigs = free["rigs"].as_boxed_list().expect("rigs").to_vec();
     rigs[1] = record(vec![
         ("fixed", Value::Bool(false)),
         ("r", Value::Number(1.0)),
@@ -657,7 +657,7 @@ fn write_the_browser_host_fixture() {
     let free = inputs(31, 6, 4);
     let expected = engine(&free).expect("the engine settles");
     let mut bits = Vec::new();
-    for motion in expected.as_array().expect("motions").iter() {
+    for motion in expected.as_list().expect("motions").iter() {
         for key in ["x", "y", "vx", "vy"] {
             let (tag, payload) = match motion.get(key).expect("field").clone() {
                 Value::Int(i) => (1u64, i as u64),
@@ -669,7 +669,7 @@ fn write_the_browser_host_fixture() {
         }
     }
     let mut trapping = inputs(3, 6, 1);
-    let mut rigs = trapping["rigs"].as_array().expect("rigs").clone();
+    let mut rigs = trapping["rigs"].as_boxed_list().expect("rigs").to_vec();
     rigs[1] = record(vec![
         ("fixed", Value::Bool(false)),
         ("r", Value::Number(1.0)),

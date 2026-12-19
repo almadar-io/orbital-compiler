@@ -310,7 +310,7 @@ pub fn compose_behaviors(
         // If the orbital already has non-empty pages, keep them.
         let already_has_pages = obj
             .get("pages")
-            .and_then(|p| p.as_array())
+            .and_then(|p| p.as_list())
             .map(|a| !a.is_empty())
             .unwrap_or(false);
 
@@ -383,7 +383,7 @@ fn apply_event_wiring_value(orbitals: &mut [Value], wiring: &[EventWiringEntry])
             ensure_array_field(source_trait, "emits");
             let emits = source_trait
                 .get_mut("emits")
-                .and_then(|v| v.as_array_mut())
+                .and_then(|v| v.as_boxed_list_mut())
                 .expect("ensured");
             let already = emits
                 .iter()
@@ -401,7 +401,7 @@ fn apply_event_wiring_value(orbitals: &mut [Value], wiring: &[EventWiringEntry])
             ensure_array_field(target_trait, "listens");
             let listens = target_trait
                 .get_mut("listens")
-                .and_then(|v| v.as_array_mut())
+                .and_then(|v| v.as_boxed_list_mut())
                 .expect("ensured");
             let already = listens.iter().any(|l| {
                 l.get("event").and_then(|v| v.as_str()) == Some(entry.event.as_str())
@@ -438,7 +438,7 @@ fn find_inline_trait_mut<'a>(
         let traits = match orbital
             .as_object_mut()
             .and_then(|o| o.get_mut("traits"))
-            .and_then(|t| t.as_array_mut())
+            .and_then(|t| t.as_boxed_list_mut())
         {
             Some(t) => t,
             None => continue,

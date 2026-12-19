@@ -404,7 +404,7 @@ impl AwaitRenderTree for orbital_core_base::value::Value {
     }
     fn elements_mut(&mut self) -> Option<&mut [Self]> {
         match self {
-            Self::Array(items) => Some(items.as_mut_slice()),
+            Self::Array(items) => items.as_boxed_mut().map(Vec::as_mut_slice),
             _ => None,
         }
     }
