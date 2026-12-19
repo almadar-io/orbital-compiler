@@ -36,8 +36,7 @@ pub mod loader;
 pub mod phases;
 
 // inference — expression type inference
-#[path = "inference/type_infer.rs"]
-pub mod type_infer;
+pub use orbital_core_eval::type_infer;
 
 // codegen — IR handed to a shell backend
 #[path = "codegen/generate.rs"]

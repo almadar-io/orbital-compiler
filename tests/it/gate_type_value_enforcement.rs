@@ -88,17 +88,34 @@ fn compat_predicates_live_only_in_core() {
 }
 
 #[test]
-fn inferencer_lives_only_in_compiler() {
-    let compiler = crate_src("orbital-compiler");
+fn inferencer_lives_only_in_eval() {
+    let mut eval = String::new();
+    let eval_src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../orbital-core/crates/eval/src");
+    fn walk(dir: &Path, out: &mut String) {
+        for entry in fs::read_dir(dir).expect("read_dir").flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(&path, out);
+            } else if path.extension().and_then(|e| e.to_str()) == Some("rs") {
+                out.push_str(&fs::read_to_string(&path).unwrap_or_default());
+            }
+        }
+    }
+    walk(&eval_src, &mut eval);
     assert_eq!(
-        count(&compiler, "pub fn infer_oir_expr_type"),
+        count(&eval, "pub fn infer_oir_expr_type"),
         1,
         "infer_oir_expr_type (the one OirExpr→OirType inferencer) must be defined \
-         exactly once, in orbital-compiler"
+         exactly once, in orbital-core-eval"
+    );
+    assert_eq!(
+        count(&crate_src("orbital-compiler"), "fn infer_oir_expr_type"),
+        0,
+        "orbital-compiler re-defines infer_oir_expr_type — it re-exports orbital_core_eval::type_infer"
     );
 
     // No sibling crate grows a second OirExpr→OirType inferencer.
-    for c in ["orbital-core", "orbital-lolo", "orbital-shell-typescript"] {
+    for c in ["orbital-lolo", "orbital-shell-typescript"] {
         let src = crate_src(c);
         assert_eq!(
             count(&src, "fn infer_oir_expr_type"),
