@@ -1,7 +1,7 @@
 //! Each operator the island emitter lowers answers what the walker answers, to the bit and the int-or-float tag, over
 //! seeded inputs mixing Int and Number; where the walker fails, the island traps.
 
-use super::island_harness::{run, same, Seed};
+use super::island_harness::{run, same, Native, Seed};
 use orbital_compiler::island::{compile_island, Island};
 use orbital_core_base::ir::step::lower::{table_mode, RootLayouts, StepTypes};
 use orbital_core_base::ir::step::lower_step_typed;
@@ -109,6 +109,7 @@ fn value_for(seed: &mut Seed, arg: Arg) -> Value {
 
 /// Walker against island over 20 seeded inputs: both answer the same bits, or both fail.
 fn compare_rounds(operator: &str, args: &[Arg], source: &SExpression, island: &Island) -> Result<(), String> {
+    let native = Native::of(island).map_err(|why| format!("{operator}: wasmtime refuses the island: {why}"))?;
     let mut seed = Seed(operator.bytes().fold(7u64, |h, b| h.wrapping_mul(31).wrapping_add(b as u64)));
     for round in 0..20 {
         let free: BTreeMap<String, Value> = args
@@ -127,6 +128,12 @@ fn compare_rounds(operator: &str, args: &[Arg], source: &SExpression, island: &I
             (Ok(w), Ok(r)) => return Err(format!("{operator} round {round} {free:?}: walker {w} island {r}")),
             (Err(_), Err(_)) => {}
             _ => return Err(format!("{operator} round {round} {free:?}: walker {walked:?} island {ran:?}")),
+        }
+        let natively = native.run(island, &free);
+        match (&walked, &natively) {
+            (Ok(w), Ok(r)) if same(w, r) => {}
+            (Err(_), Err(_)) => {}
+            _ => return Err(format!("{operator} round {round} {free:?}: walker {walked:?} wasmtime {natively:?}")),
         }
     }
     Ok(())

@@ -21,6 +21,7 @@ syn = { version = "2", features = ["full"] }
 
 [dev-dependencies]
 wasmi = "0.40"
+orbital-core-tier = { git = "https://github.com/almadar-io/orbital-core", branch = "main" }
 libm = "0.2"
 pretty_assertions = "1.4"
 tempfile = "3.10"

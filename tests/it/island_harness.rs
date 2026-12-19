@@ -107,6 +107,34 @@ pub(crate) fn run(island: &Island, free: &BTreeMap<String, Value>) -> Result<Val
     decode(data, at, &island.output).ok_or_else(|| "the answer does not decode".to_string())
 }
 
+/// The island run natively by wasmtime (the runner native hosts install), compiled once per island.
+pub(crate) struct Native(orbital_core_tier::WasmtimeRunner);
+
+impl Native {
+    pub(crate) fn of(island: &Island) -> Result<Self, String> {
+        let spec = orbital_core_base::ir::step::island::IslandSpec {
+            key: "island".to_string(),
+            head: String::new(),
+            arity: 0,
+            inputs: island.inputs.clone(),
+            output: island.output.clone(),
+            wasm: island.wasm.clone(),
+            calls: island.calls.clone(),
+        };
+        orbital_core_tier::WasmtimeRunner::new(&[spec]).map(Native)
+    }
+
+    pub(crate) fn run(&self, island: &Island, free: &BTreeMap<String, Value>) -> Result<Value, String> {
+        use orbital_core_eval::evaluator::islands::IslandRunner;
+        let values: Vec<Value> = island.inputs.iter().map(|input| input_value(free, &input.root, &input.steps)).collect();
+        let pairs: Vec<(&Value, &_)> = values.iter().zip(island.inputs.iter().map(|input| &input.machine)).collect();
+        let bytes = encode(&pairs).ok_or("an input does not fit its shape")?;
+        let memory = self.0.run("island", &bytes).ok_or("trap")?;
+        let at = u32::from_le_bytes(memory[ANSWER as usize..ANSWER as usize + 4].try_into().expect("a word"));
+        decode(&memory, at, &island.output).ok_or_else(|| "the answer does not decode".to_string())
+    }
+}
+
 pub(crate) fn same(a: &Value, b: &Value) -> bool {
     match (a, b) {
         (Value::Number(x), Value::Number(y)) => {

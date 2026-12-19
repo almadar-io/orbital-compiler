@@ -396,6 +396,22 @@ fn the_kernel_answers_the_settle_loop_from_its_island_as_evaluation_would() {
 }
 
 #[test]
+fn natively_wasmtime_answers_the_settle_loop_as_evaluation_would() {
+    orbital_core_eval::evaluator::islands::uninstall();
+    let specs = islands_of(&force_sim_schema());
+    let runner = orbital_core_tier::WasmtimeRunner::new(&specs).expect("wasmtime compiles every island");
+    orbital_core_eval::evaluator::islands::install(&specs, Box::new(runner)).expect("installs");
+    let source = settled_source();
+    for seed in [31, 32, 33] {
+        let ctx = kernel_ctx(&inputs(seed, 10, 8));
+        let got = orbital_core_eval::evaluator::Evaluator::new().evaluate(&source, &ctx).expect("answers");
+        let expected = orbital_core_eval::evaluator::eval_expr(&source, &ctx).expect("evaluates");
+        assert!(same(&expected, &got), "seed {seed}");
+    }
+    orbital_core_eval::evaluator::islands::uninstall();
+}
+
+#[test]
 fn control_without_islands_installed_the_kernel_only_evaluates() {
     let runs = installed();
     orbital_core_eval::evaluator::islands::uninstall();
