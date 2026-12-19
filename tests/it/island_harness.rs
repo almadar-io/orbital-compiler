@@ -80,7 +80,7 @@ pub(crate) fn walker_steps(source: &orbital_core_base::schema::sexpr::SExpressio
     }
     let ctx = builder.build();
     let unit = orbital_core_eval::evaluator::steps::enter(1_000_000_000, "Island", "TEST");
-    orbital_core_eval::evaluator::eval_expr(source, &ctx).expect("evaluates");
+    orbital_core_eval::evaluator::islands::walking(|| orbital_core_eval::evaluator::eval_expr(source, &ctx)).expect("evaluates");
     unit.used()
 }
 
@@ -207,11 +207,14 @@ pub(crate) fn same_in_order(a: &Value, b: &Value) -> bool {
 pub(crate) struct Wasmi {
     pub(crate) modules: BTreeMap<String, (Vec<u8>, Vec<IslandCall>)>,
     pub(crate) runs: std::rc::Rc<std::cell::Cell<usize>>,
+    pub(crate) watched: Option<String>,
 }
 
 impl orbital_core_eval::evaluator::islands::IslandRunner for Wasmi {
     fn run(&self, key: &str, input: &[u8], steps_left: u64) -> Option<(Vec<u8>, u64)> {
-        self.runs.set(self.runs.get() + 1);
+        if self.watched.as_deref() == Some(key) {
+            self.runs.set(self.runs.get() + 1);
+        }
         let engine = wasmi::Engine::default();
         let (wasm, calls) = self.modules.get(key)?;
         let module = wasmi::Module::new(&engine, &wasm[..]).ok()?;

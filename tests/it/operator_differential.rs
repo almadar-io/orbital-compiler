@@ -131,7 +131,7 @@ fn compare_rounds(operator: &str, args: &[Arg], source: &SExpression, island: &I
         for (name, value) in &free {
             ctx = ctx.local(name, value.clone());
         }
-        let walked = orbital_core_eval::evaluator::eval_expr(source, &ctx.build()).map_err(|e| e.to_string());
+        let walked = orbital_core_eval::evaluator::islands::walking(|| orbital_core_eval::evaluator::eval_expr(source, &ctx.build())).map_err(|e| e.to_string());
         let ran = run_counted(island, &free).map(|(value, steps)| {
             charged = Some(steps);
             value
