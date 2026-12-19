@@ -50,7 +50,7 @@ pub(crate) fn settle_loop() -> StepModule {
         .find(|(_, effect, _)| bound(effect, "settled").is_some())
         .expect("the request transition binds settled");
     let settled = bound(effect, "settled").expect("settled");
-    lower_step_typed(settled, &RootLayouts::default(), &table_mode, trace).expect("the settle loop lowers")
+    lower_step_typed(settled, &RootLayouts::default(), &table_mode, &orbital_core_eval::evaluator::operators::operand_read, trace).expect("the settle loop lowers")
 }
 
 #[test]
@@ -80,7 +80,7 @@ fn control_an_untyped_lowering_of_the_same_loop_types_only_what_it_constructs() 
     let traces = force_sim();
     let (_, effect, _) = traces.iter().find(|(_, effect, _)| bound(effect, "settled").is_some()).expect("settled");
     let settled = bound(effect, "settled").expect("settled");
-    let module = lower_step_typed(settled, &RootLayouts::default(), &table_mode, &()).expect("lowers");
+    let module = lower_step_typed(settled, &RootLayouts::default(), &table_mode, &orbital_core_eval::evaluator::operators::operand_read, &()).expect("lowers");
     let constructed = |ty: &OirType| matches!(ty, OirType::Boolean | OirType::Number | OirType::String);
     assert!(module.functions.iter().all(|function| function.types.values().all(constructed)));
 }

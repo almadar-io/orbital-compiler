@@ -31,14 +31,17 @@ impl Seed {
 }
 
 pub(crate) fn input_value(free: &BTreeMap<String, Value>, root: &OirBindingRoot, steps: &[PathStep]) -> Value {
-    let name = match (root, steps) {
-        (OirBindingRoot::Local(name), []) => name.clone(),
-        (OirBindingRoot::Payload, [PathStep::Key { key }]) => key.clone(),
+    let (name, rest) = match (root, steps) {
+        (OirBindingRoot::Local(name), rest) => (name.clone(), rest),
+        (OirBindingRoot::Payload, [PathStep::Key { key }, rest @ ..]) => (key.clone(), rest),
         other => panic!("an input the test does not give: {other:?}"),
     };
-    free.get(&name)
-        .unwrap_or_else(|| panic!("no value for {name}"))
-        .clone()
+    let mut value = free.get(&name).unwrap_or_else(|| panic!("no value for {name}")).clone();
+    for step in rest {
+        let PathStep::Key { key } = step else { panic!("an input path the test does not give: {step:?}") };
+        value = value.as_object().and_then(|fields| fields.get(key.as_str()).cloned()).unwrap_or(Value::Null);
+    }
+    value
 }
 
 /// The kernel imports an island links: `pow`, and `call`, which applies an operator through the walker's own
@@ -63,7 +66,25 @@ pub(crate) fn kernel_linker(engine: &wasmi::Engine, calls: Vec<IslandCall>) -> R
     Ok(linker)
 }
 
+const STEPS: u64 = i64::MAX as u64;
+
 pub(crate) fn run(island: &Island, free: &BTreeMap<String, Value>) -> Result<Value, String> {
+    run_counted(island, free).map(|(value, _)| value)
+}
+
+/// The steps the walker takes to evaluate `source` with `free` as locals.
+pub(crate) fn walker_steps(source: &orbital_core_base::schema::sexpr::SExpression, free: &BTreeMap<String, Value>) -> u64 {
+    let mut builder = orbital_core_eval::evaluator::context::BindingContextBuilder::new();
+    for (name, value) in free {
+        builder = builder.local(name, value.clone());
+    }
+    let ctx = builder.build();
+    let unit = orbital_core_eval::evaluator::steps::enter(1_000_000_000, "Island", "TEST");
+    orbital_core_eval::evaluator::eval_expr(source, &ctx).expect("evaluates");
+    unit.used()
+}
+
+pub(crate) fn run_counted(island: &Island, free: &BTreeMap<String, Value>) -> Result<(Value, u64), String> {
     let values: Vec<Value> = island
         .inputs
         .iter()
@@ -74,6 +95,7 @@ pub(crate) fn run(island: &Island, free: &BTreeMap<String, Value>) -> Result<Val
         .zip(island.inputs.iter().map(|input| &input.machine))
         .collect();
     let bytes = encode(&pairs).ok_or("an input does not fit its shape")?;
+    let unit = orbital_core_eval::evaluator::steps::enter(1_000_000_000, "Island", "TEST");
     let engine = wasmi::Engine::default();
     let module = wasmi::Module::new(&engine, &island.wasm[..]).map_err(|e| e.to_string())?;
     let mut store = wasmi::Store::new(&engine, ());
@@ -96,15 +118,22 @@ pub(crate) fn run(island: &Island, free: &BTreeMap<String, Value>) -> Result<Val
     let run = instance
         .get_typed_func::<i32, i32>(&store, "run")
         .map_err(|e| e.to_string())?;
+    let steps = instance.get_global(&store, "steps_left").ok_or("no steps_left")?;
+    steps.set(&mut store, wasmi::Val::I64(STEPS as i64)).map_err(|e| e.to_string())?;
     run.call(&mut store, bytes.len().next_multiple_of(8) as i32)
         .map_err(|e| format!("trap: {e}"))?;
+    let used = match steps.get(&store) {
+        wasmi::Val::I64(after) => STEPS - after as u64,
+        _ => return Err("steps_left is not an i64".to_string()),
+    };
     let data = memory.data(&store);
     let at = u32::from_le_bytes(
         data[ANSWER as usize..ANSWER as usize + 4]
             .try_into()
             .expect("a word"),
     );
-    decode(data, at, &island.output).ok_or_else(|| "the answer does not decode".to_string())
+    let value = decode(data, at, &island.output).ok_or_else(|| "the answer does not decode".to_string())?;
+    Ok((value, used + unit.used()))
 }
 
 /// The island run natively by wasmtime (the runner native hosts install), compiled once per island.
@@ -125,13 +154,19 @@ impl Native {
     }
 
     pub(crate) fn run(&self, island: &Island, free: &BTreeMap<String, Value>) -> Result<Value, String> {
+        self.run_counted(island, free).map(|(value, _)| value)
+    }
+
+    pub(crate) fn run_counted(&self, island: &Island, free: &BTreeMap<String, Value>) -> Result<(Value, u64), String> {
         use orbital_core_eval::evaluator::islands::IslandRunner;
         let values: Vec<Value> = island.inputs.iter().map(|input| input_value(free, &input.root, &input.steps)).collect();
         let pairs: Vec<(&Value, &_)> = values.iter().zip(island.inputs.iter().map(|input| &input.machine)).collect();
         let bytes = encode(&pairs).ok_or("an input does not fit its shape")?;
-        let memory = self.0.run("island", &bytes).ok_or("trap")?;
+        let unit = orbital_core_eval::evaluator::steps::enter(1_000_000_000, "Island", "TEST");
+        let (memory, used) = self.0.run("island", &bytes, STEPS).ok_or("trap")?;
         let at = u32::from_le_bytes(memory[ANSWER as usize..ANSWER as usize + 4].try_into().expect("a word"));
-        decode(&memory, at, &island.output).ok_or_else(|| "the answer does not decode".to_string())
+        let value = decode(&memory, at, &island.output).ok_or_else(|| "the answer does not decode".to_string())?;
+        Ok((value, used + unit.used()))
     }
 }
 
@@ -175,7 +210,7 @@ pub(crate) struct Wasmi {
 }
 
 impl orbital_core_eval::evaluator::islands::IslandRunner for Wasmi {
-    fn run(&self, key: &str, input: &[u8]) -> Option<Vec<u8>> {
+    fn run(&self, key: &str, input: &[u8], steps_left: u64) -> Option<(Vec<u8>, u64)> {
         self.runs.set(self.runs.get() + 1);
         let engine = wasmi::Engine::default();
         let (wasm, calls) = self.modules.get(key)?;
@@ -195,12 +230,18 @@ impl orbital_core_eval::evaluator::islands::IslandRunner for Wasmi {
         }
         memory.write(&mut store, 0, input).ok()?;
         let run = instance.get_typed_func::<i32, i32>(&store, "run").ok()?;
+        let steps = instance.get_global(&store, "steps_left")?;
+        steps.set(&mut store, wasmi::Val::I64(steps_left as i64)).ok()?;
         run.call(&mut store, input.len().next_multiple_of(8) as i32)
             .ok()?;
         let top = match instance.get_global(&store, "heap")?.get(&store) {
             wasmi::Val::I32(top) => top as usize,
             _ => return None,
         };
-        Some(memory.data(&store)[..top].to_vec())
+        let after = match steps.get(&store) {
+            wasmi::Val::I64(after) => after as u64,
+            _ => return None,
+        };
+        Some((memory.data(&store)[..top].to_vec(), steps_left.checked_sub(after)?))
     }
 }

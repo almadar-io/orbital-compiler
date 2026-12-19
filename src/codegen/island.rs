@@ -177,7 +177,7 @@ fn spec_of(
     lowered: &OirExpr,
     trace: &crate::type_infer::StepTrace,
 ) -> Result<IslandSpec, Refused> {
-    let module = lower_step_typed(lowered, &RootLayouts::default(), &table_mode, trace)
+    let module = lower_step_typed(lowered, &RootLayouts::default(), &table_mode, &orbital_core_eval::evaluator::operators::operand_read, trace)
         .map_err(|refusal| orbital_core_eval::evaluator::step_engine::refusal_name(&refusal))?;
     let island = compile_island_of(schema, &module)?;
     let key = expression_fingerprint(source).map_err(|error| format!("no source key: {error}"))?;

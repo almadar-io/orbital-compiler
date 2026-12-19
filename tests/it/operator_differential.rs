@@ -1,7 +1,7 @@
 //! Each operator the island emitter lowers answers what the walker answers, to the bit and the int-or-float tag, over
 //! seeded inputs mixing Int and Number; where the walker fails, the island traps.
 
-use super::island_harness::{run, same, Native, Seed};
+use super::island_harness::{run_counted, same, walker_steps, Native, Seed};
 use orbital_compiler::island::{compile_island, Island};
 use orbital_core_base::ir::step::lower::{table_mode, RootLayouts, StepTypes};
 use orbital_core_base::ir::step::lower_step_typed;
@@ -38,6 +38,15 @@ impl StepTypes for Locals {
         match node {
             OirExpr::Binding { binding } => match &binding.root {
                 OirBindingRoot::Local(name) if binding.path.is_empty() => self.0.get(name.as_str()).cloned(),
+                OirBindingRoot::Local(name) => {
+                    let mut ty = self.0.get(name.as_str()).cloned()?;
+                    for step in binding.path.iter() {
+                        let key = format!("{step:?}");
+                        let OirType::Struct { fields, .. } = ty else { return None };
+                        ty = fields.iter().find(|f| key.contains(&format!("\"{}\"", f.name)))?.field_type.clone();
+                    }
+                    Some(ty)
+                }
                 _ => None,
             },
             _ => None,
@@ -81,7 +90,7 @@ fn case(operator: &str, args: &[Arg]) -> Case {
     call.extend(operands);
     let source: SExpression = serde_json::from_value(serde_json::Value::Array(call)).expect("an expression");
     let lowered = orbital_compiler::phases::resolve::resolve_sexpr_standalone(&source).expect("lowers");
-    let module = lower_step_typed(&lowered, &RootLayouts::default(), &table_mode, &Locals(types)).expect("lowers to steps");
+    let module = lower_step_typed(&lowered, &RootLayouts::default(), &table_mode, &orbital_core_eval::evaluator::operators::operand_read, &Locals(types)).expect("lowers to steps");
     let island = compile_island(&module, &|_| None);
     Case { source, island, module }
 }
@@ -117,14 +126,23 @@ fn compare_rounds(operator: &str, args: &[Arg], source: &SExpression, island: &I
             .enumerate()
             .map(|(i, arg)| (format!("a{i}"), value_for(&mut seed, *arg)))
             .collect();
+        let mut charged = None;
         let mut ctx = BindingContextBuilder::new();
         for (name, value) in &free {
             ctx = ctx.local(name, value.clone());
         }
         let walked = orbital_core_eval::evaluator::eval_expr(source, &ctx.build()).map_err(|e| e.to_string());
-        let ran = run(island, &free);
+        let ran = run_counted(island, &free).map(|(value, steps)| {
+            charged = Some(steps);
+            value
+        });
         match (&walked, &ran) {
-            (Ok(w), Ok(r)) if same(w, r) => {}
+            (Ok(w), Ok(r)) if same(w, r) => {
+                let walked_steps = walker_steps(source, &free);
+                if charged != Some(walked_steps) {
+                    return Err(format!("{operator} round {round}: walker charges {walked_steps} steps, island {charged:?}"));
+                }
+            }
             (Ok(w), Ok(r)) => return Err(format!("{operator} round {round} {free:?}: walker {w} island {r}")),
             (Err(_), Err(_)) => {}
             _ => return Err(format!("{operator} round {round} {free:?}: walker {walked:?} island {ran:?}")),
@@ -329,4 +347,106 @@ fn string_operators_called_through_the_kernel_answer_what_the_walker_answers() {
     for operator in ["str/len", "str/upper", "str/lower", "str/trim"] {
         differential(operator, &[Arg::Str]);
     }
+}
+
+enum Compound {
+    Refused(String),
+    Differs(String),
+}
+
+fn compound(source: serde_json::Value, types: &[(&str, OirType)]) -> Result<(), Compound> {
+    let source: SExpression = serde_json::from_value(source).expect("an expression");
+    let lowered = orbital_compiler::phases::resolve::resolve_sexpr_standalone(&source).expect("lowers");
+    let types: BTreeMap<String, OirType> = types.iter().map(|(n, t)| (n.to_string(), t.clone())).collect();
+    let module = lower_step_typed(&lowered, &RootLayouts::default(), &table_mode, &orbital_core_eval::evaluator::operators::operand_read, &Locals(types)).map_err(|e| Compound::Refused(format!("{e:?}")))?;
+    let island = compile_island(&module, &|_| None).map_err(|e| Compound::Refused(format!("{e:?}")))?;
+    let mut free = BTreeMap::new();
+    free.insert("xs".to_string(), Value::array(vec![Value::Number(1.5), Value::Number(2.0), Value::Number(3.25), Value::Number(4.0)]));
+    free.insert("n".to_string(), Value::Number(3.0));
+    free.insert("b".to_string(), Value::Bool(true));
+    let mut fields = orbital_core_base::value::value_map_with_capacity(3);
+    fields.insert("x".into(), Value::Number(1.5));
+    fields.insert("y".into(), Value::Number(2.0));
+    fields.insert("on".into(), Value::Bool(false));
+    let point = Value::object(fields);
+    free.insert("p".to_string(), point.clone());
+    free.insert("ps".to_string(), Value::array(vec![point]));
+    let walked = walker_steps(&source, &free);
+    let (_, charged) = run_counted(&island, &free).map_err(Compound::Differs)?;
+    if walked == charged { Ok(()) } else { Err(Compound::Differs(format!("walker {walked} island {charged}"))) }
+}
+
+#[test]
+fn compound_forms_charge_the_walkers_steps() {
+    let list = OirType::Array { inner: Box::new(OirType::Number) };
+    let cases = [
+        ("let", serde_json::json!(["let", [["a", ["+", "@n", 1]]], ["*", "@a", 2]])),
+        ("if", serde_json::json!(["if", [">", "@n", 1], ["+", "@n", 1], 0])),
+        ("and", serde_json::json!(["and", [">", "@n", 1], ["<", "@n", 9]])),
+        ("map", serde_json::json!(["array/map", "@xs", ["fn", ["x"], ["*", "@x", 2]]])),
+        ("map-index", serde_json::json!(["array/map", "@xs", ["fn", ["x", "i"], ["+", "@x", "@i"]]])),
+        ("filter", serde_json::json!(["array/filter", "@xs", ["fn", ["x"], [">", "@x", 2]]])),
+        ("reduce", serde_json::json!(["array/reduce", "@xs", ["fn", ["acc", "x"], ["+", "@acc", "@x"]], 0])),
+        ("nth", serde_json::json!(["array/nth", "@xs", 1])),
+        ("len", serde_json::json!(["array/len", "@xs"])),
+        ("range-map", serde_json::json!(["array/map", ["array/range", 0, "@n"], ["fn", ["k"], ["*", "@k", "@k"]]])),
+        ("let-in-fn", serde_json::json!(["array/map", "@xs", ["fn", ["x"], ["let", [["y", ["*", "@x", 2]]], ["+", "@y", 1]]]])),
+        ("list-literal", serde_json::json!(["array/sum", ["@n", 2, 3]])),
+        ("math", serde_json::json!(["math/sqrt", ["+", ["*", "@n", "@n"], 1]])),
+        ("default", serde_json::json!(["default", ["/", "@n", 0], 7])),
+        ("default-nth", serde_json::json!(["default", ["array/nth", "@xs", 9], 7])),
+        ("object", serde_json::json!(["object/get", {"x": "@n", "y": 2}, "x"])),
+        ("object-get-call", serde_json::json!(["object/get", ["default", ["array/nth", "@xs", 0], 1], "x"])),
+        ("fn-bare-param", serde_json::json!(["array/map", "@xs", ["fn", "x", ["*", "@x", 2]]])),
+        ("pmap", serde_json::json!(["array/pmap", "@xs", ["fn", "x", ["*", "@x", 2]]])),
+        ("preduce", serde_json::json!(["array/preduce", "@xs", 0, ["fn", ["a", "b"], ["+", "@a", "@b"]]])),
+        ("max", serde_json::json!(["math/max", ["*", "@n", 2], 1e-06])),
+        ("let-two", serde_json::json!(["let", [["a", ["+", "@n", 1]], ["b", 2]], ["*", "@a", "@b"]])),
+        ("default-hit-binding", serde_json::json!(["default", ["array/nth", "@xs", 1], "@n"])),
+        ("default-miss-binding", serde_json::json!(["default", ["array/nth", "@xs", 9], "@n"])),
+        ("if-binding-branches", serde_json::json!(["if", [">", "@n", 1], "@n", "@xs"])),
+        ("if-binding-cond", serde_json::json!(["if", "@b", 1, 2])),
+        ("and-binding", serde_json::json!(["and", "@b", [">", "@n", 1]])),
+        ("and-false", serde_json::json!(["and", [">", "@n", 9], [">", "@n", 1]])),
+        ("let-binding-value", serde_json::json!(["let", [["a", "@n"]], ["+", "@a", 1]])),
+        ("let-body-binding", serde_json::json!(["let", [["a", ["+", "@n", 1]]], "@a"])),
+        ("fn-body-binding", serde_json::json!(["array/map", "@xs", ["fn", "x", "@x"]])),
+        ("preduce-mapped", serde_json::json!(["array/preduce", ["array/map", "@xs", ["fn", "x", ["*", "@x", 2]]], 0, ["fn", ["a", "b"], ["+", "@a", "@b"]]])),
+        ("preduce-empty", serde_json::json!(["array/preduce", ["array/take", "@xs", 0], 0, ["fn", ["a", "b"], ["+", "@a", "@b"]]])),
+        ("path-num", serde_json::json!(["+", "@p.x", 1])),
+        ("path-bool-cond", serde_json::json!(["if", "@p.on", 1, 2])),
+        ("path-in-object", serde_json::json!(["object/get", {"x": "@p.x", "y": "@p.y"}, "y"])),
+        ("record-binding-op", serde_json::json!(["vec/length", "@p"])),
+        ("record-sub", serde_json::json!(["vec/sub", "@p", "@p"])),
+        ("nth-record", serde_json::json!(["default", ["array/nth", "@ps", 0], "@p"])),
+        ("nth-record-field", serde_json::json!(["let", [["q", ["default", ["array/nth", "@ps", 0], "@p"]]], ["+", "@q.x", "@q.y"]])),
+        ("object-get-binding", serde_json::json!(["object/get", "@p", "x"])),
+        ("if-path-object", serde_json::json!(["if", "@p.on", {"x": "@p.x", "y": "@p.y", "vx": 0, "vy": 0}, "@p"])),
+        ("pmap-range", serde_json::json!(["array/pmap", ["array/range", 0, "@n"], ["fn", "i", ["*", "@i", 2]]])),
+        ("reduce-range-pmap", serde_json::json!(["array/reduce", ["array/range", 0, "@n"], ["fn", ["acc", "t"], ["+", "@acc", ["array/sum", ["array/pmap", ["array/range", 0, "@n"], ["fn", "i", ["*", "@i", "@t"]]]]]], 0])),
+        ("reduce-range-init-binding", serde_json::json!(["array/reduce", ["array/range", 0, "@n"], "@xs", ["fn", ["S", "t"], ["array/map", "@S", ["fn", "x", ["+", "@x", "@t"]]]]])),
+        ("pmap-let-nth", serde_json::json!(["array/pmap", ["array/range", 0, "@n"], ["fn", "i", ["let", [["r", ["default", ["array/nth", "@ps", "@i"], "@p"]], ["s", ["default", ["array/nth", "@xs", "@i"], 0]]], ["+", "@r.x", "@s"]]]])),
+        ("as", serde_json::json!(["object/get", ["as", {"x": "@n", "y": 1}, "P2"], "x"])),
+        ("as-default", serde_json::json!(["object/get", ["default", ["as", {"x": "@n", "y": 1}, "P2"], "@p"], "x"])),
+        ("typed-let", serde_json::json!(["let", [["a", ["+", "@n", 1], "{\"version\":1,\"type\":{\"kind\":\"number\"}}"]], ["*", "@a", 2]])),
+        ("if-object", serde_json::json!(["if", [">", "@n", 1], {"x": "@n", "y": 0}, {"x": 0, "y": "@n"}])),
+    ];
+    let mut wrong = Vec::new();
+    let mut refused = Vec::new();
+    for (name, source) in cases {
+        let point: OirType = serde_json::from_value(serde_json::json!({"kind": "struct", "fields": [
+            {"name": "x", "fieldType": {"kind": "number"}},
+            {"name": "y", "fieldType": {"kind": "number"}},
+            {"name": "on", "fieldType": {"kind": "boolean"}}
+        ]})).expect("a record type");
+        let points = OirType::Array { inner: Box::new(point.clone()) };
+        let types = [("xs", list.clone()), ("n", OirType::Number), ("b", OirType::Boolean), ("p", point), ("ps", points)];
+        match compound(source, &types) {
+            Ok(()) => {}
+            Err(Compound::Refused(why)) => refused.push(format!("{name}: {why}")),
+            Err(Compound::Differs(why)) => wrong.push(format!("{name}: {why}")),
+        }
+    }
+    println!("not compiled: {refused:#?}");
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }

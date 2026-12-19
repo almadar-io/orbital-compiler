@@ -412,6 +412,45 @@ fn natively_wasmtime_answers_the_settle_loop_as_evaluation_would() {
 }
 
 #[test]
+fn a_compiled_run_charges_the_walkers_steps_and_runs_out_where_the_walker_does() {
+    use orbital_core_eval::evaluator::steps;
+    let source = settled_source();
+    let ctx = kernel_ctx(&inputs(41, 10, 8));
+    let walked = {
+        let unit = steps::enter(1_000_000_000, "Island", "TEST");
+        orbital_core_eval::evaluator::eval_expr(&source, &ctx).expect("evaluates");
+        unit.used()
+    };
+    let runs = installed();
+    let compiled = {
+        let unit = steps::enter(1_000_000_000, "Island", "TEST");
+        orbital_core_eval::evaluator::Evaluator::new().evaluate(&source, &ctx).expect("answers");
+        unit.used()
+    };
+    assert_eq!(runs.get(), 1, "the island ran");
+    assert_eq!(compiled, walked, "the island charges the walker's steps");
+    for budget in [walked - 1, walked / 2] {
+        let walker_error = {
+            orbital_core_eval::evaluator::islands::uninstall();
+            let unit = steps::enter(budget, "Island", "TEST");
+            let error = orbital_core_eval::evaluator::eval_expr(&source, &ctx).expect_err("runs out").to_string();
+            (error, unit.used())
+        };
+        let runs = installed();
+        let compiled_error = {
+            let unit = steps::enter(budget, "Island", "TEST");
+            let error = orbital_core_eval::evaluator::Evaluator::new().evaluate(&source, &ctx).expect_err("runs out").to_string();
+            (error, unit.used())
+        };
+        assert_eq!(runs.get(), 1, "the island ran and trapped");
+        // Steps used at a failure are not fixed: parallel workers race to the limit (the walker alone varies).
+        assert_eq!(compiled_error.0, walker_error.0, "budget {budget}");
+        assert!(compiled_error.1 <= budget && walker_error.1 <= budget, "budget {budget}");
+    }
+    orbital_core_eval::evaluator::islands::uninstall();
+}
+
+#[test]
 fn control_without_islands_installed_the_kernel_only_evaluates() {
     let runs = installed();
     orbital_core_eval::evaluator::islands::uninstall();
@@ -645,6 +684,7 @@ fn print_why_each_settle_loop_of_a_program_compiles_or_not() {
             lowered_value,
             &orbital_core_base::ir::step::lower::RootLayouts::default(),
             &orbital_core_base::ir::step::lower::table_mode,
+            &orbital_core_eval::evaluator::operators::operand_read,
             &trace,
         )
         .map_err(|refusal| format!("{refusal:?}"))
@@ -795,3 +835,4 @@ fn a_host_holding_the_program_as_shipped_with_its_keys_sorted_still_settles_on_t
     );
     assert_eq!(runs.get(), 1);
 }
+
