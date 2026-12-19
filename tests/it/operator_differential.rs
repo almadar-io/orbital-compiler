@@ -450,3 +450,150 @@ fn compound_forms_charge_the_walkers_steps() {
     println!("not compiled: {refused:#?}");
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
+
+#[test]
+fn a_let_bound_map_whose_callback_branches_compiles_to_a_valid_module_and_answers_what_the_walker_answers() {
+    let branching = serde_json::json!(["fn", "c", ["let", [["s", ["default", ["/", "@c", 255], 0]]],
+        ["if", ["<=", "@s", 0.04045], ["default", ["/", "@s", 12.92], 0], ["math/pow", ["default", ["/", ["+", "@s", 0.055], 1.055], 0], 2.4]]]]);
+    let cases = [
+        ("plain-callback", serde_json::json!(["let", [["q", ["array/map", ["array/range", 0, 4], ["fn", "c", ["*", "@c", 2]]]]], ["default", ["array/nth", "@q", 3], 0]])),
+        ("small-branching-callback", serde_json::json!(["let", [["q", ["array/map", ["array/range", 0, 4], ["fn", "c", ["let", [["s", "@c"]], ["if", ["<=", "@s", 1], "@s", 2]]]]]], ["default", ["array/nth", "@q", 3], 0]])),
+        ("optional-branch-callback", serde_json::json!(["let", [["q", ["array/map", ["array/range", 0, 4], ["fn", "c", ["if", ["<=", "@c", 1], "@c", ["math/pow", "@c", 2]]]]]], ["default", ["array/nth", "@q", 3], 0]])),
+        ("lab-linearization", serde_json::json!(["let", [["lin", ["array/map", ["array/range", 0, 256], branching]]], ["default", ["array/nth", "@lin", 3], 0]])),
+    ];
+    let mut wrong = Vec::new();
+    for (name, expr) in cases {
+        let source: SExpression = serde_json::from_value(expr).expect("an expression");
+        let lowered = orbital_compiler::phases::resolve::resolve_sexpr_standalone(&source).expect("lowers");
+        let module = lower_step_typed(&lowered, &RootLayouts::default(), &table_mode, &orbital_core_eval::evaluator::operators::operand_read, &Locals(BTreeMap::new())).expect("lowers to steps");
+        let island = compile_island(&module, &|_| None).expect("compiles");
+        if let Err(why) = compare_rounds(name, &[], &source, &island) {
+            wrong.push(why);
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+fn bench_series(n: usize, mul: usize, modulus: usize, div: f64) -> Vec<f64> {
+    (0..n).map(|i| ((i * mul) % modulus) as f64 / div).collect()
+}
+
+fn bench_channel(n: usize, mul: usize) -> Vec<i64> {
+    (0..n).map(|i| ((i * mul) % 256) as i64).collect()
+}
+
+fn bench_palette_assign(np: usize, m: usize) -> (serde_json::Value, Vec<(&'static str, serde_json::Value)>) {
+    use serde_json::json;
+    let inputs = vec![
+        ("pl", json!(bench_series(np, 37, 101, 3.0))),
+        ("pa", json!(bench_series(np, 53, 97, 3.0))),
+        ("pb", json!(bench_series(np, 71, 89, 3.0))),
+        ("cl", json!(bench_series(m, 13, 29, 2.0))),
+        ("ca", json!(bench_series(m, 17, 31, 2.0))),
+        ("cc", json!(bench_series(m, 19, 37, 2.0))),
+        ("np", json!(np)),
+        ("m", json!(m)),
+    ];
+    let diff = |a: &str, b: &str, v: &str| json!([v, ["-", ["default", ["array/nth", a, "@p"], 0], ["default", ["array/nth", b, "@c"], 0]]]);
+    let (dl, da, db) = (diff("@pl", "@cl", "dl"), diff("@pa", "@ca", "da"), diff("@pb", "@cc", "db"));
+    let square = |v: &str| json!(["*", v, v]);
+    let dist = json!(["let", [dl, da, db], ["+", square("@dl"), square("@da"), square("@db")]]);
+    let inner = json!(["default", ["array/min", ["array/map", ["array/range", 0, "@m"], ["fn", "c", dist]]], 0]);
+    (json!(["array/pmap", ["array/range", 0, "@np"], ["fn", "p", inner]]), inputs)
+}
+
+fn bench_lab_pixels(n: usize) -> (serde_json::Value, Vec<(&'static str, serde_json::Value)>) {
+    use serde_json::json;
+    let inputs = vec![
+        ("cr", json!(bench_channel(n, 7))),
+        ("cg", json!(bench_channel(n, 11))),
+        ("cb", json!(bench_channel(n, 13))),
+        ("pts", json!((0..n).collect::<Vec<_>>())),
+    ];
+    let lin_fn = json!(["fn", "c", ["let", [["s", ["default", ["/", "@c", 255], 0]]],
+        ["if", ["<=", "@s", 0.04045], ["default", ["/", "@s", 12.92], 0], ["math/pow", ["default", ["/", ["+", "@s", 0.055], 1.055], 0], 2.4]]]]);
+    let lin = json!(["array/map", ["array/range", 0, 256], lin_fn]);
+    let chan = |name: &str, var: &str| json!([var, ["default", ["array/nth", "@lin", ["default", ["array/nth", name, "@i"], 0]], 0]]);
+    let (r, g, b) = (chan("@cr", "R"), chan("@cg", "G"), chan("@cb", "B"));
+    let y = json!(["y", ["+", ["*", "@R", 0.2126], ["*", "@G", 0.7152], ["*", "@B", 0.0722]]]);
+    let l = json!(["-", ["*", 116, ["if", [">", "@y", 0.008856], ["math/pow", "@y", 0.3333333333333333], ["+", ["*", 7.787, "@y"], ["default", ["/", 16, 116], 0]]]], 16]);
+    let body = json!(["let", [r, g, b], ["let", [y], l]]);
+    (json!(["let", [["lin", lin]], ["array/pmap", "@pts", ["fn", "i", body]]]), inputs)
+}
+
+fn bench_checksum(value: &Value) -> f64 {
+    let Value::Array(items) = value else { return f64::NAN };
+    items
+        .view()
+        .iter()
+        .map(|v| match v.as_ref() {
+            Value::Number(x) => *x,
+            Value::Int(i) => *i as f64,
+            _ => f64::NAN,
+        })
+        .sum()
+}
+
+fn bench_compiled(name: &str, expr: serde_json::Value, inputs: Vec<(&'static str, serde_json::Value)>) {
+    use orbital_core_base::json_value::from_json_value;
+    let free: BTreeMap<String, Value> = inputs.iter().map(|(k, v)| (k.to_string(), from_json_value(v).expect("a value"))).collect();
+    let types: BTreeMap<String, OirType> = inputs
+        .iter()
+        .map(|(k, v)| {
+            let ty = match v {
+                serde_json::Value::Array(_) => OirType::Array { inner: Box::new(OirType::Number) },
+                _ => OirType::Number,
+            };
+            (k.to_string(), ty)
+        })
+        .collect();
+    let source: SExpression = from_json_value(&expr).expect("an expression");
+    let built = (|| -> Result<(Island, Native), String> {
+        let lowered = orbital_compiler::phases::resolve::resolve_sexpr_standalone(&source).map_err(|e| format!("{e:?}"))?;
+        let module = lower_step_typed(&lowered, &RootLayouts::default(), &table_mode, &orbital_core_eval::evaluator::operators::operand_read, &Locals(types)).map_err(|e| format!("{e:?}"))?;
+        let island = compile_island(&module, &|_| None)?;
+        let native = Native::of(&island)?;
+        Ok((island, native))
+    })();
+    let mut ctx = BindingContextBuilder::new();
+    for (k, v) in &free {
+        ctx = ctx.local(k, v.clone());
+    }
+    let ctx = ctx.build();
+    let start = std::time::Instant::now();
+    let walked = orbital_core_eval::evaluator::islands::walking(|| orbital_core_eval::evaluator::eval_expr(&source, &ctx)).expect("walks");
+    eprintln!("WALKER {name} {} ms checksum={}", start.elapsed().as_millis(), bench_checksum(&walked));
+    let (island, native) = match built {
+        Ok(pair) => pair,
+        Err(why) => {
+            eprintln!("REFUSED {name}: {why}");
+            return;
+        }
+    };
+    let calls: Vec<String> = island.calls.iter().map(|c| format!("{}({:?})", orbital_core_base::language::registry::operators().iter().find(|(_, o)| o.op_id == c.op_id).map(|(n, _)| n.as_str()).unwrap_or("?"), c.args)).collect();
+    eprintln!("CALLS {name}: {}", calls.join(", "));
+    if let Err(why) = native.run(&island, &free) {
+        eprintln!("REFUSED {name}: warm-up run: {why}");
+        return;
+    }
+    let mut times = Vec::new();
+    let mut sum = 0.0;
+    for _ in 0..5 {
+        let start = std::time::Instant::now();
+        let answer = native.run(&island, &free).expect("runs");
+        sum = bench_checksum(&answer);
+        times.push(start.elapsed().as_secs_f64() * 1000.0);
+    }
+    times.sort_by(|a, b| a.total_cmp(b));
+    eprintln!("COMPILED {name} {:.2} ms checksum={sum}", times[2]);
+}
+
+#[test]
+#[ignore = "tool: times the palette loops compiled (P-086 E6)"]
+fn e6_bench_palette_loops_compiled() {
+    let (expr, inputs) = bench_palette_assign(20000, 8);
+    bench_compiled("palette_assign", expr, inputs);
+    let (expr, inputs) = bench_lab_pixels(20000);
+    bench_compiled("lab_pixels", expr, inputs);
+}
+
