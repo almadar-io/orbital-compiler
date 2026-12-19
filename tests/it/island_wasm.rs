@@ -451,6 +451,41 @@ fn a_compiled_run_charges_the_walkers_steps_and_runs_out_where_the_walker_does()
 }
 
 #[test]
+fn a_reused_native_instance_answers_after_a_trap_as_evaluation_would() {
+    use orbital_core_eval::evaluator::steps;
+    orbital_core_eval::evaluator::islands::uninstall();
+    let specs = islands_of(&force_sim_schema());
+    let runner = orbital_core_tier::WasmtimeRunner::new(&specs).expect("wasmtime compiles every island");
+    orbital_core_eval::evaluator::islands::install(&specs, Box::new(runner)).expect("installs");
+    let source = settled_source();
+    let ctx = kernel_ctx(&inputs(51, 10, 8));
+    let expected = orbital_core_eval::evaluator::eval_expr(&source, &ctx).expect("evaluates");
+    for _ in 0..2 {
+        let unit = steps::enter(100, "Island", "TEST");
+        assert!(orbital_core_eval::evaluator::Evaluator::new().evaluate(&source, &ctx).is_err(), "runs out");
+        drop(unit);
+        let got = orbital_core_eval::evaluator::Evaluator::new().evaluate(&source, &ctx).expect("answers");
+        assert!(same(&expected, &got));
+    }
+    orbital_core_eval::evaluator::islands::uninstall();
+}
+
+#[test]
+fn a_published_program_answers_on_a_thread_that_never_installed_islands() {
+    let published = orbital_core_tier::publish_program(&force_sim_schema()).expect("publishes");
+    assert!(published > 0, "the settle loop compiles");
+    let source = settled_source();
+    let ctx = kernel_ctx(&inputs(61, 10, 8));
+    let expected = orbital_core_eval::evaluator::eval_expr(&source, &ctx).expect("evaluates");
+    let answered = orbital_core_eval::evaluator::islands::stage(5);
+    let got = std::thread::spawn(move || orbital_core_eval::evaluator::Evaluator::new().evaluate(&source, &ctx).expect("answers"))
+        .join()
+        .expect("the thread finishes");
+    assert!(same(&expected, &got));
+    assert!(orbital_core_eval::evaluator::islands::stage(5) > answered, "the fresh thread answered from the published island");
+}
+
+#[test]
 fn control_without_islands_installed_the_kernel_only_evaluates() {
     let runs = installed();
     orbital_core_eval::evaluator::islands::uninstall();
