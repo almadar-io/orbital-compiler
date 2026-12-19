@@ -24,6 +24,10 @@ enum Arg {
     List,
     /// A string.
     Str,
+    /// A boolean.
+    Bool,
+    /// A list of strings.
+    StrList,
 }
 
 /// The local reads of an expression typed by name: a number, or a list of numbers.
@@ -64,6 +68,11 @@ fn case(operator: &str, args: &[Arg]) -> Case {
                 serde_json::json!(format!("@{name}")),
             ),
             Arg::Str => (OirType::String, serde_json::json!(format!("@{name}"))),
+            Arg::Bool => (OirType::Boolean, serde_json::json!(format!("@{name}"))),
+            Arg::StrList => (
+                OirType::Array { inner: Box::new(OirType::String) },
+                serde_json::json!(format!("@{name}")),
+            ),
         };
         types.insert(name, ty);
         operands.push(operand);
@@ -77,6 +86,8 @@ fn case(operator: &str, args: &[Arg]) -> Case {
     Case { source, island, module }
 }
 
+const WORDS: [&str; 6] = ["", "a", "Héllo", "mixed Case", "مرحبا", "  pad  "];
+
 fn value_for(seed: &mut Seed, arg: Arg) -> Value {
     match arg {
         Arg::Num | Arg::Float => match seed.below(6) {
@@ -86,10 +97,13 @@ fn value_for(seed: &mut Seed, arg: Arg) -> Value {
             _ => seed.number(100.0),
         },
         Arg::List => Value::array((0..seed.below(6)).map(|_| seed.number(50.0)).collect::<Vec<_>>()),
-        Arg::Str => {
-            let words = ["", "a", "Héllo", "mixed Case", "مرحبا", "  pad  "];
-            Value::String(words[seed.below(words.len() as u64) as usize].into())
-        }
+        Arg::Str => Value::String(WORDS[seed.below(WORDS.len() as u64) as usize].into()),
+        Arg::Bool => Value::Bool(seed.below(2) == 1),
+        Arg::StrList => Value::array(
+            (0..seed.below(6))
+                .map(|_| Value::String(WORDS[seed.below(WORDS.len() as u64) as usize].into()))
+                .collect::<Vec<_>>(),
+        ),
     }
 }
 
@@ -126,20 +140,54 @@ fn differential(operator: &str, args: &[Arg]) {
     }
 }
 
-fn arg_kind(ty: &OperatorTypeRef) -> Result<Arg, String> {
+/// The generator kind of a declared type; a type variable takes `var`, and `has_var` records that one was met.
+fn arg_kind(ty: &OperatorTypeRef, var: Arg, has_var: &mut bool) -> Result<Arg, String> {
     match ty {
         OperatorTypeRef::Primitive(name) => match name.as_str() {
             "number" | "int" | "integer" => Ok(Arg::Num),
             "string" => Ok(Arg::Str),
+            "boolean" => Ok(Arg::Bool),
             other => Err(format!("param type {other}")),
         },
-        OperatorTypeRef::Tagged(OperatorTypeRefKind::Array { of }) => match of.as_ref() {
-            OperatorTypeRef::Primitive(name) if matches!(name.as_str(), "number" | "int" | "integer") => Ok(Arg::List),
-            OperatorTypeRef::Tagged(OperatorTypeRefKind::Var { .. }) => Ok(Arg::List),
-            _ => Err("array of a non-number".to_string()),
+        OperatorTypeRef::Tagged(OperatorTypeRefKind::Var { .. }) => {
+            *has_var = true;
+            Ok(var)
+        }
+        OperatorTypeRef::Tagged(OperatorTypeRefKind::Array { of }) => match arg_kind(of, var, has_var)? {
+            Arg::Num => Ok(Arg::List),
+            Arg::Str => Ok(Arg::StrList),
+            _ => Err("array of a non-number, non-string".to_string()),
         },
+        OperatorTypeRef::Tagged(OperatorTypeRefKind::Union { of }) => {
+            let present: Vec<&OperatorTypeRef> = of
+                .iter()
+                .filter(|t| !matches!(t, OperatorTypeRef::Primitive(n) if n == "null"))
+                .collect();
+            match present.as_slice() {
+                [only] => arg_kind(only, var, has_var),
+                _ => Err("param type union".to_string()),
+            }
+        }
         other => Err(format!("param type {}", other.kind_name())),
     }
+}
+
+/// The argument kinds for `min_arity` operands; operands past the declared params repeat a trailing rest parameter.
+fn arg_kinds(op: &orbital_core_base::language::registry::EmbeddedOperator, var: Arg) -> Result<(Vec<Arg>, bool), String> {
+    let required = op.min_arity as usize;
+    let mut has_var = false;
+    let mut kinds = Vec::new();
+    for i in 0..required {
+        let param = match op.params.get(i) {
+            Some(p) => p,
+            None => match op.params.last() {
+                Some(rest) if matches!(&rest.ty, OperatorTypeRef::Tagged(OperatorTypeRefKind::Var { each: true, .. })) => rest,
+                _ => return Err("fewer declared params than required arity".to_string()),
+            },
+        };
+        kinds.push(arg_kind(&param.ty, var, &mut has_var)?);
+    }
+    Ok((kinds, has_var))
 }
 
 #[test]
@@ -154,49 +202,68 @@ fn every_operator_that_compiles_answers_what_the_walker_answers() {
             skipped += 1;
             continue;
         }
-        let required = op.min_arity as usize;
-        let kinds: Result<Vec<Arg>, String> = if op.params.len() < required {
-            Err("fewer declared params than required arity".to_string())
-        } else {
-            op.params[..required].iter().map(|p| arg_kind(&p.ty)).collect()
-        };
-        let args = match kinds {
-            Ok(args) => args,
+        let (first, has_var) = match arg_kinds(op, Arg::Num) {
+            Ok(found) => found,
             Err(why) => {
                 println!("skipped {name}: {why}");
                 skipped += 1;
                 continue;
             }
         };
-        let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| case(name, &args)));
-        let case = match built {
-            Ok(case) => case,
-            Err(_) => {
-                println!("refused {name}: does not lower");
-                refused += 1;
-                continue;
-            }
-        };
-        match &case.island {
-            Err(why) => {
-                println!("refused {name}: {why}");
-                refused += 1;
-            }
-            Ok(island) => {
-                let compared = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    compare_rounds(name, &args, &case.source, island)
-                }));
-                match compared {
-                    Ok(Ok(())) => matched += 1,
-                    Ok(Err(why)) => mismatches.push(why),
-                    Err(_) => mismatches.push(format!("{name}: panicked while comparing")),
+        let mut runs = vec![first];
+        if has_var {
+            match arg_kinds(op, Arg::Str) {
+                Ok((second, _)) => runs.push(second),
+                Err(why) => {
+                    println!("skipped {name}: {why}");
+                    skipped += 1;
+                    continue;
                 }
             }
+        }
+        let (mut all_matched, mut any_refused) = (true, false);
+        for args in &runs {
+            let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| case(name, args)));
+            let case = match built {
+                Ok(case) => case,
+                Err(_) => {
+                    println!("refused {name}: does not lower");
+                    any_refused = true;
+                    continue;
+                }
+            };
+            match &case.island {
+                Err(why) => {
+                    println!("refused {name}: {why}");
+                    any_refused = true;
+                }
+                Ok(island) => {
+                    let compared = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        compare_rounds(name, args, &case.source, island)
+                    }));
+                    match compared {
+                        Ok(Ok(())) => {}
+                        Ok(Err(why)) => {
+                            all_matched = false;
+                            mismatches.push(why);
+                        }
+                        Err(_) => {
+                            all_matched = false;
+                            mismatches.push(format!("{name}: panicked while comparing"));
+                        }
+                    }
+                }
+            }
+        }
+        if any_refused {
+            refused += 1;
+        } else if all_matched {
+            matched += 1;
         }
     }
     println!("compiled+matched {matched}, refused {refused}, skipped {skipped}");
     assert!(mismatches.is_empty(), "{mismatches:#?}");
-    assert!(matched >= 20, "only {matched} operators compiled and matched");
+    assert!(matched >= 91, "only {matched} operators compiled and matched");
 }
 
 #[test]
