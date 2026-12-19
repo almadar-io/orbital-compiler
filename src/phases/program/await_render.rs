@@ -559,7 +559,7 @@ mod tests {
         attach_await_renders(&s, &mut value);
         let from_tree: orbital_core_base::value::Value = from_json_value(&tree).unwrap();
         let path = "orbitals.0.traits.0.stateMachine.transitions.0.awaitRender";
-        assert_eq!(value.get_path(path), from_tree.get_path(path));
+        assert_eq!(value.get_path(path).as_deref(), from_tree.get_path(path).as_deref());
         assert!(value.get_path(path).is_some(), "{tree}");
         assert!(
             value.get_path("orbitals.0.traits.0.stateMachine.transitions.1.awaitRender").is_none(),
