@@ -41,6 +41,27 @@ pub(crate) fn input_value(free: &BTreeMap<String, Value>, root: &OirBindingRoot,
         .clone()
 }
 
+/// The kernel imports an island links: `pow`, and `call`, which applies an operator through the walker's own
+/// `apply_values` and writes its answer where the island's `alloc` puts it (EXEC-EVAL-14).
+pub(crate) fn kernel_linker(engine: &wasmi::Engine) -> Result<wasmi::Linker<()>, wasmi::Error> {
+    let mut linker = wasmi::Linker::<()>::new(engine);
+    linker.func_wrap("kernel", "pow", |a: f64, b: f64| -> f64 { orbital_core_eval::evaluator::islands::pow(a, b) })?;
+    linker.func_wrap("kernel", "call", |mut caller: wasmi::Caller<'_, ()>, op: i32, args: i32| -> i32 {
+        let answered = (|| {
+            let memory = caller.get_export("memory")?.into_memory()?;
+            let alloc = caller.get_export("alloc")?.into_func()?.typed::<i32, i32>(&caller).ok()?;
+            let snapshot = memory.data(&caller).to_vec();
+            let (origin, bytes) = orbital_core_eval::evaluator::islands::answer_call(&snapshot, op as u32, args as u32, &mut |size| {
+                alloc.call(&mut caller, size as i32).ok().map(|at| at as u32)
+            })?;
+            memory.write(&mut caller, origin as usize, &bytes).ok()?;
+            Some(origin as i32)
+        })();
+        answered.unwrap_or(0)
+    })?;
+    Ok(linker)
+}
+
 pub(crate) fn run(island: &Island, free: &BTreeMap<String, Value>) -> Result<Value, String> {
     let values: Vec<Value> = island
         .inputs
@@ -55,10 +76,7 @@ pub(crate) fn run(island: &Island, free: &BTreeMap<String, Value>) -> Result<Val
     let engine = wasmi::Engine::default();
     let module = wasmi::Module::new(&engine, &island.wasm[..]).map_err(|e| e.to_string())?;
     let mut store = wasmi::Store::new(&engine, ());
-    let mut linker = wasmi::Linker::<()>::new(&engine);
-    linker
-        .func_wrap("kernel", "pow", |a: f64, b: f64| -> f64 { orbital_core_eval::evaluator::islands::pow(a, b) })
-        .map_err(|e| e.to_string())?;
+    let linker = kernel_linker(&engine).map_err(|e| e.to_string())?;
     let instance = linker
         .instantiate(&mut store, &module)
         .and_then(|pre| pre.start(&mut store))
@@ -133,10 +151,7 @@ impl orbital_core_eval::evaluator::islands::IslandRunner for Wasmi {
         let engine = wasmi::Engine::default();
         let module = wasmi::Module::new(&engine, &self.modules.get(key)?[..]).ok()?;
         let mut store = wasmi::Store::new(&engine, ());
-        let mut linker = wasmi::Linker::<()>::new(&engine);
-        linker
-            .func_wrap("kernel", "pow", |a: f64, b: f64| -> f64 { orbital_core_eval::evaluator::islands::pow(a, b) })
-            .ok()?;
+        let linker = kernel_linker(&engine).ok()?;
         let instance = linker
             .instantiate(&mut store, &module)
             .ok()?

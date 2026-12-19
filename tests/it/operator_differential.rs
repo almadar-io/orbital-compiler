@@ -144,3 +144,13 @@ fn lists_answer_what_the_walker_answers() {
     differential("array/nth", &[Arg::List, Arg::Num]);
     differential("array/range", &[Arg::Num, Arg::Float]);
 }
+
+#[test]
+fn operators_called_through_the_kernel_answer_what_the_walker_answers() {
+    for operator in ["math/abs", "math/floor", "math/ceil", "math/round", "math/sign", "math/sin", "math/cos"] {
+        differential(operator, &[Arg::Num]);
+    }
+    for operator in ["math/mod", "math/atan2", "math/hypot"] {
+        differential(operator, &[Arg::Num, Arg::Num]);
+    }
+}
