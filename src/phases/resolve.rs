@@ -1708,17 +1708,7 @@ pub(crate) fn payload_field_oir_type(
     payload_field_to_oir_type(field, &ctx)
 }
 
-/// The struct a declared alias (`type X = { … }`) names, as an `OirType`, else the installed language's program type
-/// of that name (`Viewer`, `BehaviorRef`, …); `None` when neither declares it.
-pub(crate) fn declared_struct_type(schema: &OrbitalSchema, name: &str) -> Result<Option<OirType>, orbital_core_base::ir::types::ShapeError> {
-    use orbital_core_base::ir::types::DeclaredShape;
-    for aliases in schema.orbitals.iter().filter_map(|orbital| orbital.types.as_ref()).chain(schema.types.as_ref()) {
-        if let Some(shape) = DeclaredShape::of_alias(name, aliases)? {
-            return Ok(Some(shape.ty));
-        }
-    }
-    Ok(orbital_core_base::language::program_types::program_type(name).cloned())
-}
+pub(crate) use orbital_core_eval::type_scope::declared_types::declared_struct_type;
 
 /// Every entity name `resolve()` will push into `OirModule.entities`: each
 /// orbital's own primary entity plus its auxiliary entities (Gap #22). One
