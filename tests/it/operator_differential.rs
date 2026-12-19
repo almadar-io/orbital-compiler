@@ -7,6 +7,7 @@ use orbital_core_base::ir::step::lower::{table_mode, RootLayouts, StepTypes};
 use orbital_core_base::ir::step::lower_step_typed;
 use orbital_core_base::ir::expr::OirBindingRoot;
 use orbital_core_base::ir::{OirExpr, OirType};
+use orbital_core_base::language::registry::{operators, OperatorTypeRef, OperatorTypeRefKind};
 use orbital_core_base::schema::SExpression;
 use orbital_core_base::value::Value;
 use orbital_core_eval::evaluator::context::BindingContextBuilder;
@@ -93,10 +94,7 @@ fn value_for(seed: &mut Seed, arg: Arg) -> Value {
 }
 
 /// Walker against island over 20 seeded inputs: both answer the same bits, or both fail.
-fn differential(operator: &str, args: &[Arg]) {
-    let case = case(operator, args);
-    let island = case.island.unwrap_or_else(|why| panic!("{operator} does not compile: {why}"));
-    let _ = &case.module;
+fn compare_rounds(operator: &str, args: &[Arg], source: &SExpression, island: &Island) -> Result<(), String> {
     let mut seed = Seed(operator.bytes().fold(7u64, |h, b| h.wrapping_mul(31).wrapping_add(b as u64)));
     for round in 0..20 {
         let free: BTreeMap<String, Value> = args
@@ -108,14 +106,97 @@ fn differential(operator: &str, args: &[Arg]) {
         for (name, value) in &free {
             ctx = ctx.local(name, value.clone());
         }
-        let walked = orbital_core_eval::evaluator::eval_expr(&case.source, &ctx.build()).map_err(|e| e.to_string());
-        let ran = run(&island, &free);
+        let walked = orbital_core_eval::evaluator::eval_expr(source, &ctx.build()).map_err(|e| e.to_string());
+        let ran = run(island, &free);
         match (&walked, &ran) {
-            (Ok(w), Ok(r)) => assert!(same(w, r), "{operator} round {round} {free:?}: walker {w} island {r}"),
+            (Ok(w), Ok(r)) if same(w, r) => {}
+            (Ok(w), Ok(r)) => return Err(format!("{operator} round {round} {free:?}: walker {w} island {r}")),
             (Err(_), Err(_)) => {}
-            _ => panic!("{operator} round {round} {free:?}: walker {walked:?} island {ran:?}"),
+            _ => return Err(format!("{operator} round {round} {free:?}: walker {walked:?} island {ran:?}")),
         }
     }
+    Ok(())
+}
+
+fn differential(operator: &str, args: &[Arg]) {
+    let case = case(operator, args);
+    let island = case.island.unwrap_or_else(|why| panic!("{operator} does not compile: {why}"));
+    if let Err(why) = compare_rounds(operator, args, &case.source, &island) {
+        panic!("{why}");
+    }
+}
+
+fn arg_kind(ty: &OperatorTypeRef) -> Result<Arg, String> {
+    match ty {
+        OperatorTypeRef::Primitive(name) => match name.as_str() {
+            "number" | "int" | "integer" => Ok(Arg::Num),
+            "string" => Ok(Arg::Str),
+            other => Err(format!("param type {other}")),
+        },
+        OperatorTypeRef::Tagged(OperatorTypeRefKind::Array { of }) => match of.as_ref() {
+            OperatorTypeRef::Primitive(name) if matches!(name.as_str(), "number" | "int" | "integer") => Ok(Arg::List),
+            OperatorTypeRef::Tagged(OperatorTypeRefKind::Var { .. }) => Ok(Arg::List),
+            _ => Err("array of a non-number".to_string()),
+        },
+        other => Err(format!("param type {}", other.kind_name())),
+    }
+}
+
+#[test]
+fn every_operator_that_compiles_answers_what_the_walker_answers() {
+    let mut names: Vec<&String> = operators().keys().collect();
+    names.sort();
+    let (mut matched, mut refused, mut skipped) = (0usize, 0usize, 0usize);
+    let mut mismatches: Vec<String> = Vec::new();
+    for name in names {
+        let op = &operators()[name];
+        if !op.pure || op.has_side_effects || op.reads_locale || op.draws_entropy {
+            skipped += 1;
+            continue;
+        }
+        let required = op.min_arity as usize;
+        let kinds: Result<Vec<Arg>, String> = if op.params.len() < required {
+            Err("fewer declared params than required arity".to_string())
+        } else {
+            op.params[..required].iter().map(|p| arg_kind(&p.ty)).collect()
+        };
+        let args = match kinds {
+            Ok(args) => args,
+            Err(why) => {
+                println!("skipped {name}: {why}");
+                skipped += 1;
+                continue;
+            }
+        };
+        let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| case(name, &args)));
+        let case = match built {
+            Ok(case) => case,
+            Err(_) => {
+                println!("refused {name}: does not lower");
+                refused += 1;
+                continue;
+            }
+        };
+        match &case.island {
+            Err(why) => {
+                println!("refused {name}: {why}");
+                refused += 1;
+            }
+            Ok(island) => {
+                let compared = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    compare_rounds(name, &args, &case.source, island)
+                }));
+                match compared {
+                    Ok(Ok(())) => matched += 1,
+                    Ok(Err(why)) => mismatches.push(why),
+                    Err(_) => mismatches.push(format!("{name}: panicked while comparing")),
+                }
+            }
+        }
+    }
+    println!("compiled+matched {matched}, refused {refused}, skipped {skipped}");
+    assert!(mismatches.is_empty(), "{mismatches:#?}");
+    assert!(matched >= 20, "only {matched} operators compiled and matched");
 }
 
 #[test]
