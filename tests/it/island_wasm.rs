@@ -246,8 +246,9 @@ fn write_the_settle_loop_bench() {
     std::fs::write(dir.join("island.wasm"), &island.wasm).expect("writes");
     std::fs::write(dir.join("inputs.bin"), encode(&pairs).expect("fits")).expect("writes");
     let mut bits = Vec::new();
+    let fields = settle_fields();
     for motion in expected.as_list().expect("motions").iter() {
-        for key in ["x", "y", "vx", "vy"] {
+        for key in fields.iter().map(String::as_str) {
             let field = motion.get(key).expect("field").clone();
             let (tag, payload) = match field {
                 Value::Int(i) => (1u64, i as u64),
@@ -587,12 +588,25 @@ fn a_second_install_adds_to_the_islands_and_keeps_those_installed() {
 
 /// Writes the browser host's island fixture to `ISLAND_FIXTURE_DIR`: the program's islands asset, one input it
 /// settles with the engine's answer as tagged numbers, and one input it traps on.
+/// The settle island's motion fields in the order its output record lays them out.
+fn settle_fields() -> Vec<String> {
+    let spec = islands_of(&force_sim_schema()).into_iter().find(|spec| spec.key == settle_key()).expect("the settle island");
+    match spec.output {
+        orbital_core_base::ir::step::island::Machine::List { of } => match *of {
+            orbital_core_base::ir::step::island::Machine::Record { fields } => fields.into_iter().map(|(name, _)| name).collect(),
+            other => panic!("{other:?}"),
+        },
+        other => panic!("{other:?}"),
+    }
+}
+
 #[test]
 #[ignore = "tool: writes the browser host fixture on demand"]
 fn write_the_browser_host_fixture() {
     let dir =
         std::path::PathBuf::from(std::env::var("ISLAND_FIXTURE_DIR").expect("ISLAND_FIXTURE_DIR"));
-    let specs = islands_of(&force_sim_schema());
+    let specs: Vec<_> = islands_of(&force_sim_schema()).into_iter().filter(|spec| spec.key == settle_key()).collect();
+    assert_eq!(specs.len(), 1, "the settle loop's island");
     let island = island();
     let bytes = |free: &BTreeMap<String, Value>| {
         let values: Vec<Value> = island
@@ -609,8 +623,9 @@ fn write_the_browser_host_fixture() {
     let free = inputs(31, 6, 4);
     let expected = engine(&free).expect("the engine settles");
     let mut bits = Vec::new();
+    let fields = settle_fields();
     for motion in expected.as_list().expect("motions").iter() {
-        for key in ["x", "y", "vx", "vy"] {
+        for key in fields.iter().map(String::as_str) {
             let (tag, payload) = match motion.get(key).expect("field").clone() {
                 Value::Int(i) => (1u64, i as u64),
                 Value::Number(n) => (0u64, n.to_bits()),
