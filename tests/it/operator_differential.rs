@@ -1028,3 +1028,15 @@ fn callback_array_operators_compile_and_answer_what_the_walker_answers() {
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
+
+#[test]
+fn an_empty_string_literal_compiles_to_a_valid_module_and_answers_what_the_walker_answers() {
+    for source in [serde_json::json!(["=", "@a0", ""]), serde_json::json!(["and", ["!=", "@a0", ""], ["=", "@a0", "x"]])] {
+        let source: SExpression = serde_json::from_value(source).expect("an expression");
+        let case = case_of(source, &[Arg::Str]);
+        let island = case.island.unwrap_or_else(|why| panic!("an empty literal does not compile: {why}"));
+        if let Err(why) = compare_rounds("empty-literal", &[Arg::Str], &case.source, &island) {
+            panic!("{why}");
+        }
+    }
+}
