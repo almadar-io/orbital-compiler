@@ -416,7 +416,23 @@ fn inline_failure(e: &InlineError, options: &CompilerOptions, locator: Option<&d
             | InlineError::Loader(LoaderError::PrefixConflict { .. })
     );
     let needs_install = inline_error_needs_install(e);
+    let lookup = match e {
+        InlineError::Loader(LoaderError::BehaviorNotFound { name, .. }) => {
+            crate::loader::retired_behavior(&options.inline.loader_config.packages, name).map(|r| r.map(|r| (name.as_str(), r)))
+        }
+        _ => Ok(None),
+    };
     let mut message = format!("Failed to resolve external references: {e}");
+    let retired = match lookup {
+        Ok(found) => found,
+        Err(unread) => {
+            message.push_str(&format!(" (the retired behaviors list could not be read: {unread})"));
+            None
+        }
+    };
+    if let Some((name, r)) = &retired {
+        message = r.message(name);
+    }
     if is_infra {
         let lc = &options.inline.loader_config;
         message.push_str(&format!(
@@ -441,6 +457,8 @@ fn inline_failure(e: &InlineError, options: &CompilerOptions, locator: Option<&d
         message,
         suggestion: Some(if is_infra {
             "Validator environment error \u{2014} the schema was NOT evaluated; retry, do not edit the schema".to_string()
+        } else if let Some((_, r)) = &retired {
+            r.suggestion()
         } else if needs_install {
             "Run `orb add <package>` for the package that declares this behavior, then retry \u{2014} the schema was NOT evaluated.".to_string()
         } else {

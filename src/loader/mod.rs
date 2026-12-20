@@ -155,6 +155,44 @@ pub struct LoaderConfig {
     pub packages: Vec<BehaviorPackage>,
 }
 
+/// One entry of a package's `behaviors/retired.json`: a behavior the package no longer ships and what replaces it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+pub struct RetiredBehavior {
+    pub replacement: String,
+    pub since: String,
+    pub reason: String,
+}
+
+impl RetiredBehavior {
+    pub fn message(&self, name: &str) -> String {
+        format!("Behavior '{name}' was retired ({}): {}", self.since, self.reason)
+    }
+
+    pub fn suggestion(&self) -> String {
+        format!("Compose `std/behaviors/{}` instead", self.replacement)
+    }
+}
+
+/// The retired entry for `name` in the first installed package whose `behaviors/retired.json` lists it, read only
+/// when a resolve has already failed. A package without the file retires nothing; a file that cannot be read or
+/// parsed is an error naming it.
+pub fn retired_behavior(packages: &[BehaviorPackage], name: &str) -> Result<Option<RetiredBehavior>, String> {
+    for pkg in packages {
+        let path = pkg.root.join("behaviors/retired.json");
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(format!("{}: {e}", path.display())),
+        };
+        let mut list: std::collections::BTreeMap<String, RetiredBehavior> =
+            from_json_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+        if let Some(entry) = list.remove(name) {
+            return Ok(Some(entry));
+        }
+    }
+    Ok(None)
+}
+
 impl Default for LoaderConfig {
     fn default() -> Self {
         Self {
