@@ -397,6 +397,8 @@ fn rename_imported_obligation(
     obj: &OrbitalRefObject,
     kept_traits: &HashMap<String, (String, String)>,
     omitted_pages: &HashSet<&str>,
+    ctx: &InlineContext,
+    alias: &str,
 ) -> bool {
     use orbital_core_base::schema::ExpectDeclaration as E;
     let upstream_trait = |t: &str| upstream.traits.iter().any(|tr| tr.trait_name() == Some(t));
@@ -455,7 +457,7 @@ fn rename_imported_obligation(
             true
         }
         E::Entity { name, shape, invariants, read_policy, create_policy, update_policy, delete_policy, .. } => {
-            if entity_expect_orphaned_by_trim(name, upstream, kept_traits) {
+            if entity_expect_orphaned_by_trim(name, upstream, kept_traits, ctx, alias) {
                 return false;
             }
             if let Some(subs) = obj.fields.as_ref() {
@@ -482,12 +484,14 @@ fn entity_expect_orphaned_by_trim(
     name: &str,
     upstream: &Orbital,
     kept_traits: &HashMap<String, (String, String)>,
+    ctx: &InlineContext,
+    alias: &str,
 ) -> bool {
     let candidates: HashSet<String> = HashSet::from([name.to_string()]);
     let mut reader_removed = false;
     for tr in &upstream.traits {
         let TraitReference::Inline(td) = tr else { continue };
-        if reads_any(td, &candidates).is_empty() {
+        if reads_any(td, &ctx.trait_facts(alias, td).entity_slots, &candidates).is_empty() {
             continue;
         }
         if kept_traits.contains_key(td.name.as_str()) {
@@ -502,12 +506,13 @@ pub(crate) fn materialized_trait_subs(
     upstream: &Orbital,
     obj: &OrbitalRefObject,
     local_name: &str,
+    refs: &dyn Fn(&Arc<TraitDefinition>) -> Vec<String>,
 ) -> HashMap<String, (String, String)> {
-    let only_closed: Option<HashSet<String>> = obj.only.as_ref().map(|v| only_closure(upstream, v));
+    let only_closed: Option<HashSet<String>> = obj.only.as_ref().map(|v| only_closure(upstream, v, refs));
     let only_set: Option<HashSet<&str>> = only_closed
         .as_ref()
         .map(|v| v.iter().map(String::as_str).collect());
-    let omit_closed: HashSet<String> = obj.omit.as_ref().map(|v| omit_closure(upstream, v)).unwrap_or_default();
+    let omit_closed: HashSet<String> = obj.omit.as_ref().map(|v| omit_closure(upstream, v, refs)).unwrap_or_default();
     let omit_set: HashSet<&str> = omit_closed.iter().map(String::as_str).collect();
     let mut out: HashMap<String, (String, String)> = HashMap::new();
     for tr in &upstream.traits {
@@ -650,11 +655,11 @@ pub(crate) fn resolve_orbital_reference(
     // 1. Trim the trait set (omit/only) BEFORE the unconditional prefix —
     // `subs` below only ever maps survivors. Names here are still upstream's.
     let only_closed: Option<HashSet<String>> =
-        obj.only.as_ref().map(|v| only_closure(&upstream, v));
+        obj.only.as_ref().map(|v| only_closure(&upstream, v, &|td| ctx.trait_facts(&alias, td).links.siblings.clone()));
     let only_set: Option<HashSet<&str>> = only_closed
         .as_ref()
         .map(|v| v.iter().map(String::as_str).collect());
-    let omit_closed: HashSet<String> = obj.omit.as_ref().map(|v| omit_closure(&upstream, v)).unwrap_or_default();
+    let omit_closed: HashSet<String> = obj.omit.as_ref().map(|v| omit_closure(&upstream, v, &|td| ctx.trait_facts(&alias, td).links.siblings.clone())).unwrap_or_default();
     let omit_set: HashSet<&str> = omit_closed.iter().map(String::as_str).collect();
     let mut kept: Vec<TraitDefinition> = Vec::new();
     let mut removed_names: HashSet<String> = HashSet::new();
@@ -700,7 +705,7 @@ pub(crate) fn resolve_orbital_reference(
                 let TraitReference::Inline(td) = tr else {
                     continue;
                 };
-                for child in TraitUse::of(td).trait_refs {
+                for child in ctx.trait_facts(&alias, td).links.siblings.iter().cloned() {
                     embedders.entry(child).or_default().push(td.name.clone());
                 }
             }
@@ -819,16 +824,17 @@ pub(crate) fn resolve_orbital_reference(
     // trait, page or entity reads leaves with them.
     if !removed_names.is_empty() {
         let aux_names: HashSet<String> = aux_entities.iter().map(|e| e.name.clone()).collect();
-        let read_by = |traits: &mut dyn Iterator<Item = &TraitDefinition>| -> HashSet<String> {
-            traits
-                .flat_map(|td| reads_any(td, &aux_names))
-                .collect()
-        };
-        let removed_reads = read_by(&mut upstream.traits.iter().filter_map(|tr| match tr {
-            TraitReference::Inline(td) if removed_names.contains(&td.name) => Some(&**td),
-            _ => None,
-        }));
-        let mut surviving = read_by(&mut kept.iter());
+        let removed_reads: HashSet<String> = upstream
+            .traits
+            .iter()
+            .filter_map(|tr| match tr {
+                TraitReference::Inline(td) if removed_names.contains(&td.name) => Some(td),
+                _ => None,
+            })
+            .flat_map(|td| reads_any(td, &ctx.trait_facts(&alias, td).entity_slots, &aux_names))
+            .collect();
+        let mut surviving: HashSet<String> =
+            kept.iter().flat_map(|td| reads_any(td, &TraitUse::of(td).entity_slots, &aux_names)).collect();
         let mut relation_sites: Vec<(String, String)> = Vec::new();
         collect_relation_targets_referenced(&upstream_entity.fields, "", &aux_names, &mut relation_sites);
         for page in upstream.pages.iter().flatten() {
@@ -1096,7 +1102,7 @@ pub(crate) fn resolve_orbital_reference(
     }
     for td in &kept {
         let site = format!("trait.{}", td.name);
-        for name in reads_any(td, &upstream_universe) {
+        for name in reads_any(td, &TraitUse::of(td).entity_slots, &upstream_universe) {
             record_referenced(&site, &name, &upstream_universe, &mut referenced);
         }
     }
@@ -2100,7 +2106,7 @@ pub(crate) fn resolve_orbital_reference(
     // composing program owes the same — its expectations travel with the import.
     let mut inherited_entity_expects: Vec<String> = Vec::new();
     if let Some(upstream_expects) = upstream.expects.as_ref() {
-        let kept_traits = materialized_trait_subs(&upstream, obj, &local_name);
+        let kept_traits = materialized_trait_subs(&upstream, obj, &local_name, &|td| ctx.trait_facts(&alias, td).links.siblings.clone());
         let own = orbital.expects.get_or_insert_with(Vec::new);
         let mut shape_subs = subs.clone();
         shape_subs.extend(expected_entity_map.iter().map(|(from, to)| (from.clone(), to.clone())));
@@ -2108,7 +2114,7 @@ pub(crate) fn resolve_orbital_reference(
             let mut expect = expect.clone();
             // The obligations about the upstream's own traits and pages are owed under the import's renames, and
             // not at all for what the import omits (G-ORB-378).
-            if !rename_imported_obligation(&mut expect, &upstream, obj, &kept_traits, &omitted_pages) {
+            if !rename_imported_obligation(&mut expect, &upstream, obj, &kept_traits, &omitted_pages, ctx, &alias) {
                 continue;
             }
             if let orbital_core_base::schema::ExpectDeclaration::Entity { shape: Some(fields), .. }
@@ -2289,9 +2295,9 @@ fn embedder_chain_via_first_hop<'a>(
 /// children), transitively — a kept view without its children renders nothing.
 /// What `omit` removes: the named traits, and every trait they embed (`@trait.X`, transitively) that no trait the
 /// import keeps embeds and no page it keeps places, so an omitted trait takes its own helpers with it.
-pub(crate) fn omit_closure(upstream: &Orbital, omit: &[String]) -> HashSet<String> {
+pub(crate) fn omit_closure(upstream: &Orbital, omit: &[String], refs: &dyn Fn(&Arc<TraitDefinition>) -> Vec<String>) -> HashSet<String> {
     let named: HashSet<String> = omit.iter().cloned().collect();
-    let reached = only_closure(upstream, omit);
+    let reached = only_closure(upstream, omit, refs);
     let omitted_pages: HashSet<&str> = omit.iter().map(String::as_str).filter(|e| e.starts_with('/') || e.is_empty()).collect();
     let mut roots: Vec<String> = upstream
         .traits
@@ -2307,7 +2313,7 @@ pub(crate) fn omit_closure(upstream: &Orbital, omit: &[String]) -> HashSet<Strin
         }
         roots.extend(pd.traits.iter().flatten().filter_map(|t| t.trait_name()).filter(|n| !named.contains(*n)).map(str::to_string));
     }
-    let kept = only_closure(upstream, &roots);
+    let kept = only_closure(upstream, &roots, refs);
     reached.into_iter().filter(|n| named.contains(n) || !kept.contains(n)).collect()
 }
 
@@ -2332,7 +2338,11 @@ fn check_composition_names(upstream: &Orbital, obj: &OrbitalRefObject, orbital: 
     Ok(())
 }
 
-pub(crate) fn only_closure(upstream: &Orbital, only: &[String]) -> HashSet<String> {
+pub(crate) fn trait_refs_unmemoized(td: &Arc<TraitDefinition>) -> Vec<String> {
+    TraitUse::of(td).trait_refs
+}
+
+pub(crate) fn only_closure(upstream: &Orbital, only: &[String], refs: &dyn Fn(&Arc<TraitDefinition>) -> Vec<String>) -> HashSet<String> {
     let mut keep: HashSet<String> = only.iter().cloned().collect();
     loop {
         let mut grew = false;
@@ -2343,7 +2353,7 @@ pub(crate) fn only_closure(upstream: &Orbital, only: &[String]) -> HashSet<Strin
             if !keep.contains(&td.name) {
                 continue;
             }
-            for child in TraitUse::of(td).trait_refs {
+            for child in refs(td) {
                 grew |= keep.insert(child);
             }
         }
@@ -2795,7 +2805,7 @@ pub(super) fn rename_relation_targets_in_fields(
 /// source definition carries (with that definition's relation targets), and each
 /// entity slot of its guards, effects, ticks, listens and config defaults.
 /// Sorted, so callers see one order.
-fn reads_any(td: &TraitDefinition, candidates: &HashSet<String>) -> Vec<String> {
+fn reads_any(td: &TraitDefinition, slots: &HashSet<String>, candidates: &HashSet<String>) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
     let mut sink: Vec<(String, String)> = Vec::new();
     if let Some(src) = &td.source_entity_definition {
@@ -2806,8 +2816,7 @@ fn reads_any(td: &TraitDefinition, candidates: &HashSet<String>) -> Vec<String> 
         record_referenced("", le, candidates, &mut sink);
     }
     names.extend(sink.into_iter().map(|(_, name)| name));
-    let slots = TraitUse::of(td).entity_slots;
-    names.extend(slots.into_iter().filter(|n| candidates.contains(n)));
+    names.extend(slots.iter().filter(|n| candidates.contains(*n)).cloned());
     names.sort();
     names.dedup();
     names
@@ -5258,6 +5267,32 @@ mod tests {
         assert!(!left.iter().any(|n| n.ends_with("Title")), "the helper only the omitted trait embeds goes with it: {left:?}");
         assert!(left.iter().any(|n| n.ends_with("Shared")), "control: a helper a kept trait also embeds stays: {left:?}");
         assert!(!expects_item(&omitted), "nothing kept reads the queue entity, so the import does not owe it");
+    }
+
+    #[test]
+    fn the_expects_entities_of_one_import_read_each_trait_walk_once() {
+        let upstream: Orbital = from_json_value(&json!({
+            "name": "QueueOrbital",
+            "entity": { "name": "Listing", "persistence": "runtime", "fields": [
+                { "name": "id", "type": "string", "required": true }
+            ] },
+            "traits": [
+                { "name": "Walked", "linkedEntity": "Listing", "stateMachine": {
+                    "states": [ { "name": "idle", "isInitial": true } ], "events": [ { "key": "INIT", "name": "INIT" } ],
+                    "transitions": [ { "from": "idle", "to": "idle", "event": "INIT",
+                        "effects": [ ["fetch", "A"], ["fetch", "B"] ] } ] } }
+            ]
+        }))
+        .unwrap();
+        let mut ctx = InlineContext::new();
+        ctx.add_alias_multi("Up", vec![upstream], "queue".to_string());
+        let upstream = ctx.get_orbital("Up", "QueueOrbital").unwrap();
+        super::super::trait_facts::reset_builds();
+        let kept = HashMap::new();
+        for name in ["A", "B", "C"] {
+            entity_expect_orphaned_by_trim(name, &upstream, &kept, &ctx, "Up");
+        }
+        assert_eq!(super::super::trait_facts::builds_of("Walked"), 1);
     }
 
     fn stage_b_ctx() -> InlineContext {

@@ -194,3 +194,37 @@ fn the_stamped_embed_map_follows_a_call_site_overridden_embed() {
     assert_eq!(embeds.get("SlotChosen"), chosen.id.as_ref(), "the map lists the overriding embed by its id");
     assert!(!embeds.contains_key("SlotDefault"), "the replaced library default is not listed: {embeds:?}");
 }
+
+const SLOT_UNLISTED_COMPOSER: &str = r#"{
+  "name": "slot-unlisted-composer",
+  "version": "1.0.0",
+  "orbitals": [
+    {
+      "name": "SlotUnlistedOrbital",
+      "uses": [ { "from": "./atom.orb", "as": "AtomAlias" } ],
+      "entity": { "name": "ComposerRecord", "persistence": "runtime", "fields": [ { "name": "id", "type": "string", "required": true } ] },
+      "traits": [
+        {
+          "ref": "AtomAlias.traits.SlotHost",
+          "linkedEntity": "ComposerRecord",
+          "config": { "idle": { "type": "trait", "default": "@trait.SlotChosen" } }
+        }
+      ]
+    }
+  ]
+}"#;
+
+#[test]
+fn an_embed_only_the_replaced_default_names_is_not_pulled_in() {
+    let dir = tempfile::TempDir::new().expect("temp dir");
+    std::fs::write(dir.path().join("atom.orb"), SLOT_ATOM).expect("write atom");
+    let composer_path = dir.path().join("composer.orb");
+    std::fs::write(&composer_path, SLOT_UNLISTED_COMPOSER).expect("write composer");
+
+    let mut schema = parse_file(&composer_path).expect("composer must parse");
+    inline_schema(&mut schema, &InlineConfig::default(), Some(&composer_path)).expect("inline must succeed");
+
+    let names: Vec<String> = schema.orbitals[0].traits.iter().filter_map(|t| t.trait_name().map(str::to_string)).collect();
+    assert!(names.iter().any(|n| n == "SlotChosen"), "the overriding embed is pulled: {names:?}");
+    assert!(!names.iter().any(|n| n == "SlotDefault"), "the replaced default's embed is not pulled: {names:?}");
+}

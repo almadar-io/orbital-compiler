@@ -60,6 +60,7 @@ pub(crate) use r#trait::sibling_trait_refs_of;
 use orbital::{
     derive_materialized_id, effective_page_remap, fold_declared_config_override,
     materialized_primary_entity, materialized_trait_subs, only_closure, rename_relation_targets_in_fields,
+    trait_refs_unmemoized,
     resolve_orbital_reference, SiblingImportInfo,
 };
 pub use orbital::{OrbitalRefDiagnostic, UsesConfigSite};
@@ -2097,11 +2098,11 @@ fn precompute_reference_form_listen_targets(
             continue;
         };
         let upstream_path = loaded.source_path.clone();
-        let mut trait_subs = materialized_trait_subs(&upstream, reference, &orbital.name);
+        let mut trait_subs = materialized_trait_subs(&upstream, reference, &orbital.name, &trait_refs_unmemoized);
         // An upstream that is itself an import carries only its body traits until
         // it flattens; address what it will carry, with the ids inlining gives it.
         if upstream.reference.is_some() {
-            let only_kept = reference.only.as_ref().map(|v| only_closure(&upstream, v));
+            let only_kept = reference.only.as_ref().map(|v| only_closure(&upstream, v, &trait_refs_unmemoized));
             let (flattened, upstream_id) =
                 flattened_traits(&upstream, loader, chain, Some(&upstream_path), 0);
             trait_subs = flattened
@@ -2256,7 +2257,7 @@ fn flattened_traits(
         return (traits, own_id);
     };
     let upstream_path = loaded.source_path.clone();
-    let only_kept = reference.only.as_ref().map(|v| only_closure(&upstream, v));
+    let only_kept = reference.only.as_ref().map(|v| only_closure(&upstream, v, &trait_refs_unmemoized));
     let (upstream_traits, upstream_id) =
         flattened_traits(&upstream, loader, chain, Some(&upstream_path), depth + 1);
     for (n, id) in upstream_traits {

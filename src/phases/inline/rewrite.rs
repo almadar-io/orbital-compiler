@@ -2025,16 +2025,63 @@ pub(super) fn rewrite_trait_expressions(
     #[cfg(test)]
     TRAIT_REWRITES.with(|n| n.set(n.get() + 1));
     let mut rewrite = |e: &mut SExpression| rewrite(e);
-    trait_def.state_machine.edit(|machine| {
-        machine_positions!(machine, machine.propositions_mut(), iter_mut, as_mut, rewrite);
-    });
+    fn planned(
+        rewrite: &mut impl FnMut(&mut SExpression),
+        plans: &mut Vec<Option<SExpression>>,
+        e: &SExpression,
+    ) {
+        let mut copy = e.clone();
+        rewrite(&mut copy);
+        plans.push((copy != *e).then_some(copy));
+    }
+    trait_def.state_machine.edit_if(
+        |machine| {
+            let mut plans = Vec::new();
+            let mut visit = |e: &SExpression| planned(&mut rewrite, &mut plans, e);
+            machine_positions!(
+                machine,
+                machine
+                    .states
+                    .iter()
+                    .filter_map(|s| s.holds.as_ref())
+                    .chain(machine.transitions.iter().flat_map(|t| t.ensures.iter().flatten())),
+                iter, as_ref,
+                visit
+            );
+            plans.iter().any(Option::is_some).then_some(plans)
+        },
+        |machine, plans| {
+            let mut plans = plans.into_iter();
+            let mut visit = |e: &mut SExpression| {
+                if let Some(Some(new)) = plans.next() {
+                    *e = new;
+                }
+            };
+            machine_positions!(machine, machine.propositions_mut(), iter_mut, as_mut, visit);
+        },
+    );
     if let Some(ticks) = trait_def.ticks.as_mut() {
-        tick_positions!(ticks, iter_mut, as_mut, rewrite);
+        let mut visit = |e: &mut SExpression| rewrite(e);
+        tick_positions!(ticks, iter_mut, as_mut, visit);
     }
     if let Some(listens) = trait_def.listens.as_mut() {
-        listens.edit(|listens| {
-            listen_positions!(listens, iter_mut, as_mut, rewrite);
-        });
+        listens.edit_if(
+            |listens| {
+                let mut plans = Vec::new();
+                let mut visit = |e: &SExpression| planned(&mut rewrite, &mut plans, e);
+                listen_positions!(listens, iter, as_ref, visit);
+                plans.iter().any(Option::is_some).then_some(plans)
+            },
+            |listens, plans| {
+                let mut plans = plans.into_iter();
+                let mut visit = |e: &mut SExpression| {
+                    if let Some(Some(new)) = plans.next() {
+                        *e = new;
+                    }
+                };
+                listen_positions!(listens, iter_mut, as_mut, visit);
+            },
+        );
     }
 }
 
@@ -7010,5 +7057,55 @@ mod config_default_skip_tests {
         assert_eq!(run("static").1, 0, "no read, no provenance (as before the skip)");
         assert_eq!(run("@config.title").1, 1);
         assert_eq!(run("Hi @config.title").0, 1, "an embedded token still takes the rewrite path");
+    }
+}
+
+#[cfg(test)]
+mod trait_rewrite_sharing_tests {
+    use super::*;
+    use orbital_core_base::json_value::from_json_value;
+    use serde_json::json;
+
+    fn shared_trait() -> TraitDefinition {
+        from_json_value(&json!({
+            "name": "T",
+            "linkedEntity": "Task",
+            "stateMachine": {
+                "states": [ { "name": "idle", "isInitial": true } ],
+                "events": [ { "key": "GO" } ],
+                "transitions": [ {
+                    "from": "idle", "to": "idle", "event": "GO",
+                    "guard": ["=", "@a", 1],
+                    "effects": [ ["set", "@entity.x", "@a"] ]
+                } ]
+            }
+        }))
+        .expect("trait fixture deserializes")
+    }
+
+    #[test]
+    fn an_unchanged_rewrite_keeps_a_shared_machine_shared() {
+        let mut t = shared_trait();
+        let other = t.state_machine.clone();
+        let mut calls = 0;
+        rewrite_trait_expressions(&mut t, &mut |_| calls += 1);
+        assert!(calls > 0);
+        assert!(orbital_core_base::value::Shared::ptr_eq(&t.state_machine, &other));
+    }
+
+    #[test]
+    fn a_changing_rewrite_copies_and_leaves_the_other_holder_alone() {
+        let mut t = shared_trait();
+        let other = t.state_machine.clone();
+        let before = serde_json::to_value(&t).unwrap();
+        rewrite_trait_expressions(&mut t, &mut |e| {
+            if e.any_string(|s| s == "@a") {
+                *e = SExpression::string("@b");
+            }
+        });
+        assert!(!orbital_core_base::value::Shared::ptr_eq(&t.state_machine, &other));
+        assert_eq!(serde_json::to_value(&TraitDefinition { state_machine: other, ..t.clone() }).unwrap(), before);
+        let after = serde_json::to_string(&t).unwrap();
+        assert!(after.contains("@b") && !after.contains("@a"));
     }
 }

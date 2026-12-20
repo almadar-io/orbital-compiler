@@ -59,6 +59,7 @@ pub(crate) struct TraitFacts {
     /// The raw binding, before any rebind.
     pub(crate) linked_entity: Option<String>,
     pub(crate) contract_requires: Vec<String>,
+    pub(crate) entity_slots: HashSet<String>,
     referenced: HashSet<String>,
     sets: HashSet<String>,
     sites: Vec<Site>,
@@ -84,7 +85,7 @@ impl TraitFacts {
     pub(crate) fn build(td: &TraitDefinition) -> Self {
         #[cfg(test)]
         BUILDS.with(|b| *b.borrow_mut().entry(td.name.clone()).or_default() += 1);
-        let TraitUse { entity_reads, entity_sets, trait_refs, .. } = TraitUse::of(td);
+        let TraitUse { entity_reads, entity_sets, trait_refs, entity_slots, .. } = TraitUse::of(td);
         let mut referenced: HashSet<String> = entity_reads.into_keys().collect();
         referenced.extend(entity_sets.iter().cloned());
         let mut sites = Vec::new();
@@ -108,6 +109,7 @@ impl TraitFacts {
             links: TraitLinks::with_siblings(td, trait_refs),
             linked_entity: td.linked_entity.clone(),
             contract_requires: td.entity_contract.iter().flat_map(|c| c.requires.iter().cloned()).collect(),
+            entity_slots,
             referenced,
             sets: entity_sets,
             sites,
