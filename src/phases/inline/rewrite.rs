@@ -368,271 +368,24 @@ pub(crate) fn rewrite_identifiers(
     }
 }
 
-/// The position rule for "this SExpression node names an entity at exactly
-/// this spot" — the `@EntityName[.path]` binding root (boundary-checked so
-/// `@EntityNameOther` never matches candidate `EntityName`: the identifier is
-/// the substring up to the first `.`, so a differently-spelled name can never
-/// partially match), `["fetch", "EntityName", …]`, `["entity/relations", "EntityName"]`,
-/// and `["persist", "create"|"upsert"|"update"|"delete", "EntityName", …]`
-/// (GAP-COMP-11), and the entity of each op tuple a `["persist", "batch", <ops>]`
-/// writes out (a literal list element, or the tuple an `array/map` lambda returns). Shared by the RENAME walk (`rewrite_identifiers_inner`,
-/// via `f` that substitutes through a rename map) and the read-only
-/// COLLECTOR (`collect_entity_slots`, via `f` that just records membership) —
-/// one position rule, no second copy to drift apart. Never recurses into
-/// children itself (both callers already do their own full recursive walk;
-/// `["fetch", X, {…criteria…}]`'s criteria tail, for instance, still needs
-/// visiting after this fn handles position 1).
-pub(crate) fn visit_entity_slots(expr: &mut SExpression, f: &mut dyn FnMut(&mut String)) {
-    match expr {
-        SExpression::String(s) => {
-            if let Some(rest) = s.strip_prefix('@') {
-                let split_at = rest.find('.').unwrap_or(rest.len());
-                let (name_part, suffix) = rest.split_at(split_at);
-                let mut name = name_part.to_string();
-                f(&mut name);
-                *s = format!("@{name}{suffix}").into();
-            }
-        }
-        SExpression::Array(items) => {
-            if let Some(SExpression::String(op)) = items.first() {
-                match op.as_str() {
-                    "fetch" | "entity/relations" => {
-                        if let Some(SExpression::String(name)) = items.get_mut(1) {
-                            f(name);
-                        }
-                    }
-                    "let" => visit_let_bound_batch_entities(items, f),
-                    "persist" if matches!(items.get(1), Some(SExpression::String(a)) if a == "batch") => {
-                        if let Some(ops) = items.get_mut(2) {
-                            visit_batch_op_entities(ops, f);
-                        }
-                    }
-                    "persist" => {
-                        let is_single_record = matches!(
-                            items.get(1),
-                            Some(SExpression::String(action))
-                                if matches!(action.as_str(), "create" | "upsert" | "update" | "delete")
-                        );
-                        if is_single_record {
-                            if let Some(SExpression::String(name)) = items.get_mut(2) {
-                                f(name);
-                            }
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
-        _ => {}
-    }
-}
-
-/// Apply `f` to the entity name of every op tuple a batch's `<ops>` writes out: a literal list of tuples, a `list`, an
-/// `array/map` whose lambda returns a tuple, and lists combined with `array/concat`, `array/prepend`, `array/append`
-/// or `array/flatten`, through `let`, `if` and `do` around either a list or a tuple.
-fn visit_batch_op_entities(ops: &mut SExpression, f: &mut dyn FnMut(&mut String)) {
-    batch_op_entities(ops, true, f, &mut Vec::new());
-}
-
-/// A binding name a batch's ops are built from, and whether it holds a list of op tuples (`true`) or one tuple.
-type BindingUse = (String, bool);
-
-/// `visit_batch_op_entities`, also recording each `@name` binding the ops read as a list or a tuple; `is_list` is false
-/// when `ops` is one op tuple.
-fn batch_op_entities(ops: &mut SExpression, is_list: bool, f: &mut dyn FnMut(&mut String), uses: &mut Vec<BindingUse>) {
-    use orbital_core_base::persist_batch::{is_op_tuple, BATCH_ACTIONS};
-    fn head(items: &[SExpression]) -> Option<&str> {
-        match items.first() {
-            Some(SExpression::String(h)) => Some(h.as_str()),
-            _ => None,
-        }
-    }
-    fn wrapped<'a>(items: &'a mut [SExpression]) -> Vec<&'a mut SExpression> {
-        match head(items) {
-            Some("let") | Some("do") => items.last_mut().into_iter().collect(),
-            Some("if") => items.iter_mut().skip(2).collect(),
-            _ => Vec::new(),
-        }
-    }
-    fn yields_tuple(e: &mut SExpression) -> bool {
-        let is_tuple = is_op_tuple(e);
-        match e {
-            SExpression::String(_) => true,
-            SExpression::Array(items) => {
-                let list_tuple = head(items) == Some("list")
-                    && matches!(items.get(1), Some(SExpression::String(a)) if BATCH_ACTIONS.contains(&a.as_str()));
-                if list_tuple || is_tuple {
-                    return true;
-                }
-                wrapped(items).into_iter().any(|inner| yields_tuple(inner))
-            }
-            _ => false,
-        }
-    }
-    fn binding(s: &str, is_list: bool, uses: &mut Vec<BindingUse>) {
-        if let Some(name) = s.strip_prefix('@').filter(|n| !n.is_empty() && !n.contains('.')) {
-            uses.push((name.to_string(), is_list));
-        }
-    }
-    fn tuple(t: &mut SExpression, f: &mut dyn FnMut(&mut String), uses: &mut Vec<BindingUse>) {
-        if let SExpression::String(s) = t {
-            binding(s.as_str(), false, uses);
-            return;
-        }
-        if let SExpression::Array(items) = t {
-            let action = matches!(items.get(1), Some(SExpression::String(a)) if BATCH_ACTIONS.contains(&a.as_str()));
-            if head(items) == Some("list") && action {
-                if let Some(SExpression::String(name)) = items.get_mut(2) {
-                    f(name);
-                }
-                return;
-            }
-        }
-        if is_op_tuple(t) {
-            if let SExpression::Array(items) = t {
-                if let Some(SExpression::String(name)) = items.get_mut(1) {
-                    f(name);
-                }
-            }
-            return;
-        }
-        if let SExpression::Array(items) = t {
-            for inner in wrapped(items) {
-                tuple(inner, f, uses);
-            }
-        }
-    }
-    fn list(ops: &mut SExpression, f: &mut dyn FnMut(&mut String), uses: &mut Vec<BindingUse>) {
-        if let SExpression::String(s) = ops {
-            binding(s.as_str(), true, uses);
-            return;
-        }
-        let SExpression::Array(items) = ops else {
-            return;
-        };
-        match head(items) {
-            Some("array/map") if items.len() == 3 => {
-                if let SExpression::Array(lambda) = &mut items[2] {
-                    if head(lambda) == Some("fn") && lambda.len() >= 3 {
-                        if let Some(body) = lambda.last_mut() {
-                            if !matches!(body, SExpression::String(_)) {
-                                tuple(body, f, uses);
-                            }
-                        }
-                    }
-                }
-            }
-            Some("list") if matches!(items.get(1), Some(SExpression::String(a)) if BATCH_ACTIONS.contains(&a.as_str())) => {}
-            Some("list") => items[1..].iter_mut().for_each(|e| tuple(e, f, uses)),
-            Some("array/concat") | Some("array/flatten") => items[1..].iter_mut().for_each(|e| list(e, f, uses)),
-            Some("array/filter") | Some("array/take") if items.len() == 3 => list(&mut items[1], f, uses),
-            Some("array/prepend") | Some("array/append") if items.len() == 3 => {
-                list(&mut items[1], f, uses);
-                tuple(&mut items[2], f, uses);
-            }
-            Some("let") | Some("do") | Some("if") => {
-                for inner in wrapped(items) {
-                    list(inner, f, uses);
-                }
-            }
-            Some(_) => {}
-            None => items.iter_mut().for_each(|e| {
-                if yields_tuple(e) {
-                    tuple(e, f, uses);
-                } else {
-                    list(e, f, uses);
-                }
-            }),
-        }
-    }
-    if is_list {
-        list(ops, f, uses);
-    } else {
-        tuple(ops, f, uses);
-    }
-}
-
-/// The binding names (and roles) every `persist batch` inside `expr` builds its ops from.
-fn batch_binding_uses(expr: &SExpression, uses: &mut Vec<BindingUse>) {
-    match expr {
-        SExpression::Array(items) => {
-            let is_batch = matches!(items.first(), Some(SExpression::String(p)) if p == "persist")
-                && matches!(items.get(1), Some(SExpression::String(a)) if a == "batch");
-            if let (true, Some(ops)) = (is_batch, items.get(2)) {
-                batch_op_entities(&mut ops.clone(), true, &mut |_| {}, uses);
-            }
-            items.iter().for_each(|item| batch_binding_uses(item, uses));
-        }
-        SExpression::Object(map) => map.values().for_each(|v| batch_binding_uses(v, uses)),
-        _ => {}
-    }
-}
-
-/// `["let", [[name, value], …], body…]`: a batch in the body that reads its ops from a binding names its entities in
-/// that binding's value, directly or through earlier bindings it is built from.
-fn visit_let_bound_batch_entities(items: &mut [SExpression], f: &mut dyn FnMut(&mut String)) {
-    if items.len() < 3 {
-        return;
-    }
-    let (front, body) = items.split_at_mut(2);
-    let mut wanted: Vec<BindingUse> = Vec::new();
-    body.iter().for_each(|b| batch_binding_uses(b, &mut wanted));
-    let SExpression::Array(bindings) = &mut front[1] else {
-        return;
-    };
-    let mut visited: Vec<BindingUse> = Vec::new();
-    while let Some(next) = wanted.iter().find(|u| !visited.contains(u)).cloned() {
-        visited.push(next.clone());
-        let (name, is_list) = next;
-        for pair in bindings.iter_mut() {
-            let SExpression::Array(pair) = pair else {
-                continue;
-            };
-            if !matches!(pair.first(), Some(SExpression::String(n)) if n.as_str() == name) {
-                continue;
-            }
-            if let Some(value) = pair.get_mut(1) {
-                let mut inner = Vec::new();
-                batch_op_entities(value, is_list, f, &mut inner);
-                wanted.extend(inner);
-            }
-        }
-    }
-}
-
-/// Read-only twin of `visit_entity_slots`: every entity name at one of its
-/// positions that is also a member of `candidates` is added to `out`.
-///
-/// Rather than hand-writing a second (immutable) copy of the position match —
-/// exactly the kind of drift the two-walker split above exists to prevent —
-/// this clones the CURRENT node (children included; they are visited by this
-/// fn's own recursion below regardless, so the clone's cost is bounded by the
-/// same tree this call already walks) and runs the real mutating dispatcher
-/// on the clone, capturing membership through the callback instead of
-/// rewriting anything. One position rule.
-pub(crate) fn collect_entity_slots(
-    expr: &SExpression,
-    candidates: &HashSet<String>,
-    out: &mut HashSet<String>,
+fn rename_entity_slots(
+    expr: &mut SExpression,
+    entity_subs: &orbital_core_base::collections::IndexMap<String, String>,
 ) {
-    let mut probe = expr.clone();
-    visit_entity_slots(&mut probe, &mut |name| {
-        if candidates.contains(name.as_str()) {
-            out.insert(name.clone());
-        }
-    });
-    match expr {
-        SExpression::Array(items) => {
-            for item in items {
-                collect_entity_slots(item, candidates, out);
+    for site in orbital_core_base::schema::entity_slot_sites(expr) {
+        let Some(slot) = orbital_core_base::schema::slot_mut(expr, &site.path) else {
+            continue;
+        };
+        if site.prefixed {
+            let rest = &slot.as_str()[1..];
+            let split_at = rest.find('.').unwrap_or(rest.len());
+            if let Some(to) = entity_subs.get(&rest[..split_at]) {
+                let renamed = format!("@{to}{}", &rest[split_at..]);
+                **slot = renamed;
             }
+        } else if let Some(to) = entity_subs.get(slot.as_str()) {
+            **slot = to.clone();
         }
-        SExpression::Object(map) => {
-            for v in map.values() {
-                collect_entity_slots(v, candidates, out);
-            }
-        }
-        _ => {}
     }
 }
 
@@ -1134,11 +887,7 @@ fn rewrite_identifiers_inner(
     entity_subs: &orbital_core_base::collections::IndexMap<String, String>,
     event_subs: &orbital_core_base::collections::IndexMap<String, String>,
 ) {
-    visit_entity_slots(expr, &mut |name| {
-        if let Some(to) = entity_subs.get(name.as_str()) {
-            *name = to.clone();
-        }
-    });
+    rename_entity_slots(expr, entity_subs);
     match expr {
         SExpression::Null
         | SExpression::Bool(_)
@@ -5518,53 +5267,6 @@ mod entity_slot_tests {
         from_json_value(&v).expect("valid SExpression fixture")
     }
 
-    fn candidates() -> HashSet<String> {
-        HashSet::from(["Other".to_string()])
-    }
-
-    #[test]
-    fn collects_at_root_fetch_and_persist_positions() {
-        let mut out = HashSet::new();
-        collect_entity_slots(&sexpr(json!("@Other.id")), &candidates(), &mut out);
-        collect_entity_slots(
-            &sexpr(json!(["fetch", "Other", {}])),
-            &candidates(),
-            &mut out,
-        );
-        collect_entity_slots(
-            &sexpr(json!(["persist", "create", "Other", {}])),
-            &candidates(),
-            &mut out,
-        );
-        assert_eq!(out, HashSet::from(["Other".to_string()]));
-    }
-
-    /// A name outside `candidates` (even one that structurally matches an
-    /// entity-slot position) is never collected.
-    #[test]
-    fn ignores_non_candidate_names() {
-        let mut out = HashSet::new();
-        collect_entity_slots(
-            &sexpr(json!(["fetch", "Unrelated", {}])),
-            &candidates(),
-            &mut out,
-        );
-        assert!(out.is_empty());
-    }
-
-    /// A `persist batch` row array is not an entity-name slot; recursion
-    /// still reaches nested `@Other` tokens inside it.
-    #[test]
-    fn persist_batch_position_is_not_an_entity_slot_but_recursion_still_reaches_nested_tokens() {
-        let mut out = HashSet::new();
-        collect_entity_slots(
-            &sexpr(json!(["persist", "batch", [{"ref": "@Other.id"}]])),
-            &candidates(),
-            &mut out,
-        );
-        assert!(out.contains("Other"));
-    }
-
     /// A batch's literal op tuples and an `array/map` lambda's tuple name entities that
     /// rename with the rest of the program; entity-less shapes are left alone.
     #[test]
@@ -5607,13 +5309,6 @@ mod entity_slot_tests {
                 ]
             ]))
         );
-        let mut out = HashSet::new();
-        collect_entity_slots(
-            &sexpr(json!(["persist", "batch", [["create", "Other", {}]]])),
-            &candidates(),
-            &mut out,
-        );
-        assert!(out.contains("Other"));
     }
 
     /// Op tuples a batch builds by combining lists (concat, prepend, append, flatten) or from a lambda body that
@@ -5694,13 +5389,6 @@ mod entity_slot_tests {
         assert!(!text.contains("\"Other\"") && !text.contains("\"Edge\""), "both renamed through the bindings: {text}");
         assert_eq!(text.matches("\"Renamed\"").count(), 1, "{text}");
         assert_eq!(text.matches("\"RenamedEdge\"").count(), 1, "{text}");
-        let mut out = HashSet::new();
-        collect_entity_slots(
-            &sexpr(json!(["let", [["xs", [["create", "Other", {}]]]], ["persist", "batch", "@xs"]])),
-            &candidates(),
-            &mut out,
-        );
-        assert!(out.contains("Other"));
     }
 
     /// G-ORB-719: std-graph's apply arm with its rows bound by `let` (`(let ((rows (array/concat …))) (persist batch @rows))`)
@@ -5798,19 +5486,6 @@ mod entity_slot_tests {
         let mut by_path = sexpr(json!(["let", [["xs", [["create", "Other", {}]]]], ["persist", "batch", "@xs.rows"]]));
         rewrite_identifiers(&mut by_path, &subs, &none);
         assert_eq!(format!("{by_path:?}").matches("\"Other\"").count(), 1);
-    }
-
-    /// The rename walker and the collector agree: renaming then re-collecting
-    /// with the ORIGINAL candidate finds nothing left (it was renamed away).
-    #[test]
-    fn visit_and_collect_agree_on_position() {
-        let mut expr = sexpr(json!(["fetch", "Other", {}]));
-        let mut subs = orbital_core_base::collections::IndexMap::default();
-        subs.insert("Other".to_string(), "Renamed".to_string());
-        rewrite_identifiers(&mut expr, &subs, &orbital_core_base::collections::IndexMap::default());
-        let mut out = HashSet::new();
-        collect_entity_slots(&expr, &candidates(), &mut out);
-        assert!(out.is_empty(), "the name was renamed away: {expr:?}");
     }
 }
 

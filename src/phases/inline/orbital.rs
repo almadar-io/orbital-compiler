@@ -25,7 +25,7 @@ use super::r#trait::{
     forwarded_sibling_config_from_tracked,
 };
 use super::rewrite::{
-    collect_entity_slots, fold_event_typed_members,
+    fold_event_typed_members,
     rewrite_bare_field_name_config_default, rewrite_entity_field_paths, rewrite_entity_ref_ids,
     rewrite_entity_typed_config_values, rewrite_identifiers, rewrite_payload_entity_refs,
     resolve_event_scope_renames, rewrite_role_literals, rewrite_role_literals_in_config_lists,
@@ -486,7 +486,7 @@ fn entity_expect_orphaned_by_trim(
     let mut reader_removed = false;
     for tr in &upstream.traits {
         let TraitReference::Inline(td) = tr else { continue };
-        if entity_names_read_by_trait(td, &candidates).is_empty() {
+        if reads_any(td, &candidates).is_empty() {
             continue;
         }
         if kept_traits.contains_key(td.name.as_str()) {
@@ -826,7 +826,7 @@ pub(crate) fn resolve_orbital_reference(
         let aux_names: HashSet<String> = aux_entities.iter().map(|e| e.name.clone()).collect();
         let read_by = |traits: &mut dyn Iterator<Item = &TraitDefinition>| -> HashSet<String> {
             traits
-                .flat_map(|td| entity_names_read_by_trait(td, &aux_names))
+                .flat_map(|td| reads_any(td, &aux_names))
                 .collect()
         };
         let removed_reads = read_by(&mut upstream.traits.iter().filter_map(|tr| match tr {
@@ -1031,7 +1031,7 @@ pub(crate) fn resolve_orbital_reference(
     // (below) to read `identity` and to clone an AUX-ONLY one into this
     // import as its own aux entity. Kept separate from `upstream_universe`
     // itself so `record_referenced`/`collect_relation_targets_referenced`/
-    // `collect_entity_slots` (pure name-membership checks, shared with other
+    // `TraitUse` entity slots (pure name-membership checks, shared with other
     // call sites) stay untouched.
     let mut upstream_universe_defs: HashMap<String, EntityDefinition> = HashMap::new();
     // Every out-of-orbital name that is the PRIMARY entity of at least one
@@ -1079,7 +1079,7 @@ pub(crate) fn resolve_orbital_reference(
     // `referenced`: every (site, out-of-orbital name) pair the kept closure
     // actually touches, computed BEFORE any rename below runs so the tokens
     // are still upstream's own vocabulary — relation targets on the primary
-    // and every auxiliary entity, entity slots (`collect_entity_slots`,
+    // and every auxiliary entity, entity slots (`TraitUse::entity_slots`,
     // the SAME position rule the rename walk uses) across every kept
     // trait's transition/tick guards+effects, listen guard/payloadMapping,
     // and config-field defaults, `source_entity_definition`'s own relation
@@ -1101,7 +1101,7 @@ pub(crate) fn resolve_orbital_reference(
     }
     for td in &kept {
         let site = format!("trait.{}", td.name);
-        for name in entity_names_read_by_trait(td, &upstream_universe) {
+        for name in reads_any(td, &upstream_universe) {
             record_referenced(&site, &name, &upstream_universe, &mut referenced);
         }
     }
@@ -2796,7 +2796,7 @@ pub(super) fn rename_relation_targets_in_fields(
 /// source definition carries (with that definition's relation targets), and each
 /// entity slot of its guards, effects, ticks, listens and config defaults.
 /// Sorted, so callers see one order.
-fn entity_names_read_by_trait(td: &TraitDefinition, candidates: &HashSet<String>) -> Vec<String> {
+fn reads_any(td: &TraitDefinition, candidates: &HashSet<String>) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
     let mut sink: Vec<(String, String)> = Vec::new();
     if let Some(src) = &td.source_entity_definition {
@@ -2807,37 +2807,8 @@ fn entity_names_read_by_trait(td: &TraitDefinition, candidates: &HashSet<String>
         record_referenced("", le, candidates, &mut sink);
     }
     names.extend(sink.into_iter().map(|(_, name)| name));
-    let mut slots: HashSet<String> = HashSet::new();
-    for t in &td.state_machine.transitions {
-        if let Some(g) = t.guard.as_ref() {
-            collect_entity_slots(g, candidates, &mut slots);
-        }
-        for e in t.effects.iter().flatten() {
-            collect_entity_slots(e, candidates, &mut slots);
-        }
-    }
-    for tick in td.ticks.iter().flatten() {
-        if let Some(g) = tick.guard.as_ref() {
-            collect_entity_slots(g, candidates, &mut slots);
-        }
-        for e in &tick.effects {
-            collect_entity_slots(e, candidates, &mut slots);
-        }
-    }
-    for l in td.listens.iter().flatten() {
-        if let Some(g) = l.guard.as_ref() {
-            collect_entity_slots(g, candidates, &mut slots);
-        }
-        for v in l.payload_mapping.iter().flat_map(|pm| pm.values()) {
-            collect_entity_slots(v, candidates, &mut slots);
-        }
-    }
-    for f in td.config.iter().flat_map(|cfg| cfg.values()) {
-        if let Some(d) = f.default.as_ref() {
-            collect_entity_slots(d, candidates, &mut slots);
-        }
-    }
-    names.extend(slots);
+    let slots = TraitUse::of(td).entity_slots;
+    names.extend(slots.into_iter().filter(|n| candidates.contains(n)));
     names.sort();
     names.dedup();
     names
