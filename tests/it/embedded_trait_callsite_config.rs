@@ -228,3 +228,21 @@ fn an_embed_only_the_replaced_default_names_is_not_pulled_in() {
     assert!(names.iter().any(|n| n == "SlotChosen"), "the overriding embed is pulled: {names:?}");
     assert!(!names.iter().any(|n| n == "SlotDefault"), "the replaced default's embed is not pulled: {names:?}");
 }
+
+#[test]
+fn an_embed_only_the_replaced_default_names_is_not_pulled_in_when_substitution_is_deferred() {
+    let dir = tempfile::TempDir::new().expect("temp dir");
+    std::fs::write(dir.path().join("atom.orb"), SLOT_ATOM).expect("write atom");
+    let composer_path = dir.path().join("composer.orb");
+    std::fs::write(&composer_path, SLOT_UNLISTED_COMPOSER).expect("write composer");
+
+    let session = orbital_compiler::phases::inline::InlineSession::default();
+    session.keep_config_reads();
+    let config = InlineConfig { session: Some(session), ..InlineConfig::default() };
+    let mut schema = parse_file(&composer_path).expect("composer must parse");
+    inline_schema(&mut schema, &config, Some(&composer_path)).expect("inline must succeed");
+
+    let names: Vec<String> = schema.orbitals[0].traits.iter().filter_map(|t| t.trait_name().map(str::to_string)).collect();
+    assert!(names.iter().any(|n| n == "SlotChosen"), "the overriding embed is pulled: {names:?}");
+    assert!(!names.iter().any(|n| n == "SlotDefault"), "the replaced default's embed is not pulled: {names:?}");
+}
