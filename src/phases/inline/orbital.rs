@@ -2492,7 +2492,7 @@ pub(crate) fn bind_inherited_entity_expectations(
     }
 }
 
-fn rename_entities_in_trait(
+pub(super) fn rename_entities_in_trait(
     td: &mut TraitDefinition,
     entity_subs: &orbital_core_base::collections::IndexMap<String, String>,
     entity_ids: &orbital_core_base::collections::IndexMap<String, String>,
@@ -2507,21 +2507,29 @@ fn rename_entities_in_trait(
         }
     }
     let no_events: orbital_core_base::collections::IndexMap<String, String> = orbital_core_base::collections::IndexMap::default();
-    td.state_machine.edit(|machine| {
-        for p in machine.propositions_mut() {
-            rewrite_identifiers(p, entity_subs, &no_events);
-        }
-        for t in machine.transitions.iter_mut() {
-            if let Some(guard) = t.guard.as_mut() {
-                rewrite_identifiers(guard, entity_subs, &no_events);
+    let live: orbital_core_base::collections::IndexMap<String, String> =
+        entity_subs.iter().filter(|(from, to)| from != to).map(|(f, t)| (f.clone(), t.clone())).collect();
+    let names_a_live_sub = |text: &str| {
+        live.contains_key(text)
+            || text.strip_prefix('@').is_some_and(|rest| live.contains_key(&rest[..rest.find('.').unwrap_or(rest.len())]))
+    };
+    if !live.is_empty() && super::rewrite::any_trait_expression(td, |e| e.any_string(names_a_live_sub)) {
+        td.state_machine.edit(|machine| {
+            for p in machine.propositions_mut() {
+                rewrite_identifiers(p, entity_subs, &no_events);
             }
-            if let Some(effects) = t.effects.as_mut() {
-                for e in effects.iter_mut() {
-                    rewrite_identifiers(e, entity_subs, &no_events);
+            for t in machine.transitions.iter_mut() {
+                if let Some(guard) = t.guard.as_mut() {
+                    rewrite_identifiers(guard, entity_subs, &no_events);
+                }
+                if let Some(effects) = t.effects.as_mut() {
+                    for e in effects.iter_mut() {
+                        rewrite_identifiers(e, entity_subs, &no_events);
+                    }
                 }
             }
-        }
-    });
+        });
+    }
     if let Some(ticks) = td.ticks.as_mut() {
         for tick in ticks.iter_mut() {
             if let Some(guard) = tick.guard.as_mut() {

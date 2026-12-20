@@ -343,15 +343,29 @@ pub(super) fn rewrite_trait_embed_tokens(
     td: &mut TraitDefinition,
     trait_subs: &orbital_core_base::collections::IndexMap<String, String>,
 ) {
-    td.state_machine.edit(|machine| {
-        for transition in machine.transitions.iter_mut() {
-            if let Some(effects) = transition.effects.as_mut() {
-                for effect in effects.iter_mut() {
-                    rewrite_trait_embed_in_sexpr(effect, trait_subs);
+    let names_an_embed = |text: &str| {
+        text.strip_prefix("@trait.").is_some_and(|rest| trait_subs.contains_key(&rest[..rest.find(['.', '[']).unwrap_or(rest.len())]))
+    };
+    td.state_machine.edit_if(
+        |machine| {
+            machine
+                .transitions
+                .iter()
+                .filter_map(|t| t.effects.as_ref())
+                .flatten()
+                .any(|e| e.any_string(names_an_embed))
+                .then_some(())
+        },
+        |machine, ()| {
+            for transition in machine.transitions.iter_mut() {
+                if let Some(effects) = transition.effects.as_mut() {
+                    for effect in effects.iter_mut() {
+                        rewrite_trait_embed_in_sexpr(effect, trait_subs);
+                    }
                 }
             }
-        }
-    });
+        },
+    );
     if let Some(ticks) = td.ticks.as_mut() {
         for tick in ticks.iter_mut() {
             for effect in tick.effects.iter_mut() {
@@ -431,6 +445,42 @@ mod tests {
     use orbital_core_base::json_value::{from_json_value};
     use super::*;
     use serde_json::json;
+
+    fn plain_trait() -> TraitDefinition {
+        from_json_value(&json!({
+            "name": "T",
+            "linkedEntity": "Task",
+            "stateMachine": {
+                "states": [ { "name": "idle", "isInitial": true } ],
+                "events": [ { "key": "GO" } ],
+                "transitions": [ {
+                    "from": "idle", "to": "idle", "event": "GO",
+                    "effects": [ ["fetch", "Task"] ]
+                } ]
+            }
+        }))
+        .expect("trait fixture deserializes")
+    }
+
+    #[test]
+    fn an_embed_rewrite_on_a_trait_without_embed_tokens_copies_nothing() {
+        let mut t = plain_trait();
+        let other = t.state_machine.clone();
+        let mut subs = orbital_core_base::collections::IndexMap::default();
+        subs.insert("A".to_string(), "B".to_string());
+        rewrite_trait_embed_tokens(&mut t, &subs);
+        assert!(orbital_core_base::value::Shared::ptr_eq(&t.state_machine, &other));
+    }
+
+    #[test]
+    fn an_identity_only_entity_rename_copies_nothing() {
+        let mut t = plain_trait();
+        let other = t.state_machine.clone();
+        let mut subs = orbital_core_base::collections::IndexMap::default();
+        subs.insert("Task".to_string(), "Task".to_string());
+        super::super::orbital::rename_entities_in_trait(&mut t, &subs, &Default::default());
+        assert!(orbital_core_base::value::Shared::ptr_eq(&t.state_machine, &other));
+    }
 
     fn schema(v: serde_json::Value) -> OrbitalSchema {
         from_json_value(&v).expect("valid schema")

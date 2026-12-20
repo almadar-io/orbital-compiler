@@ -32,7 +32,7 @@ impl TraitLinks {
         Self::with_siblings(td, trait_use(td).trait_refs)
     }
 
-    fn with_siblings(td: &TraitDefinition, siblings: Vec<String>) -> Self {
+    pub(crate) fn with_siblings(td: &TraitDefinition, siblings: Vec<String>) -> Self {
         let mut events = BTreeSet::new();
         if let Some(mut config) = td.config.clone() {
             super::rewrite::map_fields_event_values(&mut config, &mut |value| {

@@ -2602,6 +2602,15 @@ pub(crate) fn rewrite_payload_entity_refs(
     if entity_subs.is_empty() {
         return;
     }
+    fn fields_name_any(fields: &[PayloadField], entity_subs: &orbital_core_base::collections::IndexMap<String, String>) -> bool {
+        fields.iter().any(|field| {
+            rewrite_entity_in_type_string(&field.field_type, entity_subs) != field.field_type
+                || field.entity.as_ref().is_some_and(|e| entity_subs.contains_key(e.as_str()))
+                || field.projected_from.as_ref().is_some_and(|p| entity_subs.contains_key(&p.type_name))
+                || field.properties.as_ref().is_some_and(|props| fields_name_any(props, entity_subs))
+                || field.items.as_ref().is_some_and(|items| fields_name_any(std::slice::from_ref(&**items), entity_subs))
+        })
+    }
     fn rewrite_fields(fields: &mut [PayloadField], entity_subs: &orbital_core_base::collections::IndexMap<String, String>) {
         for field in fields.iter_mut() {
             field.field_type = rewrite_entity_in_type_string(&field.field_type, entity_subs);
@@ -2637,18 +2646,31 @@ pub(crate) fn rewrite_payload_entity_refs(
             }
         });
     }
-    trait_def.state_machine.edit(|machine| {
-        for ev in machine.events.iter_mut().flatten() {
-            if let Some(schema) = ev.payload_schema.as_mut() {
-                rewrite_fields(schema, entity_subs);
-            }
-            if let Some(name) = ev.payload_entity.as_ref() {
-                if let Some(renamed) = entity_subs.get(name) {
-                    ev.payload_entity = Some(renamed.clone());
+    trait_def.state_machine.edit_if(
+        |machine| {
+            machine
+                .events
+                .iter()
+                .flatten()
+                .any(|ev| {
+                    ev.payload_schema.as_ref().is_some_and(|s| fields_name_any(s, entity_subs))
+                        || ev.payload_entity.as_ref().is_some_and(|n| entity_subs.contains_key(n))
+                })
+                .then_some(())
+        },
+        |machine, ()| {
+            for ev in machine.events.iter_mut().flatten() {
+                if let Some(schema) = ev.payload_schema.as_mut() {
+                    rewrite_fields(schema, entity_subs);
+                }
+                if let Some(name) = ev.payload_entity.as_ref() {
+                    if let Some(renamed) = entity_subs.get(name) {
+                        ev.payload_entity = Some(renamed.clone());
+                    }
                 }
             }
-        }
-    });
+        },
+    );
     let mut memo = RecordedShapeMemo::new();
     rewrite_trait_expressions(trait_def, declares_a_shape, &mut |expr| {
         rewrite_recorded_shapes(expr, &mut memo, &mut |shape| {

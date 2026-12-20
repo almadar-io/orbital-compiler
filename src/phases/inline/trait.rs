@@ -59,6 +59,22 @@ fn wired_source_fits_knob(
     }
 }
 
+/// The links of a trait after its overrides. The body still embeds exactly what the import's cached facts say
+/// unless a baked `@config` value could have brought in an `@trait.` token, so the cached siblings are reused when
+/// the substitution was deferred or the trait has no config to bake; the config events are read from the trait as
+/// it now stands, since forwards and call-site config change them.
+fn links_after_overrides(
+    td: &TraitDefinition,
+    source: &super::trait_facts::TraitFacts,
+    call_site_config: bool,
+) -> super::trait_facts::TraitLinks {
+    if !call_site_config && td.config.as_ref().is_none_or(|c| c.is_empty()) {
+        super::trait_facts::TraitLinks::with_siblings(td, source.links.siblings.clone())
+    } else {
+        super::trait_facts::TraitLinks::of(td)
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn apply_overrides_to_trait(
     trait_def: &mut TraitDefinition,
@@ -353,7 +369,25 @@ pub(crate) fn apply_overrides_to_trait(
     // 4. Walk SExpressions in transitions and ticks ONCE with both maps.
     if !entity_subs.is_empty() || !event_subs.is_empty() || !field_subs.is_empty() {
         let bound_entity = trait_def.linked_entity.as_deref();
-        trait_def.state_machine.edit(|machine| {
+        let names_a_sub = |text: &str| {
+            entity_subs.contains_key(text)
+                || event_subs.contains_key(text)
+                || text.strip_prefix('@').is_some_and(|rest| {
+                    entity_subs.contains_key(&rest[..rest.find('.').unwrap_or(rest.len())])
+                })
+        };
+        let plan = |machine: &orbital_core_base::schema::StateMachine| {
+            // Field renames also reach persist data keys, which no string leaf shows.
+            if !field_subs.is_empty() {
+                return Some(());
+            }
+            let in_machine = machine.states.iter().filter_map(|s| s.holds.as_ref()).any(|e| e.any_string(names_a_sub))
+                || machine.transitions.iter().any(|t| {
+                    t.ensures.iter().flatten().chain(t.guard.iter()).chain(t.effects.iter().flatten()).any(|e| e.any_string(names_a_sub))
+                });
+            in_machine.then_some(())
+        };
+        trait_def.state_machine.edit_if(plan, |machine, ()| {
             for p in machine.propositions_mut() {
                 rewrite_identifiers(p, &entity_subs, &event_subs);
                 rewrite_entity_field_paths(p, &field_subs);
@@ -2031,6 +2065,7 @@ pub(crate) fn inline_traits(
                             let provenance = source_behavior_of(&source_label, &alias, &name)?;
                             match inlined {
                                 TraitReference::Inline(trait_def) => {
+                                    let source_facts = ctx.trait_facts(&alias, &trait_def);
                                     let upstream_declaration =
                                         ctx.collect_references.then(|| Arc::clone(&trait_def));
                                     let mut trait_def = Arc::unwrap_or_clone(trait_def);
@@ -2428,7 +2463,11 @@ pub(crate) fn inline_traits(
                                     // `@trait.X` siblings its body references,
                                     // rebinding them with the SAME linkedEntity.
                                     for (sibling, receiver) in sibling_trait_refs_of(
-                                        &super::trait_facts::TraitLinks::of(&trait_def),
+                                        &links_after_overrides(
+                                            &trait_def,
+                                            &source_facts,
+                                            ref_config_arg.is_some(),
+                                        ),
                                         &alias,
                                         &name,
                                         ctx,
@@ -2659,6 +2698,7 @@ pub(crate) fn inline_traits(
                 // trait) — leave the `@trait.X` for the validator to flag.
                 continue;
             };
+            let sibling_facts = ctx.trait_facts(&alias, &sibling_def);
             let mut sibling_def = Arc::unwrap_or_clone(sibling_def);
             let source_origin = ctx.trait_origin(&sibling_def, &alias);
             // Apply the SAME rebind a hand-written sibling ref would: rewrite
@@ -2760,7 +2800,13 @@ pub(crate) fn inline_traits(
             // Recurse into the rebound sibling's own `@trait.Y` references,
             // with this pull (under its FINAL name) as the parent.
             for (next, next_receiver) in
-                sibling_trait_refs_of(&super::trait_facts::TraitLinks::of(&sibling_def), &alias, &sibling_name, ctx, &host_routes)
+                sibling_trait_refs_of(
+                    &links_after_overrides(&sibling_def, &sibling_facts, forwarded_config.is_some()),
+                    &alias,
+                    &sibling_name,
+                    ctx,
+                    &host_routes,
+                )
             {
                 worklist.push((
                     alias.clone(),
@@ -4758,4 +4804,117 @@ fn source_behavior_of(behavior: &str, alias: &str, original_name: &str) -> Resul
         alias: text(alias, "alias")?,
         original_name: text(original_name, "original name")?,
     })
+}
+
+#[cfg(test)]
+mod per_use_cached_work_tests {
+    use super::*;
+    use orbital_core_base::json_value::from_json_value;
+    use orbital_core_base::schema::Orbital;
+    use serde_json::json;
+
+    fn atom(effects: serde_json::Value) -> TraitDefinition {
+        from_json_value(&json!({
+            "name": "Task",
+            "linkedEntity": "Task",
+            "stateMachine": {
+                "states": [{ "name": "idle", "isInitial": true }],
+                "events": [{ "key": "INIT", "name": "INIT" }],
+                "transitions": [{ "from": "idle", "to": "idle", "event": "INIT", "effects": effects }]
+            }
+        }))
+        .expect("trait")
+    }
+
+    fn rebind(td: &mut TraitDefinition) {
+        apply_overrides_to_trait(
+            td,
+            Some(&"Other".to_string()),
+            &orbital_core_base::collections::IndexMap::default(),
+            None,
+            None,
+            None,
+            None,
+            true,
+            &mut Vec::new(),
+            None,
+        )
+        .expect("applies");
+    }
+
+    #[test]
+    fn an_override_that_names_nothing_in_the_machine_leaves_it_shared() {
+        let source = atom(json!([["render-ui", "main", { "type": "box" }]]));
+        let mut copy = source.clone();
+        rebind(&mut copy);
+        assert!(
+            orbital_core_base::value::Shared::ptr_eq(&source.state_machine, &copy.state_machine),
+            "no string names the rebound entity, so the machine is not copied"
+        );
+    }
+
+    #[test]
+    fn control_an_override_that_names_an_entity_in_the_machine_rewrites_a_private_copy() {
+        let source = atom(json!([["fetch", "Task"]]));
+        let mut copy = source.clone();
+        rebind(&mut copy);
+        assert!(!orbital_core_base::value::Shared::ptr_eq(&source.state_machine, &copy.state_machine));
+        assert!(serde_json::to_string(&copy.state_machine).expect("machine").contains("Other"));
+        assert!(!serde_json::to_string(&source.state_machine).expect("machine").contains("Other"));
+    }
+
+    fn reference(name: &str, source: &str) -> TraitReference {
+        TraitReference::Reference {
+            dispatch: None,
+            type_args: None,
+            id: None,
+            reference: Some(format!("Up.traits.{source}")),
+            name: Some(name.to_string()),
+            linked_entity: None,
+            config: None,
+            events: None,
+            fields: None,
+            listens: None,
+            emits_scope: None,
+            event_ids: None,
+            linked_entity_id: None,
+            ref_id: None,
+        }
+    }
+
+    #[test]
+    fn the_links_of_an_imported_trait_are_built_once_across_its_uses() {
+        let machine = |effects: serde_json::Value| json!({
+            "states": [{ "name": "idle", "isInitial": true }], "events": [{ "key": "INIT", "name": "INIT" }],
+            "transitions": [{ "from": "idle", "to": "idle", "event": "INIT", "effects": effects }] });
+        let upstream: Orbital = from_json_value(&json!({
+            "name": "UpOrbital",
+            "entity": { "name": "Listing", "persistence": "runtime", "fields": [{ "name": "id", "type": "string", "required": true }] },
+            "traits": [
+                { "name": "One", "linkedEntity": "Listing", "stateMachine": machine(json!([["render-ui", "main", { "type": "stack", "children": ["@trait.Two"] }]])) },
+                { "name": "Two", "linkedEntity": "Listing", "stateMachine": machine(json!([])) }
+            ]
+        }))
+        .expect("orbital");
+        let mut ctx = InlineContext::new();
+        ctx.add_alias("Up", &upstream);
+        let traits = vec![reference("OneA", "One"), reference("OneB", "One"), reference("OneC", "One")];
+        super::super::trait_facts::reset_use_builds();
+        inline_traits(
+            &traits,
+            &ctx,
+            "<test>",
+            &orbital_core_base::collections::IndexMap::default(),
+            &mut Vec::new(),
+            None,
+            None,
+            &orbital_core_base::collections::IndexMap::default(),
+        )
+        .expect("inlines");
+        assert_eq!(
+            super::super::trait_facts::use_builds(),
+            2,
+            "One and Two are each walked once for their facts; no use rebuilds the links"
+        );
+    }
 }
