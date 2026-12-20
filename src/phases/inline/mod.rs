@@ -825,7 +825,44 @@ struct InlinedImport {
     served: u32,
 }
 
-type ImportMemo = HashMap<PathBuf, InlinedImport>;
+#[derive(Default)]
+struct ImportMemo {
+    inlined: HashMap<PathBuf, InlinedImport>,
+    /// Per canonical file: what its orbitals and every file it imports read, computed once on the file's first overridden use.
+    reads: HashMap<PathBuf, std::rc::Rc<orbital_core_base::schema::config_use::ClosureKnobReads>>,
+}
+
+/// Everything a file's orbitals, app-level config and nested imports read, through the loader's cache.
+fn closure_reads(
+    loader: &mut ExternalOrbitalLoader,
+    from: &str,
+    source_path: Option<&Path>,
+    chain: &mut ImportChain,
+    reads: &mut orbital_core_base::schema::config_use::ClosureKnobReads,
+    seen: &mut HashSet<PathBuf>,
+) -> Result<(), InlineError> {
+    let (file, nested) = {
+        let loaded = loader.load(from, source_path, chain)?;
+        let file = loaded.source_path.clone();
+        if !seen.insert(file.clone()) {
+            return Ok(());
+        }
+        reads.add_config(loaded.schema.config.iter().flat_map(|config| config.values()));
+        let mut nested: Vec<String> = Vec::new();
+        for orbital in &loaded.schema.orbitals {
+            reads.add(orbital);
+            if let Some(reference) = &orbital.reference {
+                reads.add_reference(reference);
+            }
+            nested.extend(orbital.uses.iter().flatten().map(|declaration| declaration.from.to_string()));
+        }
+        (file, nested)
+    };
+    for from in nested {
+        closure_reads(loader, &from, Some(&file), chain, reads, seen)?;
+    }
+    Ok(())
+}
 
 /// Inline all external references in a schema
 pub fn inline_schema(
@@ -875,6 +912,7 @@ pub fn inline_schema_with_orbital_diagnostics(
 thread_local! {
     static SHARE_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static QUALIFICATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static IMPORT_INLINES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 fn share_orbitals(orbitals: &mut [Orbital]) {
@@ -2632,17 +2670,32 @@ fn inline_orbital(
             .get(use_decl.alias.as_str())
             .cloned()
             .or_else(|| loaded_schema_config.clone());
+        let canonical = loader.canonical(&loaded_source);
         let import_key = match use_decl.config.as_ref() {
             Some(overrides) if !overrides.is_empty() => {
+                let closure = match imports.reads.get(&canonical) {
+                    Some(closure) => std::rc::Rc::clone(closure),
+                    None => {
+                        let mut closure = orbital_core_base::schema::config_use::ClosureKnobReads::default();
+                        closure_reads(loader, &use_decl.from, source_path, chain, &mut closure, &mut HashSet::new())?;
+                        let closure = std::rc::Rc::new(closure);
+                        imports.reads.insert(canonical.clone(), std::rc::Rc::clone(&closure));
+                        closure
+                    }
+                };
                 let mut keyed: Vec<(&String, String)> = overrides
                     .iter()
+                    .filter(|(k, _)| closure.is_read(k))
                     .map(|(k, v)| (k, serde_json::to_string(v).unwrap_or_default()))
                     .collect();
                 keyed.sort();
-                let canonical = loader.canonical(&loaded_source);
-                std::path::PathBuf::from(format!("{}#uses-config={keyed:?}", canonical.display()))
+                if keyed.is_empty() {
+                    canonical
+                } else {
+                    std::path::PathBuf::from(format!("{}#uses-config={keyed:?}", canonical.display()))
+                }
             }
-            _ => loader.canonical(&loaded_source),
+            _ => canonical,
         };
         let (inlined_orbitals, composed, qualified, facts): (
             std::rc::Rc<Vec<Orbital>>,
@@ -2650,7 +2703,7 @@ fn inline_orbital(
             context::QualifiedCache,
             std::rc::Rc<trait_facts::ImportTraitFacts>,
         ) =
-            if let Some(done) = imports.get_mut(&import_key) {
+            if let Some(done) = imports.inlined.get_mut(&import_key) {
                 done.served += 1;
                 if done.served == 1 {
                     let before = trait_facts::trait_ptrs(&done.orbitals);
@@ -2670,6 +2723,8 @@ fn inline_orbital(
                     std::rc::Rc::clone(&done.facts),
                 )
             } else {
+                #[cfg(test)]
+                IMPORT_INLINES.with(|c| c.set(c.get() + 1));
                 orbital_core_base::read_set::begin();
                 let loaded_import = match loader.load(&use_decl.from, source_path, chain) {
                     Ok(loaded) => loaded,
@@ -2784,7 +2839,7 @@ fn inline_orbital(
                 let composed = std::rc::Rc::new(composed);
                 let qualified = context::QualifiedCache::default();
                 let facts = std::rc::Rc::new(trait_facts::ImportTraitFacts::default());
-                imports.insert(
+                imports.inlined.insert(
                     import_key.clone(),
                     InlinedImport {
                         orbitals: std::rc::Rc::clone(&inlined_orbitals),
@@ -11881,5 +11936,81 @@ mod import_cost_tests {
     fn the_nested_share_runs_when_the_import_is_used_again_not_when_it_is_first_loaded() {
         assert_eq!(run("", 1).1, 1, "only the final pass");
         assert_eq!(run("", 3).1, 2, "the final pass and one nested share at the second use");
+    }
+}
+
+#[cfg(test)]
+mod import_override_key_tests {
+    use super::*;
+
+    fn upstream(forward: bool) -> String {
+        let (trait_config, read) = if forward {
+            (r#", "config": { "title": { "type": "string", "default": "@config.label" } }"#, "@config.title")
+        } else {
+            ("", "fixed")
+        };
+        format!(
+            r#"{{ "name": "up", "version": "1.0.0",
+              "config": {{ "label": {{ "type": "string", "default": "base" }} }},
+              "orbitals": [{{
+                "name": "DocOrbital",
+                "entity": {{ "name": "Doc", "persistence": "persistent", "collection": "docs", "fields": [{{ "name": "id", "type": "string", "required": true }}] }},
+                "traits": [{{ "name": "DocView", "linkedEntity": "Doc"{trait_config},
+                  "stateMachine": {{ "states": [{{ "name": "idle", "isInitial": true }}], "events": [{{ "key": "OPEN" }}],
+                    "transitions": [{{ "from": "idle", "to": "idle", "event": "OPEN", "effects": [["render-ui", "main", {{ "type": "stat-card", "label": "{read}" }}]] }}] }} }}],
+                "pages": [{{ "name": "DocPage", "path": "/docs", "traits": [{{ "ref": "DocView" }}] }}]
+              }}] }}"#
+        )
+    }
+
+    fn user(name: &str, label: &str) -> String {
+        format!(
+            r#"{{ "name": "{name}", "uses": [{{ "from": "./upstream.orb", "as": "Up", "config": {{ "label": {{ "type": "string", "default": "{label}" }} }} }}],
+              "entity": "Up.orbitals.DocOrbital.entity", "traits": [],
+              "reference": {{ "ref": "Up.orbitals.DocOrbital" }} }}"#
+        )
+    }
+
+    fn without_ids(value: serde_json::Value) -> serde_json::Value {
+        match value {
+            serde_json::Value::Object(map) => serde_json::Value::Object(
+                map.into_iter()
+                    .filter(|(k, _)| !(k == "id" || k == "sourcePage" || k == "ledger" || k.ends_with("Id") || k.ends_with("Ids")))
+                    .map(|(k, v)| (k, without_ids(v)))
+                    .collect(),
+            ),
+            serde_json::Value::Array(items) => serde_json::Value::Array(items.into_iter().map(without_ids).collect()),
+            other => other,
+        }
+    }
+
+    /// (inline count of the shared import, each user's orbital as JSON) of one resolve of `users` (name, label).
+    fn run(forward: bool, users: &[(&str, &str)]) -> (usize, Vec<serde_json::Value>) {
+        let dir = tempfile::TempDir::new().expect("temp dir");
+        std::fs::write(dir.path().join("upstream.orb"), upstream(forward)).unwrap();
+        let orbitals: Vec<_> = users.iter().map(|(name, label)| user(name, label)).collect();
+        let path = dir.path().join("consumer.orb");
+        std::fs::write(&path, format!(r#"{{ "name": "c", "version": "1.0.0", "orbitals": [{}] }}"#, orbitals.join(","))).unwrap();
+        let mut schema = crate::phases::parse::parse_file(&path).expect("parses");
+        IMPORT_INLINES.with(|c| c.set(0));
+        inline_schema(&mut schema, &InlineConfig::default(), Some(&path)).expect("inlines");
+        let json = schema.orbitals.iter().map(|o| without_ids(serde_json::to_value(o).expect("json"))).collect();
+        (IMPORT_INLINES.with(|c| c.get()), json)
+    }
+
+    #[test]
+    fn an_override_no_trait_reads_inlines_the_import_once() {
+        let (count, both) = run(false, &[("A", "one"), ("B", "two")]);
+        assert_eq!(count, 1);
+        assert_eq!(both[0], run(false, &[("A", "one")]).1[0]);
+        assert_eq!(both[1], run(false, &[("B", "two")]).1[0]);
+    }
+
+    #[test]
+    fn control_an_override_a_trait_forwards_keeps_one_inline_per_value() {
+        let (count, both) = run(true, &[("A", "one"), ("B", "two")]);
+        assert_eq!(count, 2);
+        assert_ne!(both[0], both[1]);
+        assert_eq!(both[1], run(true, &[("B", "two")]).1[0]);
     }
 }
