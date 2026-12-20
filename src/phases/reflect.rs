@@ -79,6 +79,9 @@ fn fold_schema(
             let TraitReference::Inline(td) = t else {
                 continue;
             };
+            if !folds_anything(td) {
+                continue;
+            }
             let td = Arc::make_mut(td);
             let knobs = literal_knobs(td.config.as_ref());
             let mut answered = Vec::new();
@@ -103,6 +106,13 @@ fn fold_schema(
         }
     }
     Ok(())
+}
+
+/// Whether any position `fold_schema` rewrites names a describe; a trait that does not is left shared.
+fn folds_anything(td: &orbital_core_base::schema::TraitDefinition) -> bool {
+    let named = |e: &SExpression| mentions(e, DESCRIBE);
+    td.state_machine.transitions.iter().flat_map(|t| t.effects.iter().flatten()).any(named)
+        || td.ticks.iter().flatten().flat_map(|tick| tick.effects.iter()).any(named)
 }
 
 /// A describe answered at build time cannot fail, so its failure route is dead: an `internal` failure event nothing
@@ -593,5 +603,33 @@ mod tests {
         }];
         fold_program(&mut root, &mut lazy, None).expect("fold");
         assert_eq!(calls_for("DescribedAcrossLazy"), 1);
+    }
+
+    #[test]
+    fn traits_without_a_describe_stay_shared() {
+        let mut schema = program(serde_json::json!([["do"]]));
+        let before = match &schema.orbitals[0].traits[0] {
+            TraitReference::Inline(td) => td.clone(),
+            _ => panic!("inline"),
+        };
+        fold_literal_reflection(&mut schema, None).expect("fold");
+        match &schema.orbitals[0].traits[0] {
+            TraitReference::Inline(td) => assert!(Arc::ptr_eq(&before, td)),
+            _ => panic!("inline"),
+        }
+    }
+
+    #[test]
+    fn a_trait_with_a_describe_is_still_folded() {
+        let mut schema = program(serde_json::json!([["behavior/describe", { "behavior": "b", "trait": "T" }, { "emit": { "success": "OK" } }]]));
+        let before = match &schema.orbitals[0].traits[0] {
+            TraitReference::Inline(td) => td.clone(),
+            _ => panic!("inline"),
+        };
+        fold_literal_reflection(&mut schema, None).expect("fold");
+        match &schema.orbitals[0].traits[0] {
+            TraitReference::Inline(td) => assert!(!Arc::ptr_eq(&before, td)),
+            _ => panic!("inline"),
+        }
     }
 }

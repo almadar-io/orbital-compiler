@@ -1,15 +1,14 @@
 //! Entity reference inlining and field-merge overrides.
 
 use super::context::{parse_reference, InlineContext, ParsedReference};
+use super::trait_facts::TraitFacts;
 use super::InlineError;
-use crate::phases::validation::effect::{
-    parse_fetch_include_literals, persist_entity_index, resolve_fetch_include_field,
-};
 use orbital_core_base::schema::{
-    EntityDefinition, EntityRef, EntityRefExtends, ExpectDeclaration, FieldDefinition, Orbital, SExpression,
+    EntityDefinition, EntityRef, EntityRefExtends, ExpectDeclaration, FieldDefinition, Orbital,
     TraitDefinition, TraitReference,
 };
 use std::collections::HashSet;
+use std::sync::Arc;
 
 /// Apply override fields from an `EntityRefExtends` to a resolved
 /// `EntityDefinition`. Mirrors `apply_overrides_to_service` (Phase 3.5.G.A.4)
@@ -278,9 +277,8 @@ fn merge_intrinsic_into_expected_shape(
 /// `docs/Almadar_Runtime_Gaps.md`). Four sources, unioned:
 ///
 /// 1. `@entity.<field>` reads/writes across guards, transition effects, tick
-///    effects, and config defaults — `TraitDefinition::referenced_entity_field_names`
-///    (the canonical `orbital-core` walker; render-ui is itself an effect so
-///    it's covered by the same pass, no separate scan needed).
+///    effects, and config defaults (render-ui is itself an effect, so it is
+///    covered by the same pass).
 /// 2. `fetch <imported_entity.name> { include: [...] }` relation names,
 ///    resolved the way `validate_fetch_include` resolves them
 ///    (`resolve_fetch_include_field` — the one matcher, reused not copied).
@@ -289,10 +287,9 @@ fn merge_intrinsic_into_expected_shape(
 ///    (`persist_entity_index`).
 /// 4. The same three sets for every hoisted synthetic render child. Hoisting
 ///    happens in the lolo parser and the parent link isn't stored on the
-///    resolved schema, so children are rediscovered structurally: walk
-///    `trait_def`'s body for `@trait.<Sibling>` embeds
-///    (`sibling_trait_refs_of`, the single owner of that walk) and recurse
-///    into every sibling name that resolves to a real trait inside the same
+///    resolved schema, so children are rediscovered structurally: the
+///    trait's `@trait.<Sibling>` embeds (`TraitFacts::children`) are
+///    followed into every name that resolves to a real trait inside the same
 ///    imported behavior (`ctx.get_trait`) — a name that doesn't resolve
 ///    there isn't one of its children. `visited` guards a self-referential
 ///    embed cycle.
@@ -301,24 +298,21 @@ fn merge_intrinsic_into_expected_shape(
 /// required read is a read) even though `merge_imported_entity_fields`
 /// separately excludes them from ever being auto-merged.
 pub(crate) fn collect_trait_referenced_entity_fields(
-    trait_def: &TraitDefinition,
+    trait_def: &Arc<TraitDefinition>,
     imported_entity: &EntityDefinition,
     alias: &str,
     ctx: &InlineContext,
     visited: &mut HashSet<String>,
 ) -> HashSet<String> {
-    let mut fields = trait_references_entity_fields(trait_def, imported_entity);
-    if let Some(contract) = &trait_def.entity_contract {
-        fields.extend(contract.requires.iter().cloned());
-    }
+    let facts = ctx.trait_facts(alias, trait_def);
+    let mut fields = facts.references_entity_fields(imported_entity);
+    fields.extend(facts.contract_requires.iter().cloned());
 
-    for (sibling, _) in
-        super::sibling_trait_refs_of(trait_def, alias, &trait_def.name, ctx, &HashSet::new())
-    {
+    for sibling in facts.children(alias, ctx) {
         if !visited.insert(sibling.clone()) {
             continue;
         }
-        if let Ok(TraitReference::Inline(child_def)) = ctx.get_trait(alias, &sibling) {
+        if let Ok(TraitReference::Inline(child_def)) = ctx.get_trait(alias, sibling) {
             fields.extend(collect_trait_referenced_entity_fields(
                 &child_def,
                 imported_entity,
@@ -331,122 +325,31 @@ pub(crate) fn collect_trait_referenced_entity_fields(
     fields
 }
 
-/// The fields of `entity_def` that `trait_def` writes: its `set @entity.<field>` targets when `entity_def` is its own
-/// binding, and the data keys of every `persist` naming `entity_def` (the whole row when the data is not a literal).
-pub(crate) fn trait_written_entity_fields(
-    trait_def: &TraitDefinition,
-    entity_def: &EntityDefinition,
-    is_own_entity: bool,
-) -> HashSet<String> {
-    let mut fields = if is_own_entity { trait_def.set_entity_field_names() } else { HashSet::new() };
-    let mut matched = false;
-    collect_entity_field_uses(trait_def, entity_def, FieldUse::Writes, &mut fields, &mut matched);
-    fields
-}
-
-/// [`trait_written_entity_fields`] over a composed trait and every hoisted render child of it, the children walked
-/// the way [`collect_trait_referenced_entity_fields`] walks them.
+/// [`TraitFacts::written_entity_fields`] over a composed trait and every hoisted render child of it, the children
+/// walked the way [`collect_trait_referenced_entity_fields`] walks them.
 pub(crate) fn collect_trait_written_entity_fields(
-    trait_def: &TraitDefinition,
+    trait_def: &Arc<TraitDefinition>,
     imported_entity: &EntityDefinition,
     alias: &str,
     ctx: &InlineContext,
     visited: &mut HashSet<String>,
 ) -> HashSet<String> {
-    let mut fields = trait_written_entity_fields(trait_def, imported_entity, true);
-    for (sibling, _) in super::sibling_trait_refs_of(trait_def, alias, &trait_def.name, ctx, &HashSet::new()) {
+    let facts = ctx.trait_facts(alias, trait_def);
+    let mut fields = facts.written_entity_fields(imported_entity, true);
+    for sibling in facts.children(alias, ctx) {
         if !visited.insert(sibling.clone()) {
             continue;
         }
-        if let Ok(TraitReference::Inline(child_def)) = ctx.get_trait(alias, &sibling) {
+        if let Ok(TraitReference::Inline(child_def)) = ctx.get_trait(alias, sibling) {
             fields.extend(collect_trait_written_entity_fields(&child_def, imported_entity, alias, ctx, visited));
         }
     }
     fields
 }
 
-/// Parts 1+2+3 of the field-usage definition for a SINGLE trait (no
-/// recursion into hoisted children, no `entity_contract` — those are the
-/// caller's concern): `@entity.<field>` reads/writes
-/// (`TraitDefinition::referenced_entity_field_names`) unioned with
-/// `fetch`/`persist` references against `entity_def`
-/// (`collect_fetch_persist_entity_fields`). This is the ONE shared primitive
-/// both `collect_trait_referenced_entity_fields` (pre-inline merge, unions it
-/// over a composed trait + its hoisted children via `ctx`) and
-/// `phases::validation::entity_mutation`'s `ORB_E_MERGED_FIELD_UNREFERENCED`
-/// rule (post-inline, unions it over every trait of the final orbital bound
-/// to the entity) build on — never two definitions of "referenced".
-pub(crate) fn trait_references_entity_fields(
-    trait_def: &TraitDefinition,
-    entity_def: &EntityDefinition,
-) -> HashSet<String> {
-    let mut fields = trait_def.referenced_entity_field_names();
-    collect_fetch_persist_entity_fields(trait_def, entity_def, &mut fields);
-    fields
-}
-
-/// Fields of `entity_def` that `trait_def` references, given whether
-/// `entity_def` is `trait_def`'s EFFECTIVE bound entity (`is_own_entity`,
-/// supplied by the caller). Own-entity: parts 1-4 — `@entity.<field>`
-/// reads/writes (`trait_references_entity_fields`, entity-agnostic by
-/// construction: a `@entity.<field>` token stays the same string across any
-/// rebind rename, so it's correct for the caller to say "yes, own entity"
-/// even when `trait_def.linked_entity` itself still names the SOURCE
-/// package's pre-rebind binding) plus `entity_contract.requires`. Not
-/// own-entity: parts 2-4 only (`collect_fetch_persist_entity_fields` — a
-/// fetch/persist/render-ui-pattern target naming `entity_def` literally) —
-/// UNLESS `entity_def` is `trait_def`'s own RAW binding (a self-reference
-/// `apply_overrides_to_trait`'s rewrite retargets under an active rebind,
-/// e.g. `std-wiki-page`'s `WikiHistory` — bound to its OWN `WikiPageRevision`
-/// — doing a self-refetch `(persist update WikiPageRevision …)`; std-wiki's
-/// `-> WikiRevision` rebind retargets that literal token like every other
-/// one in the body, so it is never evidence `WikiPageRevision` itself is
-/// still needed), which contributes nothing.
-///
-/// THE ONE field-usage definition both `ORB_E_MERGED_FIELD_UNREFERENCED`
-/// (`validation::entity_mutation::validate_all_merged_field_usage`) and the
-/// §52 travel-copy filter (`inline_orbital`'s Gap #22 aux collection) build
-/// on.
-pub(crate) fn trait_referenced_fields_of_entity(
-    trait_def: &TraitDefinition,
-    entity_def: &EntityDefinition,
-    is_own_entity: bool,
-) -> HashSet<String> {
-    if is_own_entity {
-        let mut fields = trait_references_entity_fields(trait_def, entity_def);
-        if let Some(contract) = &trait_def.entity_contract {
-            fields.extend(contract.requires.iter().cloned());
-        }
-        fields
-    } else if trait_def.linked_entity.as_deref() == Some(entity_def.name.as_str()) {
-        HashSet::new()
-    } else {
-        let mut fields = HashSet::new();
-        let mut matched = false;
-        collect_fetch_persist_entity_fields_matched(
-            trait_def,
-            entity_def,
-            &mut fields,
-            &mut matched,
-        );
-        if matched && fields.is_empty() {
-            // A bare `fetch X {emit:…}`/`persist … X @entity` (no
-            // `include`/enumerated data) loads or writes the WHOLE row —
-            // every field, not some subset we can name — so nothing can be
-            // narrowed away. Every field name survives rather than none.
-            fields = entity_def
-                .fields
-                .iter()
-                .filter_map(|f| f.name.clone())
-                .collect();
-        }
-        fields
-    }
-}
-
-/// [`trait_referenced_fields_of_entity`], unioned over `trait_def` and every
+/// [`TraitFacts::referenced_fields_of_entity`], unioned over `trait_def` and every
 /// hoisted synthetic render child of it, recursively via
-/// `sibling_trait_refs_of` — a child's OWN binding to `candidate` counts as
+/// `TraitFacts::children` — a child's OWN binding to `candidate` counts as
 /// own-entity for ITSELF regardless of `trait_def`'s. Returns `(references,
 /// fields)`: `references` is "does this trait (or a child) reference
 /// `candidate` at all" — true whenever `candidate` IS some level's own
@@ -456,25 +359,23 @@ pub(crate) fn trait_referenced_fields_of_entity(
 /// (narrower than `references`: a bare own-binding with no field accesses
 /// contributes no fields, only the travel signal).
 pub(crate) fn trait_referenced_fields_of_entity_recursive(
-    trait_def: &TraitDefinition,
+    trait_def: &Arc<TraitDefinition>,
     candidate: &EntityDefinition,
     is_own_entity: bool,
     alias: &str,
     ctx: &InlineContext,
     visited: &mut HashSet<String>,
 ) -> (bool, HashSet<String>) {
-    let mut fields = trait_referenced_fields_of_entity(trait_def, candidate, is_own_entity);
+    let facts = ctx.trait_facts(alias, trait_def);
+    let mut fields = facts.referenced_fields_of_entity(candidate, is_own_entity);
     let mut references = is_own_entity || !fields.is_empty();
     // The sibling pull retargets a child bound to its parent's raw binding with the parent's rebind.
-    let rebound_away =
-        !is_own_entity && trait_def.linked_entity.as_deref() == Some(candidate.name.as_str());
-    for (sibling, _) in
-        super::sibling_trait_refs_of(trait_def, alias, &trait_def.name, ctx, &HashSet::new())
-    {
+    let rebound_away = !is_own_entity && facts.linked_entity.as_deref() == Some(candidate.name.as_str());
+    for sibling in facts.children(alias, ctx) {
         if !visited.insert(sibling.clone()) {
             continue;
         }
-        if let Ok(TraitReference::Inline(child_def)) = ctx.get_trait(alias, &sibling) {
+        if let Ok(TraitReference::Inline(child_def)) = ctx.get_trait(alias, sibling) {
             let child_is_own = !rebound_away
                 && child_def.linked_entity.as_deref() == Some(candidate.name.as_str());
             let (child_references, child_fields) = trait_referenced_fields_of_entity_recursive(
@@ -490,200 +391,6 @@ pub(crate) fn trait_referenced_fields_of_entity_recursive(
         }
     }
     (references, fields)
-}
-
-/// Walk every guard/effect in `trait_def`'s transitions, ticks, and
-/// config-field defaults looking for `fetch`/`persist` calls and render-ui
-/// pattern-contract nodes that name `entity_def` — parts 2+3+4 of
-/// `collect_trait_referenced_entity_fields`. Scoped to `entity_def.name`: a
-/// trait that fetches, persists, or renders against some OTHER entity says
-/// nothing about which of THIS entity's fields it uses.
-///
-/// `entity_def` need NOT be `trait_def`'s own `linked_entity` — this is
-/// also the cross-entity primitive `validate_all_merged_field_usage` uses
-/// to find a merged-field reference living in a trait bound to a DIFFERENT
-/// entity (e.g. `WikiRevisionCapture -> WikiPage` doing
-/// `(persist create WikiPageRevision {...})`). `trait_def.linked_entity` is
-/// threaded through separately as the render-ui fallback target (an absent
-/// literal `entity:` key defaults to the trait's OWN binding, never to
-/// whatever `entity_def` the caller happens to be checking).
-pub(crate) fn collect_fetch_persist_entity_fields(
-    trait_def: &TraitDefinition,
-    entity_def: &EntityDefinition,
-    out: &mut HashSet<String>,
-) {
-    let mut matched = false;
-    collect_fetch_persist_entity_fields_matched(trait_def, entity_def, out, &mut matched);
-}
-
-/// Same walk as [`collect_fetch_persist_entity_fields`], additionally
-/// setting `matched` when a `fetch`/`persist` call names `entity_def` at
-/// all — even with no `include`/data fields (`fetch Entity { emit: {...} }`,
-/// the common shape for a whole-row load with nothing to narrow, e.g.
-/// std-notify-on-event's `fetch NotificationPreference { emit: {...} }` or
-/// std-data-import's `fetch ImportRow { emit: {...} }`). `out` alone can't
-/// answer "is the entity referenced AT ALL": it's field-precise by design
-/// (`ORB_E_MERGED_FIELD_UNREFERENCED` wants exact field names), so a
-/// legitimate whole-row fetch with nothing to include looks identical to no
-/// reference at all. `matched` is the entity-EXISTENCE half of the SAME tree
-/// walk (used by `trait_references_entity_by_name`) — never a second walker
-/// over the same tree. The render-ui arm doesn't set `matched` independently
-/// of `out` (a node whose contract genuinely requires zero fields is
-/// indistinguishable from a non-match there) — a narrower, pre-existing
-/// limitation of `required_entity_fields_for_node` itself, not new here.
-pub(crate) fn collect_fetch_persist_entity_fields_matched(
-    trait_def: &TraitDefinition,
-    entity_def: &EntityDefinition,
-    out: &mut HashSet<String>,
-    matched: &mut bool,
-) {
-    collect_entity_field_uses(trait_def, entity_def, FieldUse::References, out, matched);
-}
-
-/// Which uses of an entity's fields the walk collects.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum FieldUse {
-    /// Fetch includes, persist data keys and render-ui pattern contracts.
-    References,
-    /// Persist data keys only; a persist that names the entity with data no literal spells writes the whole row.
-    Writes,
-}
-
-fn collect_entity_field_uses(
-    trait_def: &TraitDefinition,
-    entity_def: &EntityDefinition,
-    mode: FieldUse,
-    out: &mut HashSet<String>,
-    matched: &mut bool,
-) {
-    let linked_entity = trait_def.linked_entity.as_deref();
-    for transition in &trait_def.state_machine.transitions {
-        if let Some(guard) = &transition.guard {
-            collect_fetch_persist_fields(guard, entity_def, linked_entity, mode, out, matched);
-        }
-        if let Some(effects) = &transition.effects {
-            for effect in effects {
-                collect_fetch_persist_fields(effect, entity_def, linked_entity, mode, out, matched);
-            }
-        }
-    }
-    if let Some(ticks) = &trait_def.ticks {
-        for tick in ticks {
-            if let Some(guard) = &tick.guard {
-                collect_fetch_persist_fields(guard, entity_def, linked_entity, mode, out, matched);
-            }
-            for effect in &tick.effects {
-                collect_fetch_persist_fields(effect, entity_def, linked_entity, mode, out, matched);
-            }
-        }
-    }
-    if let Some(config) = &trait_def.config {
-        for field in config.values() {
-            if let Some(default) = &field.default {
-                collect_fetch_persist_fields(default, entity_def, linked_entity, mode, out, matched);
-            }
-        }
-    }
-}
-
-/// Leaf-level `fetch`/`persist`/render-ui-pattern-contract matcher,
-/// recursing through arrays/objects so a call or node nested inside e.g. an
-/// `onSuccess` effect tree or a `children:` list is still found. The
-/// render-ui arm reuses `required_entity_fields_for_node` (part 1's sibling
-/// reference kind — a pattern's `requiredFields` contract is a reference an
-/// `@entity.<field>` grep never sees) so this ONE recursive walk finds
-/// fetch/persist targets AND pattern-contract fields in the same pass —
-/// never a second walker over the same tree. `linked_entity` is the OWNING
-/// trait's own bound entity (for a render-ui node's absent-`entity`-key
-/// fallback), independent of `entity_def` (the entity we're checking
-/// references AGAINST — see `collect_fetch_persist_entity_fields`).
-fn collect_fetch_persist_fields(
-    expr: &SExpression,
-    entity_def: &EntityDefinition,
-    linked_entity: Option<&str>,
-    mode: FieldUse,
-    out: &mut HashSet<String>,
-    matched: &mut bool,
-) {
-    let whole_row = |out: &mut HashSet<String>| out.extend(entity_def.fields.iter().filter_map(|f| f.name.clone()));
-    if let (FieldUse::References, SExpression::Object(obj)) = (mode, expr) {
-        if let Some(SExpression::String(pattern_type)) = obj.get("type") {
-            let fields =
-                crate::phases::validation::render_ui::node_fields::required_entity_fields_for_node(
-                    pattern_type,
-                    obj,
-                    &entity_def.name,
-                    linked_entity,
-                );
-            if !fields.is_empty() {
-                *matched = true;
-            }
-            out.extend(fields);
-        }
-    }
-    if let SExpression::Array(arr) = expr {
-        match arr.first() {
-            Some(SExpression::String(op)) if op == "fetch" && mode == FieldUse::References => {
-                if let Some(SExpression::String(entity_name)) = arr.get(1) {
-                    if entity_name == &entity_def.name {
-                        *matched = true;
-                        if let Some(SExpression::Object(opts)) = arr.get(2) {
-                            if let Some(include_expr) = opts.get("include") {
-                                if let Some(literals) = parse_fetch_include_literals(include_expr) {
-                                    for literal in &literals {
-                                        if let Some(field_name) =
-                                            resolve_fetch_include_field(entity_def, literal)
-                                        {
-                                            out.insert(field_name);
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            Some(SExpression::String(op))
-                if op == "persist"
-                    && matches!(arr.get(1), Some(SExpression::String(a)) if a == "batch") =>
-            {
-                if let Some(ops) = arr.get(2) {
-                    for w in orbital_core_base::persist_batch::batch_writes(ops) {
-                        if w.entity == entity_def.name {
-                            *matched = true;
-                            match w.data {
-                                Some(SExpression::Object(data_fields)) => out.extend(data_fields.keys().map(|k| k.to_string())),
-                                Some(_) if mode == FieldUse::Writes => whole_row(out),
-                                _ => {}
-                            }
-                        }
-                    }
-                }
-            }
-            Some(SExpression::String(op)) if op == "persist" => {
-                let entity_index = persist_entity_index(arr);
-                if let Some(SExpression::String(entity_name)) = arr.get(entity_index) {
-                    if entity_name == &entity_def.name {
-                        *matched = true;
-                        let deletes = matches!(arr.get(1), Some(SExpression::String(a)) if a == "delete");
-                        match arr.get(entity_index + 1) {
-                            Some(SExpression::Object(data_fields)) => out.extend(data_fields.keys().map(|k| k.to_string())),
-                            Some(_) if mode == FieldUse::Writes && !deletes => whole_row(out),
-                            _ => {}
-                        }
-                    }
-                }
-            }
-            _ => {}
-        }
-        for item in arr {
-            collect_fetch_persist_fields(item, entity_def, linked_entity, mode, out, matched);
-        }
-    } else if let SExpression::Object(obj) = expr {
-        for value in obj.values() {
-            collect_fetch_persist_fields(value, entity_def, linked_entity, mode, out, matched);
-        }
-    }
 }
 
 /// Retarget a field's self-referential `relation.entity` (and its dual-carry
@@ -786,7 +493,7 @@ pub(crate) fn inline_entity(
 mod render_ui_pattern_contract_reference_tests {
     use super::*;
     use orbital_core_base::schema::{
-        FieldDefinition, FieldType, Persistence, StateDefinition, StateMachine, StringOrArray,
+        FieldDefinition, FieldType, SExpression, Persistence, StateDefinition, StateMachine, StringOrArray,
         TransitionDefinition,
     };
 
@@ -915,7 +622,7 @@ mod render_ui_pattern_contract_reference_tests {
     fn render_ui_pattern_contract_field_counts_as_referenced() {
         let e = entity("Schedule");
         let t = trait_with_render_ui("Schedule", calendar_grid_node());
-        let fields = trait_references_entity_fields(&t, &e);
+        let fields = TraitFacts::build(&t).references_entity_fields(&e);
         assert!(
             fields.contains("title") && fields.contains("startTime"),
             "calendar-grid's requiredFields (title, startTime) must be referenced: {:?}",
@@ -938,7 +645,7 @@ mod render_ui_pattern_contract_reference_tests {
             SExpression::String(("Other".to_string()).into()),
         );
         let t = trait_with_render_ui("Schedule", SExpression::object(obj));
-        let fields = trait_references_entity_fields(&t, &e);
+        let fields = TraitFacts::build(&t).references_entity_fields(&e);
         assert!(
             !fields.contains("title") && !fields.contains("startTime"),
             "a node bound to a DIFFERENT entity must not contribute fields to this one: {:?}",
@@ -948,7 +655,7 @@ mod render_ui_pattern_contract_reference_tests {
 }
 
 /// G-ORBITAL-COMPILER-031: the root program's merged fields (`mergedFrom`) that no trait of the
-/// whole program references leave it, by [`trait_referenced_fields_of_entity`]. Root only: an
+/// whole program references leave it, by [`TraitFacts::referenced_fields_of_entity`]. Root only: an
 /// upstream inlined for an import keeps them, since its consumer's other orbitals may read them.
 pub(crate) fn drop_unreferenced_merged_fields(orbitals: &mut [Orbital]) {
     let mut kept: std::collections::HashMap<String, HashSet<String>> = std::collections::HashMap::new();
@@ -973,12 +680,13 @@ pub(crate) fn drop_unreferenced_merged_fields(orbitals: &mut [Orbital]) {
                 TraitReference::Inline(td) => Some(td.as_ref()),
                 _ => None,
             }) {
+                let facts = TraitFacts::build(td);
                 let bound = td.linked_entity.as_deref().or(primary);
                 for ed in &entities {
                     let own = bound == Some(ed.name.as_str());
                     kept.entry(ed.name.clone())
                         .or_default()
-                        .extend(trait_referenced_fields_of_entity(td, ed, own));
+                        .extend(facts.referenced_fields_of_entity(ed, own));
                 }
             }
         }

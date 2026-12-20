@@ -302,8 +302,8 @@ impl orbital_compiler::phases::lazy::LazyResolveCache for MemoryLazyCache {
     fn get(&self, key: &str) -> Option<orbital_compiler::phases::lazy::CachedLazy> {
         self.entries.lock().unwrap().get(key).cloned()
     }
-    fn put(&self, _slot: &str, key: &str, entry: orbital_compiler::phases::lazy::CachedLazy) {
-        self.entries.lock().unwrap().insert(key.to_string(), entry);
+    fn put(&self, _slot: &str, key: &str, entry: orbital_compiler::phases::lazy::CachedLazyRef<'_>) {
+        self.entries.lock().unwrap().insert(key.to_string(), entry.to_owned_entry());
     }
 }
 

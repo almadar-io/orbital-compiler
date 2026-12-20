@@ -14,7 +14,7 @@ use super::InlineError;
 use crate::phases::validation::config_type::config_declared_kind;
 use orbital_core_base::schema::{
     ConfigField, ConfigProvenanceRecord, EntityDefinition, EntityRef, FieldType, OrbitalSchema,
-    PayloadField, SExpression, SourceBehaviorMetadata, TraitDefinition, TraitReference, TraitUse,
+    PayloadField, SExpression, SourceBehaviorMetadata, TraitDefinition, TraitReference,
 };
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -1558,30 +1558,23 @@ fn substitute_nested_forwards(
 /// siblings it discovers, e.g. std-browse's `MasterListView`/`DataGrid1`/
 /// `DenseTableView` look variants, were already unordered before Stage A/B.)
 pub(crate) fn sibling_trait_refs_of(
-    trait_def: &TraitDefinition,
+    links: &super::trait_facts::TraitLinks,
     alias: &str,
     source_trait_name: &str,
     ctx: &InlineContext,
     host_routes: &HashSet<(String, String)>,
 ) -> Vec<(String, bool)> {
-    let out: HashSet<String> = TraitUse::of(trait_def).trait_refs.into_iter().collect();
+    let out: HashSet<&str> = links.siblings.iter().map(String::as_str).collect();
     use orbital_core_base::payload_check::{resolve_event_ref, EventTarget};
     let mut receivers: HashSet<String> = HashSet::new();
-    let mut config_events = HashSet::new();
-    if let Some(mut config) = trait_def.config.clone() {
-        super::rewrite::map_fields_event_values(&mut config, &mut |value| {
-            let (event, source) = orbital_core_base::schema::split_event_address(value);
-            // A consumer route for this event out of the composed trait is the
-            // receiver; pulling the upstream's own would handle it twice.
-            if source.is_none()
-                && !event.is_empty()
-                && !host_routes.contains(&(trait_def.name.clone(), event.clone()))
-            {
-                config_events.insert(event);
-            }
-            None
-        });
-    }
+    // A consumer route for this event out of the composed trait is the
+    // receiver; pulling the upstream's own would handle it twice.
+    let config_events: HashSet<&str> = links
+        .config_events
+        .iter()
+        .filter(|event| !host_routes.contains(&(links.name.clone(), (*event).clone())))
+        .map(String::as_str)
+        .collect();
     if !config_events.is_empty() {
         if let Ok(entry) = ctx.get_entry(alias) {
             for orbital in entry.orbitals.iter() {
@@ -1620,11 +1613,11 @@ pub(crate) fn sibling_trait_refs_of(
     }
     let mut sorted: Vec<(String, bool)> = out
         .iter()
-        .map(|name| (name.clone(), false))
+        .map(|name| (name.to_string(), false))
         .chain(
             receivers
                 .into_iter()
-                .filter(|name| !out.contains(name))
+                .filter(|name| !out.contains(name.as_str()))
                 .map(|name| (name, true)),
         )
         .collect();
@@ -2435,7 +2428,7 @@ pub(crate) fn inline_traits(
                                     // `@trait.X` siblings its body references,
                                     // rebinding them with the SAME linkedEntity.
                                     for (sibling, receiver) in sibling_trait_refs_of(
-                                        &trait_def,
+                                        &super::trait_facts::TraitLinks::of(&trait_def),
                                         &alias,
                                         &name,
                                         ctx,
@@ -2767,7 +2760,7 @@ pub(crate) fn inline_traits(
             // Recurse into the rebound sibling's own `@trait.Y` references,
             // with this pull (under its FINAL name) as the parent.
             for (next, next_receiver) in
-                sibling_trait_refs_of(&sibling_def, &alias, &sibling_name, ctx, &host_routes)
+                sibling_trait_refs_of(&super::trait_facts::TraitLinks::of(&sibling_def), &alias, &sibling_name, ctx, &host_routes)
             {
                 worklist.push((
                     alias.clone(),

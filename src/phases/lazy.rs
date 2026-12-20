@@ -43,7 +43,26 @@ pub struct CachedLazy {
 pub trait LazyResolveCache: Send + Sync {
     fn get(&self, key: &str) -> Option<CachedLazy>;
     /// Store `entry` under `key`; `slot` names the lazy behavior (its importer and file), whose older entries it replaces.
-    fn put(&self, slot: &str, key: &str, entry: CachedLazy);
+    fn put(&self, slot: &str, key: &str, entry: CachedLazyRef<'_>);
+}
+
+/// A [`CachedLazy`] borrowed, serialized as the same bytes.
+#[derive(Debug, Clone, Copy, serde::Serialize)]
+pub struct CachedLazyRef<'a> {
+    pub resolved: &'a ResolvedLazy,
+    pub reads: &'a orbital_core_base::read_set::ReadSet,
+}
+
+impl CachedLazyRef<'_> {
+    pub fn to_owned_entry(self) -> CachedLazy {
+        CachedLazy { resolved: self.resolved.clone(), reads: self.reads.clone() }
+    }
+}
+
+impl CachedLazy {
+    pub fn as_ref(&self) -> CachedLazyRef<'_> {
+        CachedLazyRef { resolved: &self.resolved, reads: &self.reads }
+    }
 }
 
 /// The resolve options' lazy cache; none by default.
@@ -205,7 +224,7 @@ fn lazy_program(importer: &OrbitalSchema, orbital: Orbital, ledger: Option<orbit
         format_locale: importer.format_locale.clone(),
         currency: importer.currency.clone(),
         sign_up: importer.sign_up,
-        messages: importer.messages.clone(),
+        messages: None,
         lazy_pages: None,
         metadata: None,
         schema_version: importer.schema_version,
@@ -352,8 +371,11 @@ pub fn split_resolved_lazy(schema: &mut OrbitalSchema, plan: &[LazyPlan], split_
         let mut ledger = take_ledger_tree(&mut schema.ledger, orbital.id.as_deref());
         if stubbed.contains(&entry.orbital) {
             let entity = std::mem::replace(&mut orbital.entity, EntityRef::Reference(format!("{}.entity", orbital.name)));
-            let mut stub = Orbital { traits: Vec::new(), pages: None, auxiliary_entities: None, ..orbital.clone() };
             let auxiliary = orbital.auxiliary_entities.take();
+            let (traits, pages) = (std::mem::take(&mut orbital.traits), orbital.pages.take());
+            let mut stub = Orbital { traits: Vec::new(), pages: None, auxiliary_entities: None, ..orbital.clone() };
+            orbital.traits = traits;
+            orbital.pages = pages;
             let ids: Vec<String> = std::iter::once(&entity)
                 .chain(auxiliary.iter().flatten())
                 .filter_map(|e| e.as_inline().and_then(|d| d.id.clone()))
@@ -366,7 +388,7 @@ pub fn split_resolved_lazy(schema: &mut OrbitalSchema, plan: &[LazyPlan], split_
         }
         let mut child = lazy_program(schema, orbital, ledger);
         let used = orbital_core_base::messages::used_message_keys(&child);
-        keep_catalog_keys(&mut child, |key| used.contains(key));
+        child.messages = kept_catalogs(schema.messages.as_ref(), |key| used.contains(key));
         record_lazy_pages(schema, entry, &child)?;
         moved_keys.extend(used);
         children.push(ResolvedLazy { orbital: entry.orbital.clone(), orb_ref: entry.orb_ref.clone(), schema: child, lazy: Vec::new(), cache_key: None });
@@ -378,11 +400,23 @@ pub fn split_resolved_lazy(schema: &mut OrbitalSchema, plan: &[LazyPlan], split_
     Ok(children)
 }
 
+type Catalogs = std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>;
+
 /// Keeps in every locale's catalog of `schema` only the keys `keep` accepts.
 fn keep_catalog_keys(schema: &mut OrbitalSchema, keep: impl Fn(&str) -> bool) {
     for catalog in schema.messages.iter_mut().flat_map(|m| m.values_mut()) {
         catalog.retain(|key, _| keep(key));
     }
+}
+
+/// `catalogs` cut to the keys `keep` accepts, copying only those; the same cut as [`keep_catalog_keys`].
+fn kept_catalogs(catalogs: Option<&Catalogs>, keep: impl Fn(&str) -> bool) -> Option<Catalogs> {
+    catalogs.map(|locales| {
+        locales
+            .iter()
+            .map(|(locale, catalog)| (locale.clone(), catalog.iter().filter(|(key, _)| keep(key)).map(|(k, v)| (k.clone(), v.clone())).collect()))
+            .collect()
+    })
 }
 
 /// Stores each of `lazy` in the options' lazy cache under a key naming its content, so a reader may hold the key
@@ -392,7 +426,8 @@ fn store_lazy(lazy: &mut [ResolvedLazy], options: &CompilerOptions, source_path:
     for child in lazy {
         let Ok(digest) = orbital_core_base::program_ref::ProgramDigest::of(&child.schema) else { continue };
         let key = digest.to_hex();
-        cache.put(&lazy_cache_slot(&child.orb_ref, source_path), &key, CachedLazy { resolved: child.clone(), reads: Default::default() });
+        let reads = Default::default();
+        cache.put(&lazy_cache_slot(&child.orb_ref, source_path), &key, CachedLazyRef { resolved: child, reads: &reads });
         child.cache_key = Some(key);
     }
 }
@@ -547,4 +582,19 @@ pub fn program_json(program: &OrbitalSchema) -> Result<String, String> {
 /// [`write_lazy`] with each child printed by [`resolved_json`].
 pub fn write_resolved_lazy(dir: &Path, lazy: &[ResolvedLazy]) -> std::io::Result<()> {
     write_lazy(dir, lazy, &|schema| resolved_json(schema).map_err(std::io::Error::other))
+}
+
+#[cfg(test)]
+mod catalog_tests {
+    use super::*;
+
+    #[test]
+    fn kept_catalogs_cuts_the_same_keys_as_keep_catalog_keys() {
+        let catalogs: Catalogs = [("en".to_string(), [("a".to_string(), "A".to_string()), ("b".to_string(), "B".to_string())].into()), ("ar".to_string(), Default::default())].into();
+        let mut trimmed: OrbitalSchema = orbital_core_base::json_value::from_json_value(&serde_json::json!({ "name": "p", "orbitals": [] })).unwrap();
+        trimmed.messages = Some(catalogs.clone());
+        keep_catalog_keys(&mut trimmed, |k| k == "a");
+        assert_eq!(kept_catalogs(Some(&catalogs), |k| k == "a"), trimmed.messages);
+        assert_eq!(kept_catalogs(None, |_| true), None);
+    }
 }

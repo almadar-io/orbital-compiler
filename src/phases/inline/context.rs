@@ -154,6 +154,8 @@ pub(crate) struct AliasEntry {
     pub(crate) import_key: Option<std::path::PathBuf>,
     /// Per orbital of this import, the copy with its local type names qualified: built once per import.
     pub(crate) qualified: QualifiedCache,
+    /// Per trait of this import, what it says about entities: built once per import.
+    pub(crate) facts: std::rc::Rc<super::trait_facts::ImportTraitFacts>,
 }
 
 pub(crate) type QualifiedCache = std::rc::Rc<std::cell::RefCell<HashMap<String, std::rc::Rc<Orbital>>>>;
@@ -296,6 +298,7 @@ impl InlineContext {
                 composed: Default::default(),
                 import_key: None,
                 qualified: Default::default(),
+                facts: Default::default(),
             },
         );
     }
@@ -320,6 +323,7 @@ impl InlineContext {
                 composed: Default::default(),
                 import_key: None,
                 qualified: Default::default(),
+                facts: Default::default(),
             },
         );
     }
@@ -341,6 +345,15 @@ impl InlineContext {
         let types = self.get_types_for_trait_orbital(alias, trait_name, trait_ref_id);
         let local = super::qualify::LocalTypes::declared_by(&entry.behavior_name, &types);
         (!local.is_empty()).then_some(local)
+    }
+
+    /// The facts of a trait of `alias`'s import, as `get_trait` returned it.
+    pub(crate) fn trait_facts(
+        &self,
+        alias: &str,
+        td: &std::sync::Arc<orbital_core_base::schema::TraitDefinition>,
+    ) -> std::rc::Rc<super::trait_facts::TraitFacts> {
+        self.aliases.get(alias).expect("alias registered").facts.of(td)
     }
 
     pub(crate) fn get_entry(&self, alias: &str) -> Result<&AliasEntry, InlineError> {

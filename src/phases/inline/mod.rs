@@ -18,6 +18,7 @@ mod context;
 mod effect_row;
 mod entity;
 mod event_id_hygiene;
+mod trait_facts;
 mod trait_id_hygiene;
 mod host_entity;
 mod identity_normalize;
@@ -69,8 +70,6 @@ use splice::splice_lambda_trait_refs;
 
 // Test-only helpers exercised directly by the unit tests below; gated so a
 // non-test build doesn't flag them as unused.
-#[cfg(test)]
-use entity::trait_referenced_fields_of_entity;
 #[cfg(test)]
 use r#trait::apply_overrides_to_trait;
 #[cfg(test)]
@@ -822,6 +821,7 @@ struct InlinedImport {
     reads: orbital_core_base::read_set::ReadSet,
     composed: std::rc::Rc<HashMap<String, Vec<(String, String)>>>,
     qualified: context::QualifiedCache,
+    facts: std::rc::Rc<trait_facts::ImportTraitFacts>,
     served: u32,
 }
 
@@ -2644,15 +2644,18 @@ fn inline_orbital(
             }
             _ => loader.canonical(&loaded_source),
         };
-        let (inlined_orbitals, composed, qualified): (
+        let (inlined_orbitals, composed, qualified, facts): (
             std::rc::Rc<Vec<Orbital>>,
             std::rc::Rc<HashMap<String, Vec<(String, String)>>>,
             context::QualifiedCache,
+            std::rc::Rc<trait_facts::ImportTraitFacts>,
         ) =
             if let Some(done) = imports.get_mut(&import_key) {
                 done.served += 1;
                 if done.served == 1 {
+                    let before = trait_facts::trait_ptrs(&done.orbitals);
                     share_orbitals(std::rc::Rc::make_mut(&mut done.orbitals).as_mut_slice());
+                    done.facts = std::rc::Rc::new(done.facts.moved(&before, &trait_facts::trait_ptrs(&done.orbitals)));
                 }
                 recorder.extend(done.provenance.iter().cloned());
                 orbital_ref_diagnostics.extend(done.orbital_ref_diagnostics.iter().cloned());
@@ -2660,7 +2663,12 @@ fn inline_orbital(
                 deferred_merges.extend(done.deferred_merges.iter().cloned());
                 loader.mark_loaded(&done.loaded_files);
                 done.reads.replay();
-                (std::rc::Rc::clone(&done.orbitals), std::rc::Rc::clone(&done.composed), done.qualified.clone())
+                (
+                    std::rc::Rc::clone(&done.orbitals),
+                    std::rc::Rc::clone(&done.composed),
+                    done.qualified.clone(),
+                    std::rc::Rc::clone(&done.facts),
+                )
             } else {
                 orbital_core_base::read_set::begin();
                 let loaded_import = match loader.load(&use_decl.from, source_path, chain) {
@@ -2775,6 +2783,7 @@ fn inline_orbital(
                 }
                 let composed = std::rc::Rc::new(composed);
                 let qualified = context::QualifiedCache::default();
+                let facts = std::rc::Rc::new(trait_facts::ImportTraitFacts::default());
                 imports.insert(
                     import_key.clone(),
                     InlinedImport {
@@ -2787,10 +2796,11 @@ fn inline_orbital(
                         reads,
                         composed: std::rc::Rc::clone(&composed),
                         qualified: qualified.clone(),
+                        facts: std::rc::Rc::clone(&facts),
                         served: 0,
                     },
                 );
-                (inlined_orbitals, composed, qualified)
+                (inlined_orbitals, composed, qualified, facts)
             };
 
         // The source label used in error messages is the `from` string from
@@ -2806,6 +2816,7 @@ fn inline_orbital(
         let entry = ctx.aliases.get_mut(use_decl.alias.as_str()).expect("registered alias");
         entry.composed = composed;
         entry.qualified = qualified;
+        entry.facts = facts;
         entry.import_key = Some(import_key);
     }
 
@@ -10748,6 +10759,93 @@ mod tests {
         inline_schema(schema, &config, None).expect("inline must succeed");
     }
 
+    fn write_facts_atom(dir: &std::path::Path, merged: bool) {
+        let from = if merged { r#", "mergedFrom": "S""# } else { "" };
+        let facts_orb = format!(
+            r#"{{
+            "name": "FactsModule", "version": "1.0.0",
+            "orbitals": [{{
+                "name": "FactsOrbital",
+                "entity": {{ "name": "Main", "fields": [ {{ "name": "id", "type": "string" }} ] }},
+                "auxiliaryEntities": [
+                    {{ "name": "A", "fields": [ {{ "name": "id", "type": "string" }},
+                        {{ "name": "x", "type": "string"{from} }}, {{ "name": "z", "type": "string"{from} }} ] }},
+                    {{ "name": "B", "fields": [ {{ "name": "id", "type": "string" }}, {{ "name": "y", "type": "string"{from} }} ] }}
+                ],
+                "traits": [
+                    {{ "name": "Host", "linkedEntity": "Main", "stateMachine": {{
+                        "states": [ {{ "name": "active", "isInitial": true }} ], "events": [],
+                        "transitions": [ {{ "from": "active", "to": "active", "event": "INIT",
+                            "effects": [ ["embed", "@trait.Left"], ["embed", "@trait.Right"] ] }} ] }} }},
+                    {{ "name": "Left", "linkedEntity": "A", "stateMachine": {{
+                        "states": [ {{ "name": "active", "isInitial": true }} ], "events": [],
+                        "transitions": [ {{ "from": "active", "to": "active", "event": "INIT",
+                            "effects": [ ["set", "@entity.x", "v"] ] }} ] }} }},
+                    {{ "name": "Right", "linkedEntity": "B", "stateMachine": {{
+                        "states": [ {{ "name": "active", "isInitial": true }} ], "events": [],
+                        "transitions": [ {{ "from": "active", "to": "active", "event": "INIT",
+                            "effects": [ ["set", "@entity.y", "v"] ] }} ] }} }}
+                ]
+            }}],
+            "ledger": {{ "schemaVersion": 1, "entries": {{}} }}
+        }}"#
+        );
+        std::fs::write(dir.join("facts.orb"), facts_orb).expect("write facts.orb");
+    }
+
+    fn facts_consumer_schema(orbitals: usize) -> OrbitalSchema {
+        let mut host = refs_trait_ref("Host", None);
+        if let TraitReference::Reference { reference, .. } = &mut host {
+            *reference = Some("Facts.traits.Host".to_string());
+        }
+        let mut schema = refs_consumer_schema(vec![host]);
+        let mut first = schema.orbitals.remove(0);
+        first.uses = Some(vec![orbital_core_base::schema::UseDeclaration {
+            lazy: None,
+            from: orbital_core_base::schema::NonEmptyText::lit("./facts.orb"),
+            alias: orbital_core_base::schema::NonEmptyText::lit("Facts"),
+            config: None,
+        }]);
+        for i in 0..orbitals {
+            let mut orbital = first.clone();
+            orbital.name = format!("Consumer{i}");
+            orbital.entity = EntityRef::Inline(make_entity(&format!("Host{i}"), &["id"]));
+            schema.orbitals.push(orbital);
+        }
+        schema
+    }
+
+    #[test]
+    fn a_trait_of_an_import_is_walked_once_however_many_references_siblings_and_aux_entities_ask() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        write_facts_atom(dir.path(), false);
+        let mut schema = facts_consumer_schema(3);
+        trait_facts::reset_builds();
+        inline_refs_schema(dir.path(), &mut schema);
+        for name in ["Host", "Left", "Right"] {
+            assert_eq!(trait_facts::builds_of(name), 1, "{name} must be walked once");
+        }
+        for orbital in &schema.orbitals {
+            assert!(aux_names(orbital).contains(&"A".to_string()), "the child's bound entity travels: {:?}", aux_names(orbital));
+        }
+    }
+
+    #[test]
+    fn control_a_memo_miss_and_the_memo_hits_after_it_resolve_identical_aux_fields() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        write_facts_atom(dir.path(), true);
+        let mut schema = facts_consumer_schema(3);
+        inline_refs_schema(dir.path(), &mut schema);
+        let first_a = aux_field_names(&schema.orbitals[0], "A");
+        let first_b = aux_field_names(&schema.orbitals[0], "B");
+        assert!(first_a.contains(&"x".to_string()) && !first_a.contains(&"z".to_string()), "A: {first_a:?}");
+        assert!(first_b.contains(&"y".to_string()), "B: {first_b:?}");
+        for orbital in &schema.orbitals[1..] {
+            assert_eq!(aux_field_names(orbital, "A"), first_a);
+            assert_eq!(aux_field_names(orbital, "B"), first_b);
+        }
+    }
+
     #[test]
     fn no_rebind_import_reading_a_merged_field_keeps_it() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -10821,12 +10919,9 @@ mod tests {
 
     #[test]
     fn shared_primitive_own_vs_cross_entity() {
-        // (iv): `trait_referenced_fields_of_entity` is THE ONE field-usage
-        // definition both `validate_all_merged_field_usage` and the Gap #22
-        // travel filter call (grep-provable: one definition in entity.rs,
-        // two call sites — `validation/entity_mutation.rs` and
-        // `inline/mod.rs`, both via `crate::phases::inline::…`). This
-        // exercises its own-entity vs cross-entity branch directly.
+        // `TraitFacts::referenced_fields_of_entity` is THE ONE field-usage definition the Gap #22 travel
+        // filter and `drop_unreferenced_merged_fields` both call. This exercises its own-entity vs
+        // cross-entity branch directly.
         use orbital_core_base::schema::{StringOrArray, TransitionDefinition};
         let bound = make_entity("Bound", &["id", "note"]);
         let other = make_entity("Other", &["id", "flag"]);
@@ -10856,13 +10951,14 @@ mod tests {
                 await_render: None,
             });
 
-        let own = trait_referenced_fields_of_entity(&trait_def, &bound, true);
+        let facts = trait_facts::TraitFacts::build(&trait_def);
+        let own = facts.referenced_fields_of_entity(&bound, true);
         assert!(
             own.contains("note"),
             "own-entity must pick up @entity.note; got {own:?}"
         );
 
-        let cross = trait_referenced_fields_of_entity(&trait_def, &other, false);
+        let cross = facts.referenced_fields_of_entity(&other, false);
         assert!(
             cross.contains("flag"),
             "cross-entity must pick up the persist target field; got {cross:?}"

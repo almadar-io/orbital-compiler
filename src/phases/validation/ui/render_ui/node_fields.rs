@@ -26,7 +26,7 @@ fn is_whole_entity_binding(binding: &str) -> bool {
 /// `None` for a SUB-FIELD/opaque binding (`@entity.items`, `@config.team`)
 /// or an absent `linked_entity`. Factored out of
 /// `validate_entity_prop_contract_inner` so `phases::inline`'s pre-merge
-/// reference collection (`required_entity_fields_for_node`) resolves a
+/// reference collection (`render_node_contract`) resolves a
 /// node's bound entity exactly the same way — never two definitions of
 /// "what this node is bound to".
 fn resolve_node_bound_entity<'a>(
@@ -48,35 +48,21 @@ fn resolve_node_bound_entity<'a>(
     }
 }
 
-/// Entity field NAMES a single render-ui node's pattern-registry
-/// `requiredFields` contract references on `entity_name` — every prop whose
-/// registry schema declares `requiredFields`, is actually bound at this
-/// node, and whose binding resolves (`resolve_node_bound_entity`) to
-/// `entity_name`. A render-ui pattern's entity-prop contract is a reference
-/// the composed trait makes on an entity WITHOUT spelling `@entity.<field>`
-/// literally, so `phases::inline::collect_trait_referenced_entity_fields`
-/// calls this for every render-ui node in a trait's body and unions the
-/// result into "referenced" — the merge and `validate_entity_prop_contract`
-/// must never disagree about what a pattern requires. Registry lookup
-/// (`crate::embedded::get_pattern`) and bound-entity resolution are the SAME
-/// code the validator uses, not reimplemented; field-map/remap provision
-/// (`is_field_provided`'s columns/fields checks) is a SATISFACTION concern
-/// for the validator and plays no part in what counts as referenced here —
-/// the pattern's requiredFields names themselves are the reference, exactly
-/// as the validator checks them.
-pub(crate) fn required_entity_fields_for_node(
+/// The entity a single render-ui node binds and the field NAMES its pattern-registry `requiredFields` contract
+/// references on it: every prop whose registry schema declares `requiredFields` and is actually bound at this
+/// node, with the node's bound entity resolved by `resolve_node_bound_entity`. A reference the composed trait
+/// makes on an entity WITHOUT spelling `@entity.<field>` literally, so `phases::inline`'s trait facts record it
+/// per node and the merge and `validate_entity_prop_contract` never disagree about what a pattern requires.
+/// `None` for an unknown pattern, an unbound node, or a contract that names no field here. Field-map/remap
+/// provision is a SATISFACTION concern for the validator and plays no part in what counts as referenced.
+pub(crate) fn render_node_contract(
     pattern_type: &str,
     obj: &orbital_core_base::schema::SObject,
-    entity_name: &str,
     linked_entity: Option<&str>,
-) -> HashSet<String> {
-    let mut out = HashSet::new();
-    let Some(embedded_pattern) = crate::embedded::get_pattern(pattern_type) else {
-        return out;
-    };
-    if resolve_node_bound_entity(obj, linked_entity) != Some(entity_name) {
-        return out;
-    }
+) -> Option<(String, HashSet<String>)> {
+    let embedded_pattern = crate::embedded::get_pattern(pattern_type)?;
+    let bound = resolve_node_bound_entity(obj, linked_entity)?;
+    let mut required = HashSet::new();
     for (prop_name, prop_schema) in embedded_pattern.props_schema.iter() {
         let Some(required_fields) = prop_schema.required_fields.as_ref() else {
             continue;
@@ -84,9 +70,9 @@ pub(crate) fn required_entity_fields_for_node(
         if required_fields.is_empty() || !obj.contains_key(prop_name) {
             continue;
         }
-        out.extend(required_fields.iter().cloned());
+        required.extend(required_fields.iter().cloned());
     }
-    out
+    (!required.is_empty()).then(|| (bound.to_string(), required))
 }
 
 /// Classify an S-expression value into a simple type string for prop type validation.

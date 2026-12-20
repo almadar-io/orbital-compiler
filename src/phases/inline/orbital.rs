@@ -31,6 +31,7 @@ use super::rewrite::{
     resolve_event_scope_renames, rewrite_role_literals, rewrite_role_literals_in_config_lists,
     rewrite_trait_event_fields, EventScopeRenames,
 };
+use super::trait_facts::TraitFacts;
 use super::InlineError;
 use crate::phases::validation::user_identity::{identity_entities_of, vocabulary};
 use orbital_core_base::schema::{
@@ -730,7 +731,7 @@ pub(crate) fn resolve_orbital_reference(
                     .linked_entity
                     .as_deref()
                     .is_none_or(|le| le == upstream_entity.name.as_str());
-                super::entity::trait_referenced_fields_of_entity(td, &upstream_entity, own)
+                TraitFacts::build(td).referenced_fields_of_entity(&upstream_entity, own)
             })
             .collect();
         upstream_entity
@@ -1189,6 +1190,7 @@ pub(crate) fn resolve_orbital_reference(
         entities_to_map.entry(name.clone()).or_insert_with(|| target.clone());
     }
     {
+        let kept_facts: std::cell::OnceCell<Vec<TraitFacts>> = std::cell::OnceCell::new();
         for (up_name, target) in &entities_to_map {
             if expected_entities.contains(up_name) {
                 expected_entity_map.insert(up_name.clone(), target.clone());
@@ -1228,11 +1230,13 @@ pub(crate) fn resolve_orbital_reference(
                 if let Some(pool) = upstream_universe_fields.get(up_name) {
                     imported.fields = (pool.clone()).into();
                 }
+                let kept_facts = kept_facts.get_or_init(|| kept.iter().map(TraitFacts::build).collect());
                 let used: HashSet<String> = kept
                     .iter()
-                    .flat_map(|td| {
+                    .zip(kept_facts)
+                    .flat_map(|(td, facts)| {
                         let own = td.linked_entity.as_deref() == Some(def.name.as_str());
-                        super::entity::trait_referenced_fields_of_entity(td, &imported, own)
+                        facts.referenced_fields_of_entity(&imported, own)
                     })
                     .collect();
                 imported
@@ -1240,9 +1244,10 @@ pub(crate) fn resolve_orbital_reference(
                     .retain(|f| f.name.as_ref().is_some_and(|n| used.contains(n)));
                 let mut written: HashSet<String> = kept
                     .iter()
-                    .flat_map(|td| {
+                    .zip(kept_facts)
+                    .flat_map(|(td, facts)| {
                         let own = td.linked_entity.as_deref() == Some(def.name.as_str());
-                        super::entity::trait_written_entity_fields(td, &imported, own)
+                        facts.written_entity_fields(&imported, own)
                     })
                     .collect();
                 rewrite_entity_fields_in_entity(&mut imported, &field_subs);
