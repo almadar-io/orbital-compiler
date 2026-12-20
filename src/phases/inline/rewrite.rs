@@ -1853,7 +1853,7 @@ pub(crate) fn rewrite_trait_config_bindings(
     let knob_uses = orbital_core_base::schema::config_use::KnobUses::of(trait_def);
     let guarded = knob_uses.guarded_transitions();
     let knobs = knob_uses.guard_knobs(&guarded);
-    rewrite_trait_expressions(trait_def, &mut |expr| {
+    rewrite_trait_expressions(trait_def, |e| e.any_string(|t| t.contains("@config.")), &mut |expr| {
         if let Some(wrapped) = wrapped_os_targets(expr, cfg, declared, fields.as_ref()) {
             *expr = wrapped;
         }
@@ -2018,18 +2018,33 @@ thread_local! {
     static TRAIT_REWRITES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+#[cfg(test)]
+thread_local! {
+    static TRAIT_CLONES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// `rewrite` over every expression of the trait for which `needs` holds; `needs` is a read-only test of the rule's own
+/// trigger, so an expression the rewrite would leave alone is never copied.
 pub(super) fn rewrite_trait_expressions(
     trait_def: &mut TraitDefinition,
+    needs: impl Fn(&SExpression) -> bool,
     rewrite: &mut impl FnMut(&mut SExpression),
 ) {
     #[cfg(test)]
     TRAIT_REWRITES.with(|n| n.set(n.get() + 1));
     let mut rewrite = |e: &mut SExpression| rewrite(e);
     fn planned(
+        needs: &impl Fn(&SExpression) -> bool,
         rewrite: &mut impl FnMut(&mut SExpression),
         plans: &mut Vec<Option<SExpression>>,
         e: &SExpression,
     ) {
+        if !needs(e) {
+            plans.push(None);
+            return;
+        }
+        #[cfg(test)]
+        TRAIT_CLONES.with(|n| n.set(n.get() + 1));
         let mut copy = e.clone();
         rewrite(&mut copy);
         plans.push((copy != *e).then_some(copy));
@@ -2037,7 +2052,7 @@ pub(super) fn rewrite_trait_expressions(
     trait_def.state_machine.edit_if(
         |machine| {
             let mut plans = Vec::new();
-            let mut visit = |e: &SExpression| planned(&mut rewrite, &mut plans, e);
+            let mut visit = |e: &SExpression| planned(&needs, &mut rewrite, &mut plans, e);
             machine_positions!(
                 machine,
                 machine
@@ -2061,14 +2076,18 @@ pub(super) fn rewrite_trait_expressions(
         },
     );
     if let Some(ticks) = trait_def.ticks.as_mut() {
-        let mut visit = |e: &mut SExpression| rewrite(e);
+        let mut visit = |e: &mut SExpression| {
+            if needs(e) {
+                rewrite(e);
+            }
+        };
         tick_positions!(ticks, iter_mut, as_mut, visit);
     }
     if let Some(listens) = trait_def.listens.as_mut() {
         listens.edit_if(
             |listens| {
                 let mut plans = Vec::new();
-                let mut visit = |e: &SExpression| planned(&mut rewrite, &mut plans, e);
+                let mut visit = |e: &SExpression| planned(&needs, &mut rewrite, &mut plans, e);
                 listen_positions!(listens, iter, as_ref, visit);
                 plans.iter().any(Option::is_some).then_some(plans)
             },
@@ -2631,7 +2650,7 @@ pub(crate) fn rewrite_payload_entity_refs(
         }
     });
     let mut memo = RecordedShapeMemo::new();
-    rewrite_trait_expressions(trait_def, &mut |expr| {
+    rewrite_trait_expressions(trait_def, declares_a_shape, &mut |expr| {
         rewrite_recorded_shapes(expr, &mut memo, &mut |shape| {
             let old = shape.clone();
             let mut renamed = BTreeMap::new();
@@ -2901,7 +2920,7 @@ pub(crate) fn try_resolve_type_param_sentinels(
         })
         .collect();
     let mut memo = RecordedShapeMemo::new();
-    rewrite_trait_expressions(trait_def, &mut |expr| {
+    rewrite_trait_expressions(trait_def, declares_a_shape, &mut |expr| {
         changed |= rewrite_recorded_shapes(expr, &mut memo, &mut |shape| {
             let old = shape.clone();
             let root_variable = matches!(&shape.ty, orbital_core_base::ir::OirType::Var { name } if declared_bindings.contains_key(name.as_str()));
@@ -3057,6 +3076,10 @@ pub(crate) fn try_resolve_type_param_sentinels(
 
 /// Rewritten text per recorded declaration text (`None`: left unchanged), valid for one fixed rewrite closure.
 pub(super) type RecordedShapeMemo = HashMap<String, Option<String>>;
+
+fn declares_a_shape(expr: &SExpression) -> bool {
+    expr.any_string(|text| text == "let")
+}
 
 fn rewrite_recorded_shapes(
     expr: &mut SExpression,
@@ -7088,7 +7111,7 @@ mod trait_rewrite_sharing_tests {
         let mut t = shared_trait();
         let other = t.state_machine.clone();
         let mut calls = 0;
-        rewrite_trait_expressions(&mut t, &mut |_| calls += 1);
+        rewrite_trait_expressions(&mut t, |_| true, &mut |_| calls += 1);
         assert!(calls > 0);
         assert!(orbital_core_base::value::Shared::ptr_eq(&t.state_machine, &other));
     }
@@ -7098,7 +7121,7 @@ mod trait_rewrite_sharing_tests {
         let mut t = shared_trait();
         let other = t.state_machine.clone();
         let before = serde_json::to_value(&t).unwrap();
-        rewrite_trait_expressions(&mut t, &mut |e| {
+        rewrite_trait_expressions(&mut t, |_| true, &mut |e| {
             if e.any_string(|s| s == "@a") {
                 *e = SExpression::string("@b");
             }
@@ -7107,5 +7130,20 @@ mod trait_rewrite_sharing_tests {
         assert_eq!(serde_json::to_value(&TraitDefinition { state_machine: other, ..t.clone() }).unwrap(), before);
         let after = serde_json::to_string(&t).unwrap();
         assert!(after.contains("@b") && !after.contains("@a"));
+    }
+
+    #[test]
+    fn only_the_expression_a_rule_needs_is_copied() {
+        let mut t = shared_trait();
+        TRAIT_CLONES.with(|n| n.set(0));
+        rewrite_trait_expressions(
+            &mut t,
+            |e| e.any_string(|s| s == "@a") && matches!(e, SExpression::Array(_)) && e.any_string(|s| s == "="),
+            &mut |e| {
+                *e = SExpression::string("@b");
+            },
+        );
+        assert_eq!(TRAIT_CLONES.with(|n| n.get()), 1);
+        assert!(serde_json::to_string(&t).unwrap().contains("@b"));
     }
 }

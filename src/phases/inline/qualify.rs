@@ -211,7 +211,7 @@ impl LocalTypes {
             .iter_mut()
             .flatten()
             .for_each(|(_, value)| self.rename_in_place(value));
-        super::rewrite::rewrite_trait_expressions(definition, &mut |expr| {
+        super::rewrite::rewrite_trait_expressions(definition, |_| true, &mut |expr| {
             self.shape_arguments(expr)
         });
     }
