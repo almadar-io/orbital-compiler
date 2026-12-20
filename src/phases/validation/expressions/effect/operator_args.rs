@@ -2854,16 +2854,18 @@ mod tests {
             let no_payload: HashMap<String, String> = HashMap::new();
             let mut tally = Tally::new();
             let guaranteed = crate::phases::validation::effect::GuaranteedPayloads::new();
+            let declared = orbital_core_eval::type_scope::declared_types::DeclaredTypes::new(schema);
             for orbital in &schema.orbitals {
                 for trait_ref in &orbital.traits {
                     let TraitReference::Inline(trait_def) = trait_ref else {
                         continue;
                     };
-                    let scopes = crate::phases::validation::effect::TraitScopes::new(
+                    let scopes = crate::phases::validation::effect::TraitScopes::with_declared(
                         schema,
                         trait_def,
                         &definitions,
                         &guaranteed,
+                        &declared,
                     );
                     let unproven = |mut types: BindingTypes| {
                         if !trust_payload {

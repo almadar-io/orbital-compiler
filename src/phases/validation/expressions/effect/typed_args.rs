@@ -5,6 +5,7 @@
 
 use super::set::ExprReturnCtx;
 use super::{GuaranteedPayloads, TraitScopes};
+use orbital_core_eval::type_scope::declared_types::DeclaredTypes;
 use orbital_core_base::ir::types::{DeclaredShape, OirType, ShapeError};
 use orbital_core_base::schema::types::PayloadField;
 use orbital_core_base::schema::{
@@ -43,6 +44,7 @@ pub fn record_declared_shapes(schema: &mut OrbitalSchema) -> Result<(), ShapeErr
         }
         let mut recorded: Vec<TraitShapes> = Vec::new();
         let guaranteed = GuaranteedPayloads::new();
+        let declared = DeclaredTypes::new(view);
         for (i, orbital) in view.orbitals.iter().enumerate() {
             let mut aliases = view.types.clone().unwrap_or_default();
             aliases.extend(orbital.types.clone().unwrap_or_default());
@@ -50,7 +52,7 @@ pub fn record_declared_shapes(schema: &mut OrbitalSchema) -> Result<(), ShapeErr
                 let TraitReference::Inline(trait_def) = trait_ref else {
                     continue;
                 };
-                let scopes = TraitScopes::new(view, trait_def, &entities, &guaranteed);
+                let scopes = TraitScopes::with_declared(view, trait_def, &entities, &guaranteed, &declared);
                 let mut out = TraitShapes {
                     orbital: i,
                     trait_at: j,

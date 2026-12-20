@@ -31,12 +31,12 @@ use super::rewrite::{
     resolve_event_scope_renames, rewrite_role_literals, rewrite_role_literals_in_config_lists,
     rewrite_trait_event_fields, EventScopeRenames,
 };
-use super::trait_facts::TraitFacts;
+use super::trait_facts::{trait_use, TraitFacts};
 use super::InlineError;
 use crate::phases::validation::user_identity::{identity_entities_of, vocabulary};
 use orbital_core_base::schema::{
     ConfigField, EntityDefinition, EntityRef, ExpectDeclaration, FieldDefinition, ListenSource, Orbital,
-    OrbitalRefObject, PageRef, Persistence, SExpression, TraitDefinition, TraitReference, TraitUse,
+    OrbitalRefObject, PageRef, Persistence, SExpression, TraitDefinition, TraitReference,
 };
 pub(crate) use orbital_core_eval::type_scope::trait_scopes::expected_entity_shape;
 use std::collections::{HashMap, HashSet};
@@ -181,13 +181,18 @@ fn reopen_forwards_reading(td: &mut TraitDefinition, overridden: &dyn Fn(&str) -
 fn reopen_forwards_of_embedded_traits(
     kept: &mut [TraitDefinition],
     overridden: &[(String, HashSet<String>)],
+    pristine: &mut HashMap<String, std::rc::Rc<TraitFacts>>,
 ) {
     for (owner, knobs) in overridden {
         let mut reached: HashSet<String> = HashSet::new();
         let mut frontier: Vec<String> = vec![owner.clone()];
         while let Some(name) = frontier.pop() {
             let Some(td) = kept.iter().find(|td| td.name == name) else { continue };
-            for child in TraitUse::of(td).trait_refs {
+            let refs = match pristine.get(&name) {
+                Some(facts) => facts.links.siblings.clone(),
+                None => trait_use(td).trait_refs,
+            };
+            for child in refs {
                 if child != *owner && reached.insert(child.clone()) {
                     frontier.push(child);
                 }
@@ -195,6 +200,7 @@ fn reopen_forwards_of_embedded_traits(
         }
         for td in kept.iter_mut().filter(|td| reached.contains(&td.name)) {
             reopen_forwards_reading(td, &|knob| knobs.contains(knob));
+            pristine.remove(&td.name);
         }
     }
 }
@@ -691,7 +697,7 @@ pub(crate) fn resolve_orbital_reference(
             .traits
             .iter()
             .filter_map(|tr| match tr {
-                TraitReference::Inline(td) => Some(TraitUse::of(td).trait_refs),
+                TraitReference::Inline(td) => Some(trait_use(td).trait_refs),
                 _ => None,
             })
             .flatten()
@@ -726,6 +732,16 @@ pub(crate) fn resolve_orbital_reference(
             removed_names.extend(orphaned);
         }
     }
+    // Facts of each kept trait while its body still equals upstream's: every read below that runs
+    // before the body is rewritten takes them, and a trait an override touches leaves the map.
+    let mut pristine: HashMap<String, std::rc::Rc<TraitFacts>> = upstream
+        .traits
+        .iter()
+        .filter_map(|tr| match tr {
+            TraitReference::Inline(td) if kept.iter().any(|k| k.name == td.name) => Some((td.name.clone(), ctx.trait_facts(&alias, td))),
+            _ => None,
+        })
+        .collect();
     // An import carries only the merged fields (`mergedFrom`) its own kept traits
     // reference: those a sibling orbital's or a removed trait merged leave with them.
     let unowned_merged_fields: HashSet<String> = {
@@ -736,7 +752,7 @@ pub(crate) fn resolve_orbital_reference(
                     .linked_entity
                     .as_deref()
                     .is_none_or(|le| le == upstream_entity.name.as_str());
-                TraitFacts::build(td).referenced_fields_of_entity(&upstream_entity, own)
+                pristine[&td.name].referenced_fields_of_entity(&upstream_entity, own)
             })
             .collect();
         upstream_entity
@@ -768,6 +784,7 @@ pub(crate) fn resolve_orbital_reference(
             let Some(td) = kept.iter_mut().find(|td| &td.name == name) else {
                 continue;
             };
+            pristine.remove(name);
             let no_ids = orbital_core_base::collections::IndexMap::default();
             apply_overrides_to_trait(
                 td,
@@ -791,7 +808,7 @@ pub(crate) fn resolve_orbital_reference(
                 overridden_knobs.push((name.clone(), config.keys().cloned().collect()));
             }
         }
-        reopen_forwards_of_embedded_traits(&mut kept, &overridden_knobs);
+        reopen_forwards_of_embedded_traits(&mut kept, &overridden_knobs, &mut pristine);
     }
 
     // 2. Unconditional prefix (§4.3) — one combined rename map covering every
@@ -834,7 +851,10 @@ pub(crate) fn resolve_orbital_reference(
             .flat_map(|td| reads_any(td, &ctx.trait_facts(&alias, td).entity_slots, &aux_names))
             .collect();
         let mut surviving: HashSet<String> =
-            kept.iter().flat_map(|td| reads_any(td, &TraitUse::of(td).entity_slots, &aux_names)).collect();
+            kept.iter().flat_map(|td| match pristine.get(&td.name) {
+            Some(facts) => reads_any(td, &facts.entity_slots, &aux_names),
+            None => reads_any(td, &trait_use(td).entity_slots, &aux_names),
+        }).collect();
         let mut relation_sites: Vec<(String, String)> = Vec::new();
         collect_relation_targets_referenced(&upstream_entity.fields, "", &aux_names, &mut relation_sites);
         for page in upstream.pages.iter().flatten() {
@@ -905,7 +925,11 @@ pub(crate) fn resolve_orbital_reference(
             .get(&td.name)
             .cloned()
             .unwrap_or_else(|| td.name.clone());
-        for child in TraitUse::of(td).trait_refs {
+        let children = match pristine.get(&td.name) {
+            Some(facts) => facts.links.siblings.clone(),
+            None => trait_use(td).trait_refs,
+        };
+        for child in children {
             if let Some(child_final) = subs.get(&child) {
                 embedders_of
                     .entry(child_final.clone())
@@ -984,6 +1008,8 @@ pub(crate) fn resolve_orbital_reference(
         id_by_name.insert(final_name, final_id);
     }
 
+    let pristine: HashMap<String, std::rc::Rc<TraitFacts>> =
+        pristine.into_iter().map(|(name, facts)| (subs.get(&name).cloned().unwrap_or(name), facts)).collect();
     let mut entity_ids: orbital_core_base::collections::IndexMap<String, String> = orbital_core_base::collections::IndexMap::default();
     entity_ids.insert(primary_final.clone(), primary_id.clone());
     let mut final_aux_entities: Vec<EntityDefinition> = Vec::new();
@@ -1102,7 +1128,11 @@ pub(crate) fn resolve_orbital_reference(
     }
     for td in &kept {
         let site = format!("trait.{}", td.name);
-        for name in reads_any(td, &TraitUse::of(td).entity_slots, &upstream_universe) {
+        let slots = match pristine.get(&td.name) {
+            Some(facts) => facts.entity_slots.clone(),
+            None => trait_use(td).entity_slots,
+        };
+        for name in reads_any(td, &slots, &upstream_universe) {
             record_referenced(&site, &name, &upstream_universe, &mut referenced);
         }
     }
@@ -2339,7 +2369,7 @@ fn check_composition_names(upstream: &Orbital, obj: &OrbitalRefObject, orbital: 
 }
 
 pub(crate) fn trait_refs_unmemoized(td: &Arc<TraitDefinition>) -> Vec<String> {
-    TraitUse::of(td).trait_refs
+    trait_use(td).trait_refs
 }
 
 pub(crate) fn only_closure(upstream: &Orbital, only: &[String], refs: &dyn Fn(&Arc<TraitDefinition>) -> Vec<String>) -> HashSet<String> {
@@ -5267,6 +5297,34 @@ mod tests {
         assert!(!left.iter().any(|n| n.ends_with("Title")), "the helper only the omitted trait embeds goes with it: {left:?}");
         assert!(left.iter().any(|n| n.ends_with("Shared")), "control: a helper a kept trait also embeds stays: {left:?}");
         assert!(!expects_item(&omitted), "nothing kept reads the queue entity, so the import does not owe it");
+    }
+
+    #[test]
+    fn resolving_an_orbital_reference_walks_each_kept_trait_body_once() {
+        let machine = |effects: serde_json::Value| json!({
+            "states": [ { "name": "idle", "isInitial": true } ], "events": [ { "key": "INIT", "name": "INIT" } ],
+            "transitions": [ { "from": "idle", "to": "idle", "event": "INIT", "effects": effects } ] });
+        let upstream: Orbital = from_json_value(&json!({
+            "name": "QueueOrbital",
+            "entity": { "name": "Listing", "persistence": "runtime", "fields": [
+                { "name": "id", "type": "string", "required": true }
+            ] },
+            "traits": [
+                { "name": "One", "linkedEntity": "Listing", "stateMachine": machine(json!([["fetch", "Elsewhere"], ["render-ui", "main", { "type": "stack", "children": ["@trait.Two"] }]])) },
+                { "name": "Two", "linkedEntity": "Listing", "stateMachine": machine(json!([["fetch", "Listing"]])) },
+                { "name": "Three", "linkedEntity": "Listing", "stateMachine": machine(json!([["fetch", "Other"]])) }
+            ]
+        }))
+        .unwrap();
+        let mut ctx = InlineContext::new();
+        ctx.add_alias_multi("Up", vec![upstream], "queue".to_string());
+        let mut orbital: Orbital = from_json_value(&json!({ "name": "Local", "entity": "Up.orbitals.QueueOrbital.entity", "traits": [] })).unwrap();
+        orbital.uses = Some(vec![UseDeclaration { lazy: None, from: orbital_core_base::schema::NonEmptyText::lit("queue"), alias: orbital_core_base::schema::NonEmptyText::lit("Up"), config: None }]);
+        let obj = OrbitalRefObject { reference: "Up.orbitals.QueueOrbital".to_string(), ..Default::default() };
+        super::super::trait_facts::reset_use_builds();
+        resolve_orbital_reference(&mut orbital, &obj, &ctx, &orbital_core_base::collections::IndexMap::default(), &orbital_core_base::collections::IndexMap::default(), &HashMap::new(), None, &mut Vec::new(), None, &mut Vec::new())
+            .expect("resolves");
+        assert_eq!(super::super::trait_facts::use_builds(), 3, "one TraitUse build per distinct upstream trait, not one per read site");
     }
 
     #[test]

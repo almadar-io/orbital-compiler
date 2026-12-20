@@ -43,6 +43,7 @@ pub fn validate_all_emit_payloads(schema: &OrbitalSchema, ctx: &mut ValidationCo
     // disagree about the same event.
     let all_fired_events = super::fired_events::collect_schema_fired_events(schema);
     let guaranteed = GuaranteedPayloads::new();
+    let declared = orbital_core_eval::type_scope::declared_types::DeclaredTypes::new(schema);
 
     for (oi, orbital) in schema.orbitals.iter().enumerate() {
         for (ti, trait_ref) in orbital.traits.iter().enumerate() {
@@ -77,7 +78,7 @@ pub fn validate_all_emit_payloads(schema: &OrbitalSchema, ctx: &mut ValidationCo
             // `(emit EVT { f: (op …) })` value is type-checked identically to
             // `(set @entity.f (op …))`. Both resolve `@entity`/`@payload` bindings
             // inside the expression; absent entries degrade to `Json` (permissive).
-            let scopes = TraitScopes::new(schema, trait_def, &ctx.entity_definitions, &guaranteed);
+            let scopes = TraitScopes::with_declared(schema, trait_def, &ctx.entity_definitions, &guaranteed, &declared);
 
             for (i, transition) in trait_def.state_machine.transitions.iter().enumerate() {
                 let payload = scopes.payload_for(&transition.event);

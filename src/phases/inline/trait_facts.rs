@@ -29,7 +29,7 @@ pub(crate) struct TraitLinks {
 
 impl TraitLinks {
     pub(crate) fn of(td: &TraitDefinition) -> Self {
-        Self::with_siblings(td, TraitUse::of(td).trait_refs)
+        Self::with_siblings(td, trait_use(td).trait_refs)
     }
 
     fn with_siblings(td: &TraitDefinition, siblings: Vec<String>) -> Self {
@@ -66,6 +66,28 @@ pub(crate) struct TraitFacts {
     children: OnceCell<Vec<String>>,
 }
 
+/// `TraitUse::of`, counted under test so a resolve can prove it walks each trait body once.
+pub(crate) fn trait_use(td: &TraitDefinition) -> TraitUse {
+    #[cfg(test)]
+    USE_BUILDS.with(|n| n.set(n.get() + 1));
+    TraitUse::of(td)
+}
+
+#[cfg(test)]
+thread_local! {
+    static USE_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn use_builds() -> usize {
+    USE_BUILDS.with(|n| n.get())
+}
+
+#[cfg(test)]
+pub(crate) fn reset_use_builds() {
+    USE_BUILDS.with(|n| n.set(0));
+}
+
 #[cfg(test)]
 thread_local! {
     static BUILDS: RefCell<HashMap<String, usize>> = RefCell::new(HashMap::new());
@@ -85,7 +107,7 @@ impl TraitFacts {
     pub(crate) fn build(td: &TraitDefinition) -> Self {
         #[cfg(test)]
         BUILDS.with(|b| *b.borrow_mut().entry(td.name.clone()).or_default() += 1);
-        let TraitUse { entity_reads, entity_sets, trait_refs, entity_slots, .. } = TraitUse::of(td);
+        let TraitUse { entity_reads, entity_sets, trait_refs, entity_slots, .. } = trait_use(td);
         let mut referenced: HashSet<String> = entity_reads.into_keys().collect();
         referenced.extend(entity_sets.iter().cloned());
         let mut sites = Vec::new();

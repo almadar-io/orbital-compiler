@@ -49,6 +49,7 @@ pub fn validate_all_effects(schema: &OrbitalSchema, ctx: &mut ValidationContext)
     // Validate effects in orbital inline traits
     // Note: Traits are now only defined inline within orbitals, not at schema level.
     let guaranteed = GuaranteedPayloads::new();
+    let declared = orbital_core_eval::type_scope::declared_types::DeclaredTypes::new(schema);
     for (trait_def, path) in super::inline_traits(schema) {
         let result = validate_trait_effects(
             schema,
@@ -60,6 +61,7 @@ pub fn validate_all_effects(schema: &OrbitalSchema, ctx: &mut ValidationContext)
             &ctx.page_init_payloads,
             &ctx.service_registry,
             &guaranteed,
+            &declared,
         );
         ctx.merge(result);
     }
@@ -78,6 +80,7 @@ pub fn validate_trait_effects(
     page_init_payloads: &HashMap<String, PageInitPayload>,
     service_registry: &ServiceRegistryData,
     guaranteed: &GuaranteedPayloads,
+    declared: &orbital_core_eval::type_scope::declared_types::DeclaredTypes<'_>,
 ) -> ValidationResult {
     let mut result = ValidationResult::new();
 
@@ -91,7 +94,7 @@ pub fn validate_trait_effects(
     // (via `payload_mapping`) but no declared types, so they cannot seed a
     // type-comparison entry — the check fires only where a declared type
     // exists on both sides.
-    let scopes = TraitScopes::new(schema, trait_def, entity_definitions, guaranteed);
+    let scopes = TraitScopes::with_declared(schema, trait_def, entity_definitions, guaranteed, declared);
     let entity_field_types = &scopes.entity_field_types;
     let payload_field_types = &scopes.payload_field_types;
     let tick_types = &scopes.tick_types;
