@@ -388,6 +388,7 @@ fn installed() -> std::rc::Rc<std::cell::Cell<usize>> {
 
 #[test]
 fn the_kernel_answers_the_settle_loop_from_its_island_as_evaluation_would() {
+    orbital_core_eval::evaluator::islands::tier_every_list_at_once();
     let source = settled_source();
     orbital_core_eval::evaluator::islands::uninstall();
     let walked: Vec<Value> = [21, 22, 23]
@@ -424,6 +425,7 @@ fn natively_wasmtime_answers_the_settle_loop_as_evaluation_would() {
 
 #[test]
 fn a_compiled_run_charges_the_walkers_steps_and_runs_out_where_the_walker_does() {
+    orbital_core_eval::evaluator::islands::tier_every_list_at_once();
     use orbital_core_eval::evaluator::steps;
     let source = settled_source();
     let ctx = kernel_ctx(&inputs(41, 10, 8));
@@ -483,6 +485,7 @@ fn a_reused_native_instance_answers_after_a_trap_as_evaluation_would() {
 
 #[test]
 fn a_published_program_answers_on_a_thread_that_never_installed_islands() {
+    orbital_core_eval::evaluator::islands::tier_every_list_at_once();
     let published = orbital_core_tier::publish_program(&force_sim_schema()).expect("publishes");
     assert!(published > 0, "the settle loop compiles");
     let source = settled_source();
@@ -514,6 +517,7 @@ fn control_without_islands_installed_the_kernel_only_evaluates() {
 
 #[test]
 fn where_the_island_traps_the_kernel_answers_evaluations_error() {
+    orbital_core_eval::evaluator::islands::tier_every_list_at_once();
     let runs = installed();
     let mut free = inputs(3, 6, 1);
     let mut rigs = free["rigs"].as_boxed_list().expect("rigs").to_vec();
@@ -562,6 +566,7 @@ fn control_an_expression_of_the_same_operator_and_length_is_not_the_island() {
 
 #[test]
 fn a_second_install_adds_to_the_islands_and_keeps_those_installed() {
+    orbital_core_eval::evaluator::islands::tier_every_list_at_once();
     let runs = installed();
     let none: Vec<orbital_core_base::ir::step::island::IslandSpec> = Vec::new();
     let again = Wasmi {
@@ -858,6 +863,7 @@ fn find_let_binding(json: &serde_json::Value, name: &str, out: &mut Vec<serde_js
 
 #[test]
 fn a_layout_request_of_a_grouped_graph_settles_on_its_island_as_evaluation_would() {
+    orbital_core_eval::evaluator::islands::tier_every_list_at_once();
     let runs = installed();
     let payload: Value = orbital_core_base::json_value::from_json_str(include_str!(
         "../fixtures/island-graph-force-request.json"
@@ -875,6 +881,7 @@ fn a_layout_request_of_a_grouped_graph_settles_on_its_island_as_evaluation_would
 
 #[test]
 fn a_host_holding_the_program_as_shipped_with_its_keys_sorted_still_settles_on_the_island() {
+    orbital_core_eval::evaluator::islands::tier_every_list_at_once();
     let runs = installed();
     let shipped = orbital_core_base::value_serialize::to_canonical_value(&force_sim_schema())
         .expect("writes");
