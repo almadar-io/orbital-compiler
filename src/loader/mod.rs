@@ -571,26 +571,6 @@ pub fn prelower(config: &LoaderConfig, from_path: Option<&Path>, imports: &[Stri
     prelower_with(config, from_path, imports, warm, &|_| {})
 }
 
-/// A [`prelower`] running on a thread of its own, started before the file that imports them is lowered, so the
-/// imports lower while that file's own checks (which ask the same live lowerings, deduplicated per file) run.
-pub struct PrelowerHandle(std::thread::JoinHandle<LoaderExport>);
-
-impl PrelowerHandle {
-    /// Starts lowering `imports` now; an import that fails to locate or lower is left for the resolve to report.
-    pub fn start(config: LoaderConfig, from_path: Option<PathBuf>, imports: Vec<String>, warm: WarmFiles) -> Option<Self> {
-        std::thread::Builder::new()
-            .name("prelower".into())
-            .spawn(move || prelower(&config, from_path.as_deref(), &imports, &warm))
-            .ok()
-            .map(Self)
-    }
-
-    /// Waits for the lowering and returns what it loaded; a panic in it reaches the caller as in [`prelower`].
-    pub fn finish(self) -> LoaderExport {
-        self.0.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic))
-    }
-}
-
 struct PrelowerQueue {
     pending: std::collections::VecDeque<(String, Option<PathBuf>)>,
     seen: HashSet<PathBuf>,
@@ -1649,22 +1629,6 @@ mod tests {
             let b = serial.load(import, from, &mut ImportChain::new()).unwrap().schema.clone();
             assert_eq!(serde_json::to_value(&a).unwrap(), serde_json::to_value(&b).unwrap());
         }
-    }
-
-    #[test]
-    fn a_prelower_started_early_returns_what_the_blocking_one_loads() {
-        let dir = tempfile::tempdir().unwrap();
-        for file in ["a", "b"] {
-            std::fs::write(dir.path().join(format!("{file}.orb")), r#"{ "name": "X", "orbitals": [] }"#).unwrap();
-        }
-        let config = LoaderConfig { base_path: dir.path().to_path_buf(), ..Default::default() };
-        let from = dir.path().join("app.orb");
-        let imports = vec!["./a.orb".to_string(), "./b.orb".to_string()];
-        let handle = PrelowerHandle::start(config.clone(), Some(from.clone()), imports.clone(), WarmFiles::new()).expect("starts");
-        let early = handle.finish();
-        let blocking = prelower(&config, Some(&from), &imports, &WarmFiles::new());
-        assert_eq!(early.cache.len(), 2);
-        assert_eq!(early.cache.len(), blocking.cache.len());
     }
 
     #[test]
