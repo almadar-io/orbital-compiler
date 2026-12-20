@@ -2099,8 +2099,9 @@ pub(crate) fn rewrite_trait_config_bindings(
     declared: &orbital_core_base::schema::SObject,
 ) {
     let fields = trait_def.config.clone();
-    let guarded = orbital_core_base::os_grants::config_guarded_transitions(trait_def);
-    let knobs = orbital_core_base::os_grants::config_guard_knobs(trait_def, &guarded);
+    let knob_uses = orbital_core_base::schema::config_use::KnobUses::of(trait_def);
+    let guarded = knob_uses.guarded_transitions();
+    let knobs = knob_uses.guard_knobs(&guarded);
     rewrite_trait_expressions(trait_def, &mut |expr| {
         if let Some(wrapped) = wrapped_os_targets(expr, cfg, declared, fields.as_ref()) {
             *expr = wrapped;
