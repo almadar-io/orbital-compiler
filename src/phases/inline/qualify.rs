@@ -269,6 +269,8 @@ impl LocalTypes {
 impl LocalTypes {
     /// An upstream orbital pulled whole by `uses X.orbitals.Y`: its types table, entities and traits.
     pub(crate) fn orbital(&self, orbital: &mut Orbital) {
+        #[cfg(test)]
+        super::QUALIFICATIONS.with(|c| c.set(c.get() + 1));
         if let Some(types) = orbital.types.as_mut() {
             *types = self.types(types);
         }

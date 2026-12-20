@@ -150,6 +150,28 @@ pub(crate) struct AliasEntry {
     pub(crate) source_path: Option<std::path::PathBuf>,
     /// Per orbital of this import: the (shell trait name, final trait name) pairs its own import resolution recorded.
     pub(crate) composed: std::rc::Rc<HashMap<String, Vec<(String, String)>>>,
+    /// The memo key of the import this alias reads; two aliases of one import share it.
+    pub(crate) import_key: Option<std::path::PathBuf>,
+    /// Per orbital of this import, the copy with its local type names qualified: built once per import.
+    pub(crate) qualified: QualifiedCache,
+}
+
+pub(crate) type QualifiedCache = std::rc::Rc<std::cell::RefCell<HashMap<String, std::rc::Rc<Orbital>>>>;
+
+/// An orbital as an importer reads it: the import's own, or the qualified copy the import holds.
+pub(crate) enum UpstreamOrbital<'a> {
+    Borrowed(&'a Orbital),
+    Qualified(std::rc::Rc<Orbital>),
+}
+
+impl std::ops::Deref for UpstreamOrbital<'_> {
+    type Target = Orbital;
+    fn deref(&self) -> &Orbital {
+        match self {
+            Self::Borrowed(orbital) => orbital,
+            Self::Qualified(orbital) => orbital,
+        }
+    }
 }
 
 /// Context for inlining references within an orbital
@@ -272,6 +294,8 @@ impl InlineContext {
                 source_label: label,
                 source_path: None,
                 composed: Default::default(),
+                import_key: None,
+                qualified: Default::default(),
             },
         );
     }
@@ -294,6 +318,8 @@ impl InlineContext {
                 source_label,
                 source_path: None,
                 composed: Default::default(),
+                import_key: None,
+                qualified: Default::default(),
             },
         );
     }
@@ -949,15 +975,26 @@ impl InlineContext {
     /// reference-form orbital among `entry.orbitals` has already had its own
     /// `reference` resolved by the time this runs — nested orbital-imports
     /// come for free.
-    pub(crate) fn get_orbital(&self, alias: &str, name: &str) -> Result<Orbital, InlineError> {
+    pub(crate) fn get_orbital(&self, alias: &str, name: &str) -> Result<UpstreamOrbital<'_>, InlineError> {
         let entry = self.get_entry(alias)?;
-        entry
+        let orbital = entry
             .orbitals
             .iter()
             .find(|o| o.name == name)
-            .cloned()
-            .ok_or_else(|| {
-                InlineError::OrbitalNotFound(name.to_string(), entry.source_label.clone())
-            })
+            .ok_or_else(|| InlineError::OrbitalNotFound(name.to_string(), entry.source_label.clone()))?;
+        let Some(types) = orbital.types.as_ref() else {
+            return Ok(UpstreamOrbital::Borrowed(orbital));
+        };
+        let local = super::qualify::LocalTypes::declared_by(&entry.behavior_name, types);
+        if local.is_empty() {
+            return Ok(UpstreamOrbital::Borrowed(orbital));
+        }
+        let mut cache = entry.qualified.borrow_mut();
+        let qualified = cache.entry(name.to_string()).or_insert_with(|| {
+            let mut copy = orbital.clone();
+            local.orbital(&mut copy);
+            std::rc::Rc::new(copy)
+        });
+        Ok(UpstreamOrbital::Qualified(std::rc::Rc::clone(qualified)))
     }
 }

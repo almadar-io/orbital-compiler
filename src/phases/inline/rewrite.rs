@@ -1604,7 +1604,9 @@ pub(crate) fn apply_inline_config_defaults(
     let declared_types = declared_list_types(trait_def.config.as_ref(), &effective_config);
     let cfg = &effective_config;
     record_config_provenance(trait_def, cfg, recorder);
-    rewrite_trait_config_bindings(trait_def, &without_callsite_captures(cfg, |_| true), &declared_types);
+    if any_trait_expression(trait_def, |e| e.any_string(|t| t.contains("@config."))) {
+        rewrite_trait_config_bindings(trait_def, &without_callsite_captures(cfg, |_| true), &declared_types);
+    }
     // Standalone atom (no call site): `@config.<knob>` emit-name refs
     // resolve to the declared defaults collected above (Option B).
     super::r#trait::resolve_config_ref_emit_names(trait_def, cfg);
@@ -1967,47 +1969,103 @@ fn target_knob_type(field: &ConfigField) -> Option<orbital_core_base::ir::OirTyp
     Some(if field.nullable == Some(true) { OirType::optional(name) } else { name })
 }
 
+macro_rules! machine_positions {
+    ($machine:expr, $props:expr, $iter:ident, $opt:ident, $visit:ident) => {
+        for p in $props {
+            $visit(p);
+        }
+        for transition in $machine.transitions.$iter() {
+            if let Some(guard) = transition.guard.$opt() {
+                $visit(guard);
+            }
+            if let Some(effects) = transition.effects.$opt() {
+                for effect in effects.$iter() {
+                    $visit(effect);
+                }
+            }
+        }
+    };
+}
+
+macro_rules! tick_positions {
+    ($ticks:expr, $iter:ident, $opt:ident, $visit:ident) => {
+        for tick in $ticks.$iter() {
+            if let Some(guard) = tick.guard.$opt() {
+                $visit(guard);
+            }
+            for effect in tick.effects.$iter() {
+                $visit(effect);
+            }
+        }
+    };
+}
+
+macro_rules! listen_positions {
+    ($listens:expr, $iter:ident, $opt:ident, $visit:ident) => {
+        for listen in $listens.$iter() {
+            if let Some(guard) = listen.guard.$opt() {
+                $visit(guard);
+            }
+            if let Some(key) = listen.key.$opt() {
+                $visit(key);
+            }
+        }
+    };
+}
+
+#[cfg(test)]
+thread_local! {
+    static TRAIT_REWRITES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 pub(super) fn rewrite_trait_expressions(
     trait_def: &mut TraitDefinition,
     rewrite: &mut impl FnMut(&mut SExpression),
 ) {
+    #[cfg(test)]
+    TRAIT_REWRITES.with(|n| n.set(n.get() + 1));
+    let mut rewrite = |e: &mut SExpression| rewrite(e);
     trait_def.state_machine.edit(|machine| {
-        for p in machine.propositions_mut() {
-            rewrite(p);
-        }
-        for transition in machine.transitions.iter_mut() {
-            if let Some(guard) = transition.guard.as_mut() {
-                rewrite(guard);
-            }
-            if let Some(effects) = transition.effects.as_mut() {
-                for effect in effects.iter_mut() {
-                    rewrite(effect);
-                }
-            }
-        }
+        machine_positions!(machine, machine.propositions_mut(), iter_mut, as_mut, rewrite);
     });
     if let Some(ticks) = trait_def.ticks.as_mut() {
-        for tick in ticks.iter_mut() {
-            if let Some(guard) = tick.guard.as_mut() {
-                rewrite(guard);
-            }
-            for effect in tick.effects.iter_mut() {
-                rewrite(effect);
-            }
-        }
+        tick_positions!(ticks, iter_mut, as_mut, rewrite);
     }
     if let Some(listens) = trait_def.listens.as_mut() {
         listens.edit(|listens| {
-            for listen in listens.iter_mut() {
-                if let Some(guard) = listen.guard.as_mut() {
-                    rewrite(guard);
-                }
-                if let Some(key) = listen.key.as_mut() {
-                    rewrite(key);
-                }
-            }
+            listen_positions!(listens, iter_mut, as_mut, rewrite);
         });
     }
+}
+
+pub(super) fn any_trait_expression(
+    trait_def: &TraitDefinition,
+    mut pred: impl FnMut(&SExpression) -> bool,
+) -> bool {
+    let mut found = false;
+    let mut visit = |e: &SExpression| {
+        if !found && pred(e) {
+            found = true;
+        }
+    };
+    let machine = &trait_def.state_machine;
+    machine_positions!(
+        machine,
+        machine
+            .states
+            .iter()
+            .filter_map(|s| s.holds.as_ref())
+            .chain(machine.transitions.iter().flat_map(|t| t.ensures.iter().flatten())),
+        iter, as_ref,
+        visit
+    );
+    if let Some(ticks) = trait_def.ticks.as_ref() {
+        tick_positions!(ticks, iter, as_ref, visit);
+    }
+    if let Some(listens) = trait_def.listens.as_ref() {
+        listen_positions!(listens, iter, as_ref, visit);
+    }
+    found
 }
 
 /// Phase 3.A: Substitute `@config.<param>` binding strings with concrete
@@ -6900,4 +6958,57 @@ fn resolve_field_entity_schema(
     let resolved = resolve_payload_entity_schema(&mut slot, payload_schema, entities_by_name, entity_def, subs, declared_names, explicit_args);
     *field_entity = slot.and_then(|name| entity_text(&name));
     resolved
+}
+
+#[cfg(test)]
+mod config_default_skip_tests {
+    use super::*;
+    use orbital_core_base::json_value::from_json_value;
+    use serde_json::json;
+
+    fn trait_with(content: &str) -> TraitDefinition {
+        from_json_value(&json!({
+            "name": "T",
+            "linkedEntity": "Task",
+            "config": { "title": { "type": "string", "default": "Hello" } },
+            "stateMachine": {
+                "states": [ { "name": "idle", "isInitial": true } ],
+                "events": [ { "key": "GO" } ],
+                "transitions": [ {
+                    "from": "idle", "to": "idle", "event": "GO",
+                    "effects": [ ["render-ui", "main", {"type": "typography", "content": content}] ]
+                } ]
+            }
+        }))
+        .expect("trait fixture deserializes")
+    }
+
+    fn run(content: &str) -> (usize, usize, TraitDefinition) {
+        let mut t = trait_with(content);
+        let mut recorder = Vec::new();
+        TRAIT_REWRITES.with(|n| n.set(0));
+        apply_inline_config_defaults(&mut t, &mut recorder);
+        (TRAIT_REWRITES.with(|n| n.get()), recorder.len(), t)
+    }
+
+    #[test]
+    fn a_trait_with_no_config_reference_runs_no_rewrite() {
+        let (rewrites, _, t) = run("static");
+        assert_eq!(rewrites, 0);
+        assert_eq!(serde_json::to_value(&t).unwrap(), serde_json::to_value(trait_with("static")).unwrap());
+    }
+
+    #[test]
+    fn a_trait_with_a_config_reference_runs_one_rewrite_and_substitutes() {
+        let (rewrites, _, t) = run("@config.title");
+        assert_eq!(rewrites, 1);
+        assert_eq!(serde_json::to_value(&t).unwrap(), serde_json::to_value(trait_with("Hello")).unwrap());
+    }
+
+    #[test]
+    fn provenance_follows_the_reads_and_the_skip_leaves_it_alone() {
+        assert_eq!(run("static").1, 0, "no read, no provenance (as before the skip)");
+        assert_eq!(run("@config.title").1, 1);
+        assert_eq!(run("Hi @config.title").0, 1, "an embedded token still takes the rewrite path");
+    }
 }

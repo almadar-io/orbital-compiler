@@ -613,12 +613,12 @@ impl InlineSession {
         for pair in self.take_references() {
             let declaration = match pair.declaration {
                 ReferenceDeclaration::Orbital(d) => {
-                    let file = keys.key(&d.file, &d.orbitals);
+                    let file = keys.key(&d.file, &d.import);
                     files.entry(file.clone()).or_insert_with(|| ImportedFile { orbitals: d.orbitals });
                     DeclarationAddress::Orbital { file, index: d.index }
                 }
                 ReferenceDeclaration::Trait(d) => {
-                    let file = keys.key(&d.file, &d.orbitals);
+                    let file = keys.key(&d.file, &d.import);
                     files.entry(file.clone()).or_insert_with(|| ImportedFile { orbitals: d.orbitals });
                     DeclarationAddress::Trait { file, orbital: d.orbital, r#trait: d.index }
                 }
@@ -687,11 +687,12 @@ pub struct OrbitalDeclaration {
     orbitals: std::rc::Rc<Vec<Orbital>>,
     index: usize,
     file: PathBuf,
+    import: PathBuf,
 }
 
 impl OrbitalDeclaration {
-    pub(crate) fn new(orbitals: std::rc::Rc<Vec<Orbital>>, index: usize, file: PathBuf) -> Self {
-        Self { orbitals, index, file }
+    pub(crate) fn new(orbitals: std::rc::Rc<Vec<Orbital>>, index: usize, file: PathBuf, import: PathBuf) -> Self {
+        Self { orbitals, index, file, import }
     }
 
     pub fn orbital(&self) -> &Orbital {
@@ -699,7 +700,7 @@ impl OrbitalDeclaration {
     }
 
     pub fn shares_allocation_with(&self, other: &Self) -> bool {
-        std::rc::Rc::ptr_eq(&self.orbitals, &other.orbitals) && self.index == other.index
+        self.import == other.import && self.index == other.index
     }
 }
 
@@ -712,6 +713,7 @@ pub struct TraitDeclaration {
     orbital: usize,
     index: usize,
     file: PathBuf,
+    import: PathBuf,
 }
 
 impl TraitDeclaration {
@@ -721,8 +723,9 @@ impl TraitDeclaration {
         orbital: usize,
         index: usize,
         file: PathBuf,
+        import: PathBuf,
     ) -> Self {
-        Self { definition, orbitals, orbital, index, file }
+        Self { definition, orbitals, orbital, index, file, import }
     }
 
     pub fn definition(&self) -> &Arc<TraitDefinition> {
@@ -787,20 +790,20 @@ fn relative_file_key(root: &Path, file: &Path) -> String {
 
 struct FileKeys<'a> {
     root: &'a Path,
-    keys: Vec<(PathBuf, std::rc::Rc<Vec<Orbital>>, String)>,
+    keys: Vec<(PathBuf, PathBuf, String)>,
 }
 
 impl FileKeys<'_> {
     /// The key of the import `orbitals` came from: its path relative to the program's directory, with `#2`, `#3`, ...
     /// appended to the later allocations of a file imported under differing `config` (resolution order).
-    fn key(&mut self, file: &Path, orbitals: &std::rc::Rc<Vec<Orbital>>) -> String {
-        if let Some((_, _, key)) = self.keys.iter().find(|(_, o, _)| std::rc::Rc::ptr_eq(o, orbitals)) {
+    fn key(&mut self, file: &Path, import: &Path) -> String {
+        if let Some((_, _, key)) = self.keys.iter().find(|(_, i, _)| i == import) {
             return key.clone();
         }
         let base = relative_file_key(self.root, file);
         let same = self.keys.iter().filter(|(f, _, _)| f == file).count();
         let key = if same == 0 { base } else { format!("{base}#{}", same + 1) };
-        self.keys.push((file.to_path_buf(), std::rc::Rc::clone(orbitals), key.clone()));
+        self.keys.push((file.to_path_buf(), import.to_path_buf(), key.clone()));
         key
     }
 }
@@ -818,6 +821,8 @@ struct InlinedImport {
     loaded_files: HashSet<PathBuf>,
     reads: orbital_core_base::read_set::ReadSet,
     composed: std::rc::Rc<HashMap<String, Vec<(String, String)>>>,
+    qualified: context::QualifiedCache,
+    served: u32,
 }
 
 type ImportMemo = HashMap<PathBuf, InlinedImport>;
@@ -866,7 +871,15 @@ pub fn inline_schema_with_orbital_diagnostics(
 
 /// Every expression of `orbitals`' traits interned in the active scope: an import's traits specialized for two importers
 /// alike, or built apart by two rewrites, are held once.
+#[cfg(test)]
+thread_local! {
+    static SHARE_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static QUALIFICATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn share_orbitals(orbitals: &mut [Orbital]) {
+    #[cfg(test)]
+    SHARE_CALLS.with(|c| c.set(c.get() + 1));
     for orbital in orbitals.iter_mut() {
         for tref in orbital.traits.iter_mut() {
             if let TraitReference::Inline(td) = tref {
@@ -2631,15 +2644,23 @@ fn inline_orbital(
             }
             _ => loader.canonical(&loaded_source),
         };
-        let (inlined_orbitals, composed): (std::rc::Rc<Vec<Orbital>>, std::rc::Rc<HashMap<String, Vec<(String, String)>>>) =
-            if let Some(done) = imports.get(&import_key) {
+        let (inlined_orbitals, composed, qualified): (
+            std::rc::Rc<Vec<Orbital>>,
+            std::rc::Rc<HashMap<String, Vec<(String, String)>>>,
+            context::QualifiedCache,
+        ) =
+            if let Some(done) = imports.get_mut(&import_key) {
+                done.served += 1;
+                if done.served == 1 {
+                    share_orbitals(std::rc::Rc::make_mut(&mut done.orbitals).as_mut_slice());
+                }
                 recorder.extend(done.provenance.iter().cloned());
                 orbital_ref_diagnostics.extend(done.orbital_ref_diagnostics.iter().cloned());
                 uses_config_sites.extend(done.uses_config_sites.iter().cloned());
                 deferred_merges.extend(done.deferred_merges.iter().cloned());
                 loader.mark_loaded(&done.loaded_files);
                 done.reads.replay();
-                (std::rc::Rc::clone(&done.orbitals), std::rc::Rc::clone(&done.composed))
+                (std::rc::Rc::clone(&done.orbitals), std::rc::Rc::clone(&done.composed), done.qualified.clone())
             } else {
                 orbital_core_base::read_set::begin();
                 let loaded_import = match loader.load(&use_decl.from, source_path, chain) {
@@ -2747,15 +2768,15 @@ fn inline_orbital(
                 deferred_merges.extend(unlanded);
                 move_copy_merges_to_owners(&mut inlined_orbitals);
                 drop_shadowed_auxiliaries(&mut inlined_orbitals);
-                share_orbitals(&mut inlined_orbitals);
                 let inlined_orbitals = std::rc::Rc::new(inlined_orbitals);
                 let mut composed: HashMap<String, Vec<(String, String)>> = HashMap::new();
                 for (orbital_name, shell, final_name) in &references.composed_names[composed_mark..] {
                     composed.entry(orbital_name.clone()).or_default().push((shell.clone(), final_name.clone()));
                 }
                 let composed = std::rc::Rc::new(composed);
+                let qualified = context::QualifiedCache::default();
                 imports.insert(
-                    import_key,
+                    import_key.clone(),
                     InlinedImport {
                         orbitals: std::rc::Rc::clone(&inlined_orbitals),
                         provenance: recorder[marks.0..].to_vec(),
@@ -2765,9 +2786,11 @@ fn inline_orbital(
                         loaded_files,
                         reads,
                         composed: std::rc::Rc::clone(&composed),
+                        qualified: qualified.clone(),
+                        served: 0,
                     },
                 );
-                (inlined_orbitals, composed)
+                (inlined_orbitals, composed, qualified)
             };
 
         // The source label used in error messages is the `from` string from
@@ -2780,7 +2803,10 @@ fn inline_orbital(
             .get_mut(use_decl.alias.as_str())
             .expect("registered alias")
             .source_path = Some(loader.canonical(&loaded_source));
-        ctx.aliases.get_mut(use_decl.alias.as_str()).expect("registered alias").composed = composed;
+        let entry = ctx.aliases.get_mut(use_decl.alias.as_str()).expect("registered alias");
+        entry.composed = composed;
+        entry.qualified = qualified;
+        entry.import_key = Some(import_key);
     }
 
     // `orbital X = Alias.orbitals.Y { … }` — resolve AFTER every alias in
@@ -3437,7 +3463,9 @@ fn inline_orbital(
             if let Some(entry) = ctx.aliases.get(use_decl.alias.as_str()) {
                 for (index, spec) in entry.orbitals.iter().enumerate().filter(|(_, o)| o.is_spec()) {
                     obligations.extend(spec.expects.iter().flatten().cloned());
-                    if let (true, Some(file)) = (ctx.collect_references, entry.source_path.clone()) {
+                    if let (true, Some(file), Some(import)) =
+                        (ctx.collect_references, entry.source_path.clone(), entry.import_key.clone())
+                    {
                         ctx.reference_pairs.borrow_mut().push(ReferencePair {
                             kind: ReferenceKind::Spec,
                             alias: use_decl.alias.to_string(),
@@ -3451,6 +3479,7 @@ fn inline_orbital(
                                 std::rc::Rc::clone(&entry.orbitals),
                                 index,
                                 file,
+                                import,
                             )),
                         });
                     }
@@ -11701,5 +11730,60 @@ mod qualified_local_type_tests {
         let types = schema.orbitals[0].types.as_ref().expect("types");
         assert!(types.contains_key("Badge") && types.contains_key("AtomA::Badge"), "{:?}", types.keys());
         assert_eq!(types["Badge"].len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod import_cost_tests {
+    use super::*;
+
+    const UP: &str = r#"{ "name": "up", "version": "1.0.0", "orbitals": [{
+      "name": "DocOrbital",
+      "entity": { "name": "Doc", "persistence": "persistent", "collection": "docs", "fields": [{ "name": "id", "type": "string", "required": true }] },
+      "traits": [{ "name": "DocView", "linkedEntity": "Doc",
+        "stateMachine": { "states": [{ "name": "idle", "isInitial": true }], "events": [{ "key": "OPEN" }],
+          "transitions": [{ "from": "idle", "to": "idle", "event": "OPEN", "effects": [["render-ui", "main", { "type": "typography", "content": "x" }]] }] } }],
+      "pages": [{ "name": "DocPage", "path": "/docs", "traits": [{ "ref": "DocView" }] }]__TYPES__
+    }] }"#;
+
+    fn user(name: &str) -> String {
+        format!(
+            r#"{{ "name": "{name}", "uses": [{{ "from": "./upstream.orb", "as": "Up" }}],
+              "entity": "Up.orbitals.DocOrbital.entity", "traits": [],
+              "reference": {{ "ref": "Up.orbitals.DocOrbital" }} }}"#
+        )
+    }
+
+    /// (qualifications, share calls, final share passes excluded) of one resolve with `users` orbitals importing one file.
+    fn run(types: &str, users: usize) -> (usize, usize) {
+        let dir = tempfile::TempDir::new().expect("temp dir");
+        std::fs::write(dir.path().join("upstream.orb"), UP.replace("__TYPES__", types)).unwrap();
+        let orbitals: Vec<_> = (0..users).map(|i| user(&format!("U{i}"))).collect();
+        let path = dir.path().join("consumer.orb");
+        std::fs::write(&path, format!(r#"{{ "name": "c", "version": "1.0.0", "orbitals": [{}] }}"#, orbitals.join(","))).unwrap();
+        let mut schema = crate::phases::parse::parse_file(&path).expect("parses");
+        QUALIFICATIONS.with(|c| c.set(0));
+        SHARE_CALLS.with(|c| c.set(0));
+        inline_schema(&mut schema, &InlineConfig::default(), Some(&path)).expect("inlines");
+        (QUALIFICATIONS.with(|c| c.get()), SHARE_CALLS.with(|c| c.get()))
+    }
+
+    const TYPES: &str = r#", "types": { "Point": [{ "name": "x", "type": "number" }] }"#;
+
+    #[test]
+    fn an_import_is_qualified_once_however_many_orbitals_reference_it() {
+        assert_eq!(run(TYPES, 3).0, 1);
+        assert_eq!(run(TYPES, 1).0, 1);
+    }
+
+    #[test]
+    fn control_an_import_without_types_is_never_qualified() {
+        assert_eq!(run("", 3).0, 0);
+    }
+
+    #[test]
+    fn the_nested_share_runs_when_the_import_is_used_again_not_when_it_is_first_loaded() {
+        assert_eq!(run("", 1).1, 1, "only the final pass");
+        assert_eq!(run("", 3).1, 2, "the final pass and one nested share at the second use");
     }
 }

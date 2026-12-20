@@ -2048,6 +2048,11 @@ pub(crate) fn inline_traits(
                                                 entry.source_label.clone(),
                                             )
                                         })?;
+                                        let import = entry.import_key.clone().ok_or_else(|| {
+                                            InlineError::ReferenceFileUnknown(
+                                                entry.source_label.clone(),
+                                            )
+                                        })?;
                                         let (orbital, index) = entry
                                             .orbitals
                                             .iter()
@@ -2062,6 +2067,7 @@ pub(crate) fn inline_traits(
                                             orbital,
                                             index,
                                             file,
+                                            import,
                                         );
                                         ctx.reference_pairs.borrow_mut().push(
                                             super::ReferencePair {
