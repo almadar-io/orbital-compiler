@@ -572,6 +572,12 @@ struct InlineSessionState {
 }
 
 impl InlineSession {
+    /// The files the session's loader holds current (see [`crate::loader::ExternalOrbitalLoader::warm_files`]).
+    pub(crate) fn warm_files(&self, config: &LoaderConfig) -> crate::loader::WarmFiles {
+        let mut state = self.0.borrow_mut();
+        state.loader.get_or_insert_with(|| ExternalOrbitalLoader::new(config.clone())).warm_files()
+    }
+
     /// Gives the session's loader the files `export` loaded elsewhere (see [`crate::loader::prelower`]).
     pub(crate) fn adopt_loaded(&self, config: &LoaderConfig, export: crate::loader::LoaderExport) {
         let mut state = self.0.borrow_mut();

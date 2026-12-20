@@ -282,6 +282,10 @@ pub(crate) fn resolve_schema_with_inline(
     // schemas already carry a ledger and pass through untouched (zero churn).
     orbital_core_base::stamp::ensure_stamped(&mut schema);
 
+    let session = inline.session.clone().unwrap_or_default();
+    let inline = &inline::InlineConfig { session: Some(session), ..inline.clone() };
+    prelower_imports(&schema, inline, source_path);
+
     // Phase 2: Inline (resolve uses declarations — must happen before validation
     //           so that trait/entity/page references are present when checked).
     //           `inline_schema` runs the V4-W4 identity normalization internally
@@ -321,6 +325,20 @@ pub(crate) fn resolve_schema_with_inline(
         type_contract_version: orbital_core_base::schema::TYPE_CONTRACT_VERSION,
     });
     Ok(schema)
+}
+
+/// Lowers every file the program uses, and every file those use, on worker threads before the one resolve, so it finds
+/// them loaded (G-CROSS-633): a file many orbitals use is lowered once, whichever worker reaches it first.
+fn prelower_imports(schema: &OrbitalSchema, inline: &inline::InlineConfig, source_path: Option<&Path>) {
+    let Some(session) = inline.session.as_ref() else { return };
+    let mut imports: Vec<String> = Vec::new();
+    for use_decl in schema.orbitals.iter().flat_map(|o| o.uses.iter().flatten()) {
+        if !imports.iter().any(|import| import == use_decl.from.as_str()) {
+            imports.push(use_decl.from.to_string());
+        }
+    }
+    let export = crate::loader::prelower(&inline.loader_config, source_path, &imports, &session.warm_files(&inline.loader_config));
+    session.adopt_loaded(&inline.loader_config, export);
 }
 
 /// A raw callback body is lowered to the lambda its operator binds (core's `raw_callback_params`); the resolved

@@ -470,7 +470,6 @@ pub fn resolve_program_with_path(
     }
     let mut plan = join_lazy(&mut schema);
     let inline = program_inline(options);
-    prelower_lazy_imports(&schema, &plan, &inline, source_path);
     let mut schema = resolve_schema_with_inline(schema, options, &inline, source_path)?;
     tracing::info_span!(target: ns::COMPILER, "fold").in_scope(|| super::reflect::fold_program(&mut schema, &mut [], source_path))?;
     if options.split_pages {
@@ -482,23 +481,6 @@ pub fn resolve_program_with_path(
         Ok(lazy)
     })?;
     Ok((schema, lazy))
-}
-
-/// Lowers the files the lazy orbitals reference on worker threads before the program resolves, so its one resolve finds
-/// them loaded (G-CROSS-633): a file many pages use is lowered once, whichever worker reaches it first.
-fn prelower_lazy_imports(schema: &OrbitalSchema, plan: &[LazyPlan], inline: &super::inline::InlineConfig, source_path: Option<&Path>) {
-    let Some(session) = inline.session.as_ref() else { return };
-    let mut imports: Vec<String> = Vec::new();
-    for orbital in schema.orbitals.iter().filter(|o| plan.iter().any(|p| p.orbital == o.name)) {
-        let alias = reference_alias(orbital).unwrap_or_default();
-        for u in orbital.uses.iter().flatten().filter(|u| u.alias == alias) {
-            if !imports.iter().any(|import| import == u.from.as_str()) {
-                imports.push(u.from.to_string());
-            }
-        }
-    }
-    let export = crate::loader::prelower(&inline.loader_config, source_path, &imports);
-    session.adopt_loaded(&inline.loader_config, export);
 }
 
 /// The compiled path loads a lazily-used behavior through its route: every

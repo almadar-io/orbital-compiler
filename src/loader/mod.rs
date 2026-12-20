@@ -561,29 +561,104 @@ impl LoaderExport {
     }
 }
 
-/// Lowers `imports` (as written in a file at `from_path`) on worker threads, every worker with a loader of its own over
-/// one [`SharedLowered`], and returns everything they loaded. An import that fails to load is left for the program's own
-/// resolve to report.
-pub fn prelower(config: &LoaderConfig, from_path: Option<&Path>, imports: &[String]) -> LoaderExport {
-    if imports.len() < 2 {
+/// Files a loader already holds current: canonical path → (the file's source path, the `uses` it declares).
+pub type WarmFiles = HashMap<PathBuf, (PathBuf, Vec<String>)>;
+
+/// Lowers `imports` (as written in a file at `from_path`), and every `uses` of every file they lower, on worker threads,
+/// each distinct file once, every worker with a loader of its own over one [`SharedLowered`], and returns everything they
+/// loaded. A file that fails to locate or load is left for the program's own resolve to report.
+pub fn prelower(config: &LoaderConfig, from_path: Option<&Path>, imports: &[String], warm: &WarmFiles) -> LoaderExport {
+    prelower_with(config, from_path, imports, warm, &|_| {})
+}
+
+struct PrelowerQueue {
+    pending: std::collections::VecDeque<(String, Option<PathBuf>)>,
+    seen: HashSet<PathBuf>,
+    running: usize,
+}
+
+/// One taken item; dropping it (also on unwind) ends it, so a panicking worker never leaves the others waiting.
+struct Taken<'a> {
+    queue: &'a Mutex<PrelowerQueue>,
+    wake: &'a std::sync::Condvar,
+    nested: Vec<(String, Option<PathBuf>)>,
+}
+
+impl Drop for Taken<'_> {
+    fn drop(&mut self) {
+        let mut state = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+        state.running -= 1;
+        state.pending.extend(std::mem::take(&mut self.nested));
+        self.wake.notify_all();
+    }
+}
+
+fn prelower_with(
+    config: &LoaderConfig,
+    from_path: Option<&Path>,
+    imports: &[String],
+    warm: &WarmFiles,
+    setup: &(dyn Fn(&mut ExternalOrbitalLoader) + Sync),
+) -> LoaderExport {
+    let mut roots: Vec<&String> = Vec::new();
+    for import in imports {
+        if !roots.contains(&import) {
+            roots.push(import);
+        }
+    }
+    if roots.len() < 2 {
         return LoaderExport::default();
     }
-    let workers = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8).min(imports.len());
+    let workers = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let queue = Mutex::new(PrelowerQueue {
+        pending: roots.into_iter().map(|import| (import.clone(), from_path.map(Path::to_path_buf))).collect(),
+        seen: HashSet::new(),
+        running: 0,
+    });
+    let wake = std::sync::Condvar::new();
     let shared = SharedLowered::new();
-    let next = std::sync::atomic::AtomicUsize::new(0);
     let exports = Mutex::new(Vec::new());
     std::thread::scope(|scope| {
         for _ in 0..workers {
-            let (shared, next, exports) = (shared.clone(), &next, &exports);
+            let (shared, queue, wake, exports) = (shared.clone(), &queue, &wake, &exports);
             let spawned = std::thread::Builder::new().stack_size(64 * 1024 * 1024).spawn_scoped(scope, move || {
                 let mut loader = ExternalOrbitalLoader::new(config.clone());
+                setup(&mut loader);
                 loader.shared = Some(shared);
                 loop {
-                    let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    let Some(import) = imports.get(index) else { break };
-                    let _ = loader.load(import, from_path, &mut ImportChain::new());
+                    let (import, from) = {
+                        let mut state = queue.lock().unwrap_or_else(|e| e.into_inner());
+                        loop {
+                            if let Some(item) = state.pending.pop_front() {
+                                state.running += 1;
+                                break item;
+                            }
+                            if state.running == 0 {
+                                wake.notify_all();
+                                return exports.lock().unwrap_or_else(|e| e.into_inner()).push(loader.export());
+                            }
+                            state = wake.wait(state).unwrap_or_else(|e| e.into_inner());
+                        }
+                    };
+                    let mut taken = Taken { queue, wake, nested: Vec::new() };
+                    let nested = &mut taken.nested;
+                    if let Ok(file) = loader.locate(&import, from.as_deref()) {
+                        let first = queue.lock().unwrap_or_else(|e| e.into_inner()).seen.insert(file.clone());
+                        let canonical = loader.canonical(&file);
+                        if let Some((source, uses)) = warm.get(&canonical).filter(|_| first) {
+                            nested.extend(uses.iter().map(|from| (from.clone(), Some(source.clone()))));
+                        } else if first {
+                            if let Ok(loaded) = loader.load(&import, from.as_deref(), &mut ImportChain::new()) {
+                                for orbital in &loaded.schema.orbitals {
+                                    for use_decl in orbital.uses.iter().flatten() {
+                                        nested.push((use_decl.from.to_string(), Some(loaded.source_path.clone())));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    drop(taken);
                 }
-                exports.lock().unwrap_or_else(|e| e.into_inner()).push(loader.export());
             });
             if let Err(error) = spawned {
                 tracing::warn!(target: "compiler", "a prelowering worker did not start: {error}");
@@ -605,6 +680,19 @@ impl ExternalOrbitalLoader {
             reads: self.cache_reads,
             trait_origins: self.trait_origins.borrow().clone(),
         }
+    }
+
+    /// The files this loader holds whose reads are all still current: a prelower skips lowering them.
+    pub fn warm_files(&self) -> WarmFiles {
+        self.cache
+            .cache
+            .iter()
+            .filter(|(canonical, _)| self.cache_reads.get(*canonical).is_none_or(|reads| reads.is_current()))
+            .map(|(canonical, loaded)| {
+                let uses = loaded.schema.orbitals.iter().flat_map(|o| o.uses.iter().flatten()).map(|u| u.from.to_string()).collect();
+                (canonical.clone(), (loaded.source_path.clone(), uses))
+            })
+            .collect()
     }
 
     /// Takes the files `export` loaded that this loader has not loaded itself.
@@ -1502,6 +1590,113 @@ mod tests {
             assert_eq!(name, "Shared");
         }
         assert_eq!(LOWERED.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    // P-086 R3: every `uses` reachable from the imports is lowered once, however many files import it.
+    #[test]
+    fn prelower_lowers_each_reachable_file_once_and_matches_a_serial_load() {
+        static LOWERED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        fn lower(path: &Path, _: &mut ExternalOrbitalLoader, _: &mut ImportChain) -> Result<OrbitalSchema, String> {
+            LOWERED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let name = path.file_stem().unwrap().to_string_lossy().to_string();
+            let uses = match name.as_str() {
+                "a" | "b" => r#", "uses": [ { "from": "./leaf.lolo", "as": "Leaf" } ]"#,
+                _ => "",
+            };
+            let body = format!(r#"{{ "name": "{name}", "orbitals": [ {{ "name": "{name}"{uses}, "entity": {{ "name": "{name}State", "persistence": "runtime", "fields": [ {{ "name": "id", "type": "string", "required": true }} ] }}, "traits": [], "pages": [] }} ] }}"#);
+            Ok(from_json_str(&body).unwrap())
+        }
+        let dir = tempfile::tempdir().unwrap();
+        for file in ["a", "b", "leaf"] {
+            std::fs::write(dir.path().join(format!("{file}.lolo")), file).unwrap();
+        }
+        let config = LoaderConfig { base_path: dir.path().to_path_buf(), ..Default::default() };
+        let from = dir.path().join("app.orb");
+        let imports = vec!["./a.lolo".to_string(), "./b.lolo".to_string(), "./a.lolo".to_string()];
+        let setup = |loader: &mut ExternalOrbitalLoader| loader.source_lowerer_override = Some(lower);
+        let export = prelower_with(&config, Some(&from), &imports, &WarmFiles::new(), &setup);
+        assert_eq!(LOWERED.load(std::sync::atomic::Ordering::SeqCst), 3);
+        let mut adopted = ExternalOrbitalLoader::new(config.clone());
+        adopted.source_lowerer_override = Some(lower);
+        adopted.adopt(export);
+        let mut serial = ExternalOrbitalLoader::new(config);
+        serial.source_lowerer_override = Some(lower);
+        for import in ["./a.lolo", "./b.lolo", "./leaf.lolo"] {
+            let from = Some(from.as_path());
+            let before = LOWERED.load(std::sync::atomic::Ordering::SeqCst);
+            let a = adopted.load(import, from, &mut ImportChain::new()).unwrap().schema.clone();
+            assert_eq!(LOWERED.load(std::sync::atomic::Ordering::SeqCst), before, "{import} comes from the prelowered cache");
+            let b = serial.load(import, from, &mut ImportChain::new()).unwrap().schema.clone();
+            assert_eq!(serde_json::to_value(&a).unwrap(), serde_json::to_value(&b).unwrap());
+        }
+    }
+
+    #[test]
+    fn a_panic_while_lowering_one_file_fails_the_prelower_instead_of_hanging_it() {
+        fn lower(path: &Path, _: &mut ExternalOrbitalLoader, _: &mut ImportChain) -> Result<OrbitalSchema, String> {
+            panic!("lowering {} failed", path.display());
+        }
+        let dir = tempfile::tempdir().unwrap();
+        for file in ["a", "b"] {
+            std::fs::write(dir.path().join(format!("{file}.lolo")), file).unwrap();
+        }
+        let config = LoaderConfig { base_path: dir.path().to_path_buf(), ..Default::default() };
+        let from = dir.path().join("app.orb");
+        let imports = vec!["./a.lolo".to_string(), "./b.lolo".to_string()];
+        let (done, finished) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let setup = |loader: &mut ExternalOrbitalLoader| loader.source_lowerer_override = Some(lower);
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| prelower_with(&config, Some(&from), &imports, &WarmFiles::new(), &setup)));
+            let _ = done.send(outcome.is_err());
+        });
+        let panicked = finished.recv_timeout(std::time::Duration::from_secs(20)).expect("the prelower returned instead of hanging");
+        assert!(panicked, "the worker's panic reaches the caller");
+    }
+
+    #[test]
+    fn a_warm_prelower_lowers_nothing_and_an_edited_file_lowers_alone() {
+        static LOWERED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        fn lower(path: &Path, _: &mut ExternalOrbitalLoader, _: &mut ImportChain) -> Result<OrbitalSchema, String> {
+            orbital_core_base::read_set::note(path);
+            LOWERED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let name = path.file_stem().unwrap().to_string_lossy().to_string();
+            let uses = if name == "a" { r#", "uses": [ { "from": "./leaf.lolo", "as": "Leaf" } ]"# } else { "" };
+            let body = format!(r#"{{ "name": "{name}", "orbitals": [ {{ "name": "{name}"{uses}, "entity": {{ "name": "{name}State", "persistence": "runtime", "fields": [ {{ "name": "id", "type": "string", "required": true }} ] }}, "traits": [], "pages": [] }} ] }}"#);
+            Ok(from_json_str(&body).unwrap())
+        }
+        let dir = tempfile::tempdir().unwrap();
+        for file in ["a", "b", "leaf"] {
+            std::fs::write(dir.path().join(format!("{file}.lolo")), file).unwrap();
+        }
+        let config = LoaderConfig { base_path: dir.path().to_path_buf(), ..Default::default() };
+        let from = dir.path().join("app.orb");
+        let imports = vec!["./a.lolo".to_string(), "./b.lolo".to_string()];
+        let setup = |loader: &mut ExternalOrbitalLoader| loader.source_lowerer_override = Some(lower);
+        let mut session = ExternalOrbitalLoader::new(config.clone());
+        let count = || LOWERED.load(std::sync::atomic::Ordering::SeqCst);
+        session.adopt(prelower_with(&config, Some(&from), &imports, &session.warm_files(), &setup));
+        assert_eq!(count(), 3);
+        session.adopt(prelower_with(&config, Some(&from), &imports, &session.warm_files(), &setup));
+        assert_eq!(count(), 3, "a warm session lowers nothing");
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        std::fs::write(dir.path().join("leaf.lolo"), "leaf edited").unwrap();
+        let mut fresh = ExternalOrbitalLoader::new(config.clone());
+        fresh.adopt(prelower_with(&config, Some(&from), &imports, &session.warm_files(), &setup));
+        assert_eq!(count(), 4, "only the edited file lowers again");
+    }
+
+    #[test]
+    fn prelower_leaves_a_failing_import_for_the_resolve_to_report() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("ok.orb"), r#"{ "name": "Ok", "orbitals": [] }"#).unwrap();
+        std::fs::write(dir.path().join("bad.orb"), "not json").unwrap();
+        let config = LoaderConfig { base_path: dir.path().to_path_buf(), ..Default::default() };
+        let imports = vec!["./ok.orb".to_string(), "./bad.orb".to_string(), "./missing.orb".to_string()];
+        let mut loader = ExternalOrbitalLoader::new(config.clone());
+        loader.adopt(prelower(&config, Some(&dir.path().join("app.orb")), &imports, &WarmFiles::new()));
+        assert!(loader.load("./ok.orb", Some(&dir.path().join("app.orb")), &mut ImportChain::new()).is_ok());
+        assert!(loader.load("./bad.orb", Some(&dir.path().join("app.orb")), &mut ImportChain::new()).is_err());
+        assert!(loader.load("./missing.orb", Some(&dir.path().join("app.orb")), &mut ImportChain::new()).is_err());
     }
 
     #[test]

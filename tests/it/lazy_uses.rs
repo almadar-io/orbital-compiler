@@ -1218,3 +1218,62 @@ fn split_pages_still_refuses_an_eager_page_mounting_a_lazy_trait() {
     let err = resolve_program_with_path(parse_file(&s.path).expect("parses"), &split_pages_options(), Some(&s.path)).map(|_| ()).expect_err("refused");
     assert_eq!(inline_code(err), "ORB_LAZY_EAGER_REF");
 }
+
+// P-086 R3: every file a program uses is prelowered, nested ones too; a failure in one still surfaces as it always did.
+fn other_reference() -> String {
+    r#"{
+      "name": "BlogOther",
+      "uses": [ { "from": "./other.orb", "as": "O" } ],
+      "entity": "O.orbitals.Other.entity",
+      "traits": [],
+      "reference": { "ref": "O.orbitals.Other", "pages": { "/other": "/blog/other" } }
+    }"#
+    .to_string()
+}
+
+fn orbital_json(schema: &OrbitalSchema, name: &str) -> serde_json::Value {
+    let orbital = schema.orbitals.iter().find(|o| o.name == name).expect("orbital present");
+    serde_json::to_value(orbital).unwrap()
+}
+
+// Two distinct imports prelower on workers (post.orb among them); one import alone does not. The shared file's orbital is the same.
+#[test]
+fn a_prelowered_file_resolves_the_same_as_one_imported_alone() {
+    let two = site(&[blog(EAGER_USE, REMAP), other_reference()], true);
+    let dir = two.path.parent().unwrap();
+    std::fs::write(dir.join("other.orb"), POST.replace("Post", "Other").replace("\"/post\"", "\"/other\"")).unwrap();
+    let (with_prelower, _) = split(&two).expect("two imports resolve");
+    let one = site(&[blog(EAGER_USE, REMAP)], true);
+    let (alone, _) = split(&one).expect("one import resolves");
+    let text = |resolved: &OrbitalSchema, s: &Site| {
+        let dir = s.path.parent().unwrap();
+        orbital_json(resolved, "BlogWhy").to_string().replace(dir.canonicalize().unwrap().to_str().unwrap(), "<dir>").replace(dir.to_str().unwrap(), "<dir>")
+    };
+    assert_eq!(text(&with_prelower, &two), text(&alone, &one));
+}
+
+fn leaf_user(name: &str) -> String {
+    format!(
+        r#"{{ "name": "w", "version": "1.0.0", "orbitals": [ {{ "name": "{name}", "uses": [ {{ "from": "./leaf.orb", "as": "Leaf" }} ],
+      "entity": {{ "name": "{name}State", "persistence": "runtime", "fields": [ {{ "name": "id", "type": "string", "required": true }} ] }},
+      "traits": [], "pages": [] }} ] }}"#
+    )
+}
+
+// The importer's temp directory differs between the two sites, so it is replaced by `<dir>` in both messages; nothing else is changed.
+#[test]
+fn an_error_in_a_nested_import_surfaces_as_without_prelowering() {
+    let message = |uses: &str| {
+        let s = site(&[home(uses, "")], false);
+        let dir = s.path.parent().unwrap().to_path_buf();
+        std::fs::write(dir.join("a.orb"), leaf_user("AOrb")).unwrap();
+        std::fs::write(dir.join("b.orb"), leaf_user("BOrb")).unwrap();
+        let text = split(&s).expect_err("leaf is missing").to_string();
+        let canonical = dir.canonicalize().unwrap();
+        text.replace(canonical.to_str().unwrap(), "<dir>").replace(dir.to_str().unwrap(), "<dir>")
+    };
+    let prelowered = message(r#"{ "from": "./a.orb", "as": "A" }, { "from": "./b.orb", "as": "B" }"#);
+    let alone = message(r#"{ "from": "./a.orb", "as": "A" }"#);
+    assert!(prelowered.contains("leaf"), "{prelowered}");
+    assert_eq!(prelowered, alone);
+}
