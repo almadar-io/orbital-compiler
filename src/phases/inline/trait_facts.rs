@@ -32,6 +32,11 @@ impl TraitLinks {
         Self::with_siblings(td, trait_use(td).trait_refs)
     }
 
+    /// [`TraitLinks::of`] for a trait allocation: the siblings come from the shared `TraitUse`.
+    pub(crate) fn of_shared(td: &Arc<TraitDefinition>) -> Self {
+        Self::with_siblings(td, TraitUse::shared(td).trait_refs.clone())
+    }
+
     pub(crate) fn with_siblings(td: &TraitDefinition, siblings: Vec<String>) -> Self {
         let mut events = BTreeSet::new();
         if let Some(mut config) = td.config.clone() {
@@ -105,9 +110,20 @@ pub(crate) fn reset_builds() {
 
 impl TraitFacts {
     pub(crate) fn build(td: &TraitDefinition) -> Self {
+        Self::from_use(td, trait_use(td))
+    }
+
+    /// [`TraitFacts::build`] for a trait allocation: its `TraitUse` is the shared one.
+    pub(crate) fn build_shared(td: &Arc<TraitDefinition>) -> Self {
+        #[cfg(test)]
+        USE_BUILDS.with(|n| n.set(n.get() + 1));
+        Self::from_use(td, TraitUse::shared(td).as_ref().clone())
+    }
+
+    fn from_use(td: &TraitDefinition, view: TraitUse) -> Self {
         #[cfg(test)]
         BUILDS.with(|b| *b.borrow_mut().entry(td.name.clone()).or_default() += 1);
-        let TraitUse { entity_reads, entity_sets, trait_refs, entity_slots, .. } = trait_use(td);
+        let TraitUse { entity_reads, entity_sets, trait_refs, entity_slots, .. } = view;
         let mut referenced: HashSet<String> = entity_reads.into_keys().collect();
         referenced.extend(entity_sets.iter().cloned());
         let mut sites = Vec::new();
@@ -288,7 +304,7 @@ impl ImportTraitFacts {
         if let Some(facts) = self.by_ptr.borrow().get(&key) {
             return Rc::clone(facts);
         }
-        let facts = Rc::new(TraitFacts::build(td));
+        let facts = Rc::new(TraitFacts::build_shared(td));
         self.by_ptr.borrow_mut().insert(key, Rc::clone(&facts));
         facts
     }

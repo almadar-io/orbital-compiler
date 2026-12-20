@@ -9,12 +9,18 @@ use orbital_core_eval::type_scope::declared_types::DeclaredTypes;
 use orbital_core_base::ir::types::{DeclaredShape, OirType, ShapeError};
 use orbital_core_base::schema::types::PayloadField;
 use orbital_core_base::schema::{
-    EntityDefinition, OrbitalSchema, RewriteVisit, SExpression, TraitReference,
+    EntityDefinition, OrbitalSchema, RewriteVisit, SExpression, TraitDefinition, TraitReference,
 };
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
+#[cfg(test)]
+thread_local! {
+    static COMPUTED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// What recording rewrote in one trait: the transitions' and ticks' guards and effects.
+#[derive(Clone)]
 struct TraitShapes {
     orbital: usize,
     trait_at: usize,
@@ -45,6 +51,9 @@ pub fn record_declared_shapes(schema: &mut OrbitalSchema) -> Result<(), ShapeErr
         let mut recorded: Vec<TraitShapes> = Vec::new();
         let guaranteed = GuaranteedPayloads::new();
         let declared = DeclaredTypes::new(view);
+        // The shapes of a trait body depend only on the trait (its Arc), the program-wide inputs held above
+        // (entities, guaranteed payloads, declared types, the program) and the orbital's alias table.
+        let mut computed: HashMap<usize, Vec<(Arc<TraitDefinition>, Aliases, TraitShapes)>> = HashMap::new();
         for (i, orbital) in view.orbitals.iter().enumerate() {
             let mut aliases = view.types.clone().unwrap_or_default();
             aliases.extend(orbital.types.clone().unwrap_or_default());
@@ -52,6 +61,19 @@ pub fn record_declared_shapes(schema: &mut OrbitalSchema) -> Result<(), ShapeErr
                 let TraitReference::Inline(trait_def) = trait_ref else {
                     continue;
                 };
+                let key = Arc::as_ptr(trait_def) as usize;
+                let hit = computed
+                    .get(&key)
+                    .and_then(|held| held.iter().find(|(t, a, _)| Arc::ptr_eq(t, trait_def) && *a == aliases))
+                    .map(|(_, _, shapes)| TraitShapes { orbital: i, trait_at: j, ..shapes.clone() });
+                if let Some(out) = hit {
+                    if !out.transitions.is_empty() || !out.ticks.is_empty() {
+                        recorded.push(out);
+                    }
+                    continue;
+                }
+                #[cfg(test)]
+                COMPUTED.with(|c| c.set(c.get() + 1));
                 let scopes = TraitScopes::with_declared(view, trait_def, &entities, &guaranteed, &declared);
                 let mut out = TraitShapes {
                     orbital: i,
@@ -122,6 +144,10 @@ pub fn record_declared_shapes(schema: &mut OrbitalSchema) -> Result<(), ShapeErr
                         }
                     }
                 }
+                computed
+                    .entry(key)
+                    .or_default()
+                    .push((Arc::clone(trait_def), aliases.clone(), out.clone()));
                 if !out.transitions.is_empty() || !out.ticks.is_empty() {
                     recorded.push(out);
                 }
@@ -308,6 +334,39 @@ mod tests {
                 .expect("effects")[0],
         )
         .unwrap()
+    }
+
+    fn scan_effect() -> serde_json::Value {
+        json!(["set", "@entity.count", 1])
+    }
+
+    #[test]
+    fn declared_shapes_are_computed_once_per_trait_body() {
+        let mut schema = program(union_via(), scan_effect());
+        for n in 1..3 {
+            let mut copy = schema.orbitals[0].clone();
+            copy.name = format!("Copy{n}");
+            schema.orbitals.push(copy);
+        }
+        COMPUTED.with(|c| c.set(0));
+        record_declared_shapes(&mut schema).expect("shapes");
+        assert_eq!(COMPUTED.with(std::cell::Cell::get), 1);
+    }
+
+    #[test]
+    fn two_bodies_with_different_payloads_are_each_computed() {
+        let mut schema = program(union_via(), scan_effect());
+        let mut other = program(
+            json!({ "name": "via", "type": "string" }),
+            scan_effect(),
+        )
+        .orbitals
+        .remove(0);
+        other.name = "Other".to_string();
+        schema.orbitals.push(other);
+        COMPUTED.with(|c| c.set(0));
+        record_declared_shapes(&mut schema).expect("shapes");
+        assert_eq!(COMPUTED.with(std::cell::Cell::get), 2);
     }
 
     #[test]

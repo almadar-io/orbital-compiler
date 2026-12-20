@@ -64,7 +64,7 @@ impl EmbedGraph {
             };
 
             let children = match trait_ref {
-                TraitReference::Inline(td) => TraitUse::of(td).trait_refs,
+                TraitReference::Inline(td) => TraitUse::shared(td).trait_refs.clone(),
                 TraitReference::Reference { .. } => {
                     let mut view = TraitUse::empty();
                     for default in config.values().filter_map(|field| field.default.as_ref()) {
