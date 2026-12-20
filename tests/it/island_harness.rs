@@ -142,6 +142,7 @@ pub(crate) struct Native(orbital_core_tier::WasmtimeRunner);
 impl Native {
     pub(crate) fn of(island: &Island) -> Result<Self, String> {
         let spec = orbital_core_base::ir::step::island::IslandSpec {
+            table: orbital_core_base::language::registry::operator_table_identity().unwrap_or_default().to_string(),
             key: "island".to_string(),
             head: String::new(),
             arity: 0,

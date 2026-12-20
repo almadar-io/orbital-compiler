@@ -14,7 +14,7 @@ use orbital_core_eval::evaluator::context::BindingContextBuilder;
 use std::collections::BTreeMap;
 
 /// The kind of value an operator argument takes.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum Arg {
     /// An Int or a Number, tag known only at run time.
     Num,
@@ -28,6 +28,12 @@ enum Arg {
     Bool,
     /// A list of strings.
     StrList,
+    /// A list of anything else.
+    Items(Box<Arg>),
+    /// A value that is null half the time.
+    Opt(Box<Arg>),
+    /// A closed record, its fields in the order the registry declares them.
+    Record(Vec<(String, Arg)>),
 }
 
 /// The local reads of an expression typed by name: a number, or a list of numbers.
@@ -64,31 +70,45 @@ struct Case {
     module: orbital_core_base::ir::step::StepModule,
 }
 
-fn case(operator: &str, args: &[Arg]) -> Case {
-    let mut types = BTreeMap::new();
-    let mut operands = Vec::new();
-    for (i, arg) in args.iter().enumerate() {
-        let name = format!("a{i}");
-        let (ty, operand) = match arg {
-            Arg::Num => (OirType::Number, serde_json::json!(format!("@{name}"))),
-            Arg::Float => (OirType::Number, serde_json::json!(["+", format!("@{name}"), 0.5])),
-            Arg::List => (
-                OirType::Array { inner: Box::new(OirType::Number) },
-                serde_json::json!(format!("@{name}")),
-            ),
-            Arg::Str => (OirType::String, serde_json::json!(format!("@{name}"))),
-            Arg::Bool => (OirType::Boolean, serde_json::json!(format!("@{name}"))),
-            Arg::StrList => (
-                OirType::Array { inner: Box::new(OirType::String) },
-                serde_json::json!(format!("@{name}")),
-            ),
-        };
-        types.insert(name, ty);
-        operands.push(operand);
+/// The IR type of an argument kind, as the JSON the type reads from.
+fn type_json(arg: &Arg) -> serde_json::Value {
+    match arg {
+        Arg::Num | Arg::Float => serde_json::json!({"kind": "number"}),
+        Arg::List => serde_json::json!({"kind": "array", "inner": {"kind": "number"}}),
+        Arg::Str => serde_json::json!({"kind": "string"}),
+        Arg::Bool => serde_json::json!({"kind": "boolean"}),
+        Arg::StrList => serde_json::json!({"kind": "array", "inner": {"kind": "string"}}),
+        Arg::Items(of) => serde_json::json!({"kind": "array", "inner": type_json(of)}),
+        Arg::Opt(inner) => serde_json::json!({"kind": "optional", "inner": type_json(inner)}),
+        Arg::Record(fields) => serde_json::json!({
+            "kind": "struct",
+            "fields": fields.iter().map(|(name, kind)| serde_json::json!({"name": name, "fieldType": type_json(kind)})).collect::<Vec<_>>(),
+        }),
     }
+}
+
+fn case(operator: &str, args: &[Arg]) -> Case {
+    let operands: Vec<serde_json::Value> = args
+        .iter()
+        .enumerate()
+        .map(|(i, arg)| match arg {
+            Arg::Float => serde_json::json!(["+", format!("@a{i}"), 0.5]),
+            _ => serde_json::json!(format!("@a{i}")),
+        })
+        .collect();
     let mut call = vec![serde_json::json!(operator)];
     call.extend(operands);
     let source: SExpression = serde_json::from_value(serde_json::Value::Array(call)).expect("an expression");
+    case_of(source, args)
+}
+
+/// An expression over locals `a0, a1, ...` of the given kinds.
+fn case_of(source: SExpression, args: &[Arg]) -> Case {
+    let types: BTreeMap<String, OirType> = args
+        .iter()
+        .enumerate()
+        .map(|(i, arg)| (format!("a{i}"), serde_json::from_value(type_json(arg)).expect("a type")))
+        .collect();
     let lowered = orbital_compiler::phases::resolve::resolve_sexpr_standalone(&source).expect("lowers");
     let module = lower_step_typed(&lowered, &RootLayouts::default(), &table_mode, &orbital_core_eval::evaluator::operators::operand_read, &Locals(types)).expect("lowers to steps");
     let island = compile_island(&module, &|_| None);
@@ -97,7 +117,7 @@ fn case(operator: &str, args: &[Arg]) -> Case {
 
 const WORDS: [&str; 6] = ["", "a", "Héllo", "mixed Case", "مرحبا", "  pad  "];
 
-fn value_for(seed: &mut Seed, arg: Arg) -> Value {
+fn value_for(seed: &mut Seed, arg: &Arg) -> Value {
     match arg {
         Arg::Num | Arg::Float => match seed.below(6) {
             0 => Value::Int(seed.below(40) as i64 - 20),
@@ -113,6 +133,18 @@ fn value_for(seed: &mut Seed, arg: Arg) -> Value {
                 .map(|_| Value::String(WORDS[seed.below(WORDS.len() as u64) as usize].into()))
                 .collect::<Vec<_>>(),
         ),
+        Arg::Items(of) => Value::array((0..seed.below(4)).map(|_| value_for(seed, of)).collect::<Vec<_>>()),
+        Arg::Opt(inner) => match seed.below(2) {
+            0 => Value::Null,
+            _ => value_for(seed, inner),
+        },
+        Arg::Record(fields) => {
+            let mut map = orbital_core_base::value::value_map_with_capacity(fields.len());
+            for (name, kind) in fields {
+                map.insert(name.as_str().into(), value_for(seed, kind));
+            }
+            Value::object(map)
+        }
     }
 }
 
@@ -124,7 +156,7 @@ fn compare_rounds(operator: &str, args: &[Arg], source: &SExpression, island: &I
         let free: BTreeMap<String, Value> = args
             .iter()
             .enumerate()
-            .map(|(i, arg)| (format!("a{i}"), value_for(&mut seed, *arg)))
+            .map(|(i, arg)| (format!("a{i}"), value_for(&mut seed, arg)))
             .collect();
         let mut charged = None;
         let mut ctx = BindingContextBuilder::new();
@@ -166,7 +198,7 @@ fn differential(operator: &str, args: &[Arg]) {
 }
 
 /// The generator kind of a declared type; a type variable takes `var`, and `has_var` records that one was met.
-fn arg_kind(ty: &OperatorTypeRef, var: Arg, has_var: &mut bool) -> Result<Arg, String> {
+fn arg_kind(ty: &OperatorTypeRef, var: &Arg, has_var: &mut bool) -> Result<Arg, String> {
     match ty {
         OperatorTypeRef::Primitive(name) => match name.as_str() {
             "number" | "int" | "integer" => Ok(Arg::Num),
@@ -176,29 +208,52 @@ fn arg_kind(ty: &OperatorTypeRef, var: Arg, has_var: &mut bool) -> Result<Arg, S
         },
         OperatorTypeRef::Tagged(OperatorTypeRefKind::Var { .. }) => {
             *has_var = true;
-            Ok(var)
+            Ok(var.clone())
         }
         OperatorTypeRef::Tagged(OperatorTypeRefKind::Array { of }) => match arg_kind(of, var, has_var)? {
             Arg::Num => Ok(Arg::List),
             Arg::Str => Ok(Arg::StrList),
-            _ => Err("array of a non-number, non-string".to_string()),
+            other => Ok(Arg::Items(Box::new(other))),
         },
         OperatorTypeRef::Tagged(OperatorTypeRefKind::Union { of }) => {
             let present: Vec<&OperatorTypeRef> = of
                 .iter()
                 .filter(|t| !matches!(t, OperatorTypeRef::Primitive(n) if n == "null"))
                 .collect();
+            let nullable = present.len() < of.len();
             match present.as_slice() {
+                [only] if nullable => Ok(Arg::Opt(Box::new(arg_kind(only, var, has_var)?))),
                 [only] => arg_kind(only, var, has_var),
-                _ => Err("param type union".to_string()),
+                _ => Err(format!("union of {} types: the ABI has no tagged union form", present.len())),
             }
+        }
+        OperatorTypeRef::Tagged(OperatorTypeRefKind::Object { fields, open, optional }) => {
+            if *open == Some(true) || !optional.is_empty() || fields.is_empty() {
+                return Err("an open record, or one with optional fields".to_string());
+            }
+            let fields = fields
+                .iter()
+                .map(|(name, ty)| Ok((name.clone(), arg_kind(ty, var, has_var)?)))
+                .collect::<Result<Vec<_>, String>>()?;
+            Ok(Arg::Record(fields))
         }
         other => Err(format!("param type {}", other.kind_name())),
     }
 }
 
+fn params_of(op: &orbital_core_base::language::registry::EmbeddedOperator) -> String {
+    op.params
+        .iter()
+        .map(|p| match &p.ty {
+            OperatorTypeRef::Primitive(name) => format!("{}: {name}", p.name),
+            other => format!("{}: {}", p.name, other.kind_name()),
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 /// The argument kinds for `min_arity` operands; operands past the declared params repeat a trailing rest parameter.
-fn arg_kinds(op: &orbital_core_base::language::registry::EmbeddedOperator, var: Arg) -> Result<(Vec<Arg>, bool), String> {
+fn arg_kinds(op: &orbital_core_base::language::registry::EmbeddedOperator, var: &Arg) -> Result<(Vec<Arg>, bool), String> {
     let required = op.min_arity as usize;
     let mut has_var = false;
     let mut kinds = Vec::new();
@@ -227,20 +282,20 @@ fn every_operator_that_compiles_answers_what_the_walker_answers() {
             skipped += 1;
             continue;
         }
-        let (first, has_var) = match arg_kinds(op, Arg::Num) {
+        let (first, has_var) = match arg_kinds(op, &Arg::Num) {
             Ok(found) => found,
             Err(why) => {
-                println!("skipped {name}: {why}");
+                println!("skipped {name}({}): {why}", params_of(op));
                 skipped += 1;
                 continue;
             }
         };
         let mut runs = vec![first];
         if has_var {
-            match arg_kinds(op, Arg::Str) {
+            match arg_kinds(op, &Arg::Str) {
                 Ok((second, _)) => runs.push(second),
                 Err(why) => {
-                    println!("skipped {name}: {why}");
+                    println!("skipped {name}({}): {why}", params_of(op));
                     skipped += 1;
                     continue;
                 }
@@ -252,14 +307,14 @@ fn every_operator_that_compiles_answers_what_the_walker_answers() {
             let case = match built {
                 Ok(case) => case,
                 Err(_) => {
-                    println!("refused {name}: does not lower");
+                    println!("refused {name}({}): does not lower", params_of(op));
                     any_refused = true;
                     continue;
                 }
             };
             match &case.island {
                 Err(why) => {
-                    println!("refused {name}: {why}");
+                    println!("refused {name}({}): {why}", params_of(op));
                     any_refused = true;
                 }
                 Ok(island) => {
@@ -288,7 +343,7 @@ fn every_operator_that_compiles_answers_what_the_walker_answers() {
     }
     println!("compiled+matched {matched}, refused {refused}, skipped {skipped}");
     assert!(mismatches.is_empty(), "{mismatches:#?}");
-    assert!(matched >= 91, "only {matched} operators compiled and matched");
+    assert!(matched >= 97, "only {matched} operators compiled and matched");
 }
 
 #[test]
@@ -674,3 +729,235 @@ fn e6_bench_palette_loops_compiled() {
     bench_compiled("lab_pixels", expr, inputs);
 }
 
+
+struct BenchBuilt {
+    source: SExpression,
+    free: BTreeMap<String, Value>,
+    island: Island,
+    spec: orbital_core_base::ir::step::island::IslandSpec,
+}
+
+fn bench_build(expr: &serde_json::Value, inputs: &[(&'static str, serde_json::Value)]) -> BenchBuilt {
+    use orbital_core_base::json_value::from_json_value;
+    let free: BTreeMap<String, Value> = inputs.iter().map(|(k, v)| (k.to_string(), from_json_value(v).expect("a value"))).collect();
+    let types: BTreeMap<String, OirType> = inputs
+        .iter()
+        .map(|(k, v)| {
+            let ty = match v {
+                serde_json::Value::Array(_) => OirType::Array { inner: Box::new(OirType::Number) },
+                _ => OirType::Number,
+            };
+            (k.to_string(), ty)
+        })
+        .collect();
+    let source: SExpression = from_json_value(expr).expect("an expression");
+    let lowered = orbital_compiler::phases::resolve::resolve_sexpr_standalone(&source).expect("resolves");
+    let module = lower_step_typed(&lowered, &RootLayouts::default(), &table_mode, &orbital_core_eval::evaluator::operators::operand_read, &Locals(types)).expect("lowers");
+    let island = compile_island(&module, &|_| None).expect("compiles");
+    let spec = orbital_core_base::ir::step::island::IslandSpec {
+        table: orbital_core_base::language::registry::operator_table_identity().unwrap_or_default().to_string(),
+        key: "island".to_string(),
+        head: String::new(),
+        arity: 0,
+        inputs: island.inputs.clone(),
+        output: island.output.clone(),
+        wasm: island.wasm.clone(),
+        calls: island.calls.clone(),
+    };
+    BenchBuilt { source, free, island, spec }
+}
+
+fn bench_scalar(value: &Value) -> f64 {
+    match value {
+        Value::Number(x) => *x,
+        Value::Int(i) => *i as f64,
+        Value::Bool(b) => f64::from(u8::from(*b)),
+        _ => f64::NAN,
+    }
+}
+
+/// The walker's nanoseconds per step over a small palette loop, the unit the crossing overhead is divided by.
+fn bench_walker_ns_per_step() -> f64 {
+    let (expr, inputs) = bench_palette_assign(200, 8);
+    let built = bench_build(&expr, &inputs);
+    let steps = super::island_harness::walker_steps(&built.source, &built.free);
+    let mut ctx = BindingContextBuilder::new();
+    for (k, v) in &built.free {
+        ctx = ctx.local(k, v.clone());
+    }
+    let ctx = ctx.build();
+    let start = std::time::Instant::now();
+    for _ in 0..5 {
+        orbital_core_eval::evaluator::islands::walking(|| orbital_core_eval::evaluator::eval_expr(&built.source, &ctx)).expect("walks");
+    }
+    start.elapsed().as_nanos() as f64 / (5.0 * steps as f64)
+}
+
+#[test]
+#[ignore = "tool: times a trivial island per call, walked vs compiled, for TIER_BREAK_EVEN (P-086 E6 release measure)"]
+fn e6_bench_small_island_per_call() {
+    use orbital_core_eval::evaluator::islands::IslandRunner;
+    use serde_json::json;
+    const CALLS: u32 = 100_000;
+    let shapes = [
+        ("plus", json!(["+", "@a", 1])),
+        ("guard", json!(["and", [">", "@a", 0], ["<", "@a", 100]])),
+        ("arith5", json!(["+", ["*", "@a", 2], ["-", "@a", 3], ["/", "@a", 4], ["*", 1.5, "@a"]])),
+    ];
+    let ns_per_step = bench_walker_ns_per_step();
+    eprintln!("WALKER ns/step (palette loop) = {ns_per_step:.2}");
+    let mut worst_overhead = 0.0f64;
+    for (name, expr) in shapes {
+        let inputs = vec![("a", json!(50.5))];
+        let built = bench_build(&expr, &inputs);
+        let steps = super::island_harness::walker_steps(&built.source, &built.free);
+        let mut ctx = BindingContextBuilder::new();
+        for (k, v) in &built.free {
+            ctx = ctx.local(k, v.clone());
+        }
+        let ctx = ctx.build();
+        let start = std::time::Instant::now();
+        let mut walked_sum = 0.0;
+        let mut walked = Value::Null;
+        for _ in 0..CALLS {
+            walked = orbital_core_eval::evaluator::islands::walking(|| orbital_core_eval::evaluator::eval_expr(&built.source, &ctx)).expect("walks");
+            walked_sum += bench_scalar(&walked);
+        }
+        let walker_ns = start.elapsed().as_nanos() as f64 / f64::from(CALLS);
+
+        let runner = orbital_core_tier::WasmtimeRunner::new(&[built.spec.clone()]).expect("wasmtime runner");
+        let values: Vec<Value> = built.island.inputs.iter().map(|i| super::island_harness::input_value(&built.free, &i.root, &i.steps)).collect();
+        let pairs: Vec<(&Value, &_)> = values.iter().zip(built.island.inputs.iter().map(|i| &i.machine)).collect();
+        let bytes = orbital_core_base::ir::step::island::encode(&pairs).expect("encodes");
+        let answer_of = || {
+            let (memory, _) = runner.run("island", &bytes, i64::MAX as u64).expect("runs");
+            let at = u32::from_le_bytes(memory[orbital_core_base::ir::step::island::ANSWER as usize..orbital_core_base::ir::step::island::ANSWER as usize + 4].try_into().expect("a word"));
+            orbital_core_base::ir::step::island::decode(&memory, at, &built.island.output).expect("decodes")
+        };
+        let mut compiled = answer_of();
+        let start = std::time::Instant::now();
+        let mut compiled_sum = 0.0;
+        for _ in 0..CALLS {
+            compiled = answer_of();
+            compiled_sum += bench_scalar(&compiled);
+        }
+        let compiled_ns = start.elapsed().as_nanos() as f64 / f64::from(CALLS);
+        assert!(super::island_harness::same(&walked, &compiled), "{name}: walker {walked:?} != compiled {compiled:?}");
+        assert_eq!(walked_sum.to_bits(), compiled_sum.to_bits(), "{name}: checksum");
+        let overhead = compiled_ns - walker_ns;
+        worst_overhead = worst_overhead.max(compiled_ns);
+        eprintln!("SMALL {name}: steps/run={steps} walker={walker_ns:.0} ns/call compiled={compiled_ns:.0} ns/call diff(compiled-walker)={overhead:.0} ns checksum={walked_sum}");
+    }
+    eprintln!("BREAK-EVEN steps/run = crossing ns / walker ns-per-step = {:.1} (largest compiled ns/call {worst_overhead:.0} / {ns_per_step:.2}); this is TIER_BREAK_EVEN", worst_overhead / ns_per_step);
+}
+
+#[test]
+#[ignore = "tool: splits the lab_pixels island into encode, run, decode (P-086 E6 release measure)"]
+fn e6_bench_lab_pixels_split() {
+    use orbital_core_eval::evaluator::islands::IslandRunner;
+    let (expr, inputs) = bench_lab_pixels(20000);
+    let built = bench_build(&expr, &inputs);
+    let mut ctx = BindingContextBuilder::new();
+    for (k, v) in &built.free {
+        ctx = ctx.local(k, v.clone());
+    }
+    let ctx = ctx.build();
+    let walked = orbital_core_eval::evaluator::islands::walking(|| orbital_core_eval::evaluator::eval_expr(&built.source, &ctx)).expect("walks");
+    let runner = orbital_core_tier::WasmtimeRunner::new(&[built.spec.clone()]).expect("wasmtime runner");
+    let answer_at = orbital_core_base::ir::step::island::ANSWER as usize;
+    let one = || {
+        let t0 = std::time::Instant::now();
+        let values: Vec<Value> = built.island.inputs.iter().map(|i| super::island_harness::input_value(&built.free, &i.root, &i.steps)).collect();
+        let pairs: Vec<(&Value, &_)> = values.iter().zip(built.island.inputs.iter().map(|i| &i.machine)).collect();
+        let bytes = orbital_core_base::ir::step::island::encode(&pairs).expect("encodes");
+        let t1 = std::time::Instant::now();
+        let (memory, _) = runner.run("island", &bytes, i64::MAX as u64).expect("runs");
+        let t2 = std::time::Instant::now();
+        let at = u32::from_le_bytes(memory[answer_at..answer_at + 4].try_into().expect("a word"));
+        let value = orbital_core_base::ir::step::island::decode(&memory, at, &built.island.output).expect("decodes");
+        let t3 = std::time::Instant::now();
+        let ms = |a: std::time::Instant, b: std::time::Instant| b.duration_since(a).as_secs_f64() * 1000.0;
+        (value, ms(t0, t1), ms(t1, t2), ms(t2, t3))
+    };
+    let _ = one();
+    let mut rows: Vec<(f64, f64, f64)> = Vec::new();
+    let mut sum = 0.0;
+    for _ in 0..5 {
+        let (value, enc, run, dec) = one();
+        assert!(super::island_harness::same(&walked, &value), "lab_pixels: walker and compiled answers differ");
+        sum = bench_checksum(&value);
+        rows.push((enc, run, dec));
+    }
+    let median = |pick: fn(&(f64, f64, f64)) -> f64| {
+        let mut xs: Vec<f64> = rows.iter().map(pick).collect();
+        xs.sort_by(|a, b| a.total_cmp(b));
+        xs[2]
+    };
+    assert_eq!(bench_checksum(&walked).to_bits(), sum.to_bits(), "lab_pixels checksum");
+    eprintln!("LAB_PIXELS split: encode(3 lists of 20000)={:.2} ms run={:.2} ms decode={:.2} ms checksum={sum}", median(|r| r.0), median(|r| r.1), median(|r| r.2));
+}
+
+#[test]
+fn string_comparisons_compile_and_answer_what_the_walker_answers() {
+    for operator in ["=", "!=", "<", ">", "<=", ">="] {
+        differential(operator, &[Arg::Str, Arg::Str]);
+        let literal_right = serde_json::json!([operator, "@a0", "Héllo"]);
+        let literal_left = serde_json::json!([operator, "mixed Case", "@a0"]);
+        let both_literal = serde_json::json!([operator, "a", "mixed Case"]);
+        for source in [literal_right, literal_left, both_literal] {
+            let source: SExpression = serde_json::from_value(source).expect("an expression");
+            let case = case_of(source, &[Arg::Str]);
+            let island = case.island.unwrap_or_else(|why| panic!("{operator} of a string literal does not compile: {why}"));
+            assert!(!island.calls.is_empty(), "{operator} of strings is not called through the kernel");
+            if let Err(why) = compare_rounds(operator, &[Arg::Str], &case.source, &island) {
+                panic!("{why}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_string_literal_is_one_data_segment_entry_however_often_it_is_used() {
+    let source: SExpression = serde_json::from_value(serde_json::json!(["and", ["=", "@a0", "mixed Case"], ["!=", "@a0", "mixed Case"], ["<", "@a0", "mixed Case"]])).expect("an expression");
+    let island = case_of(source, &[Arg::Str]).island.expect("compiles");
+    let wasm = &island.wasm;
+    let found = wasm.windows(10).filter(|w| *w == b"mixed Case").count();
+    assert_eq!(found, 1, "the literal's bytes appear {found} times in the module");
+}
+
+#[test]
+fn callback_array_operators_compile_and_answer_what_the_walker_answers() {
+    let number_callbacks = [
+        serde_json::json!(["fn", "x", [">", "@x", 0]]),
+        serde_json::json!(["fn", ["x", "i"], ["<", "@i", 2]]),
+        serde_json::json!(["fn", ["x", "i"], ["and", [">", "@x", -10], ["<", "@i", 4]]]),
+        serde_json::json!(["fn", "x", false]),
+        serde_json::json!(["fn", "x", true]),
+    ];
+    let string_callbacks = [
+        serde_json::json!(["fn", "s", ["==", "@s", "a"]]),
+        serde_json::json!(["fn", ["s", "i"], [">", "@i", 1]]),
+        serde_json::json!(["fn", "s", false]),
+        serde_json::json!(["fn", "s", true]),
+    ];
+    let mut wrong = Vec::new();
+    for operator in ["array/filter", "array/count", "array/some", "array/every", "array/find", "array/findIndex", "array/reject"] {
+        for (kind, callbacks) in [(Arg::List, &number_callbacks[..]), (Arg::StrList, &string_callbacks[..])] {
+            for callback in callbacks {
+                let source: SExpression = serde_json::from_value(serde_json::json!([operator, "@a0", callback])).expect("an expression");
+                let case = case_of(source, std::slice::from_ref(&kind));
+                let island = match case.island {
+                    Ok(island) => island,
+                    Err(why) => {
+                        wrong.push(format!("{operator} {callback}: does not compile: {why}"));
+                        continue;
+                    }
+                };
+                if let Err(why) = compare_rounds(operator, std::slice::from_ref(&kind), &case.source, &island) {
+                    wrong.push(format!("{callback}: {why}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
