@@ -605,6 +605,65 @@ fn settle_fields() -> Vec<String> {
     }
 }
 
+/// The bare-crossing island `["+", "@a", 1]` over one number input, and its input bytes (41).
+fn plus_island() -> (orbital_core_base::ir::step::island::IslandSpec, Vec<u8>) {
+    use orbital_core_base::ir::expr::{OirBindingRoot, OirExpr};
+    use orbital_core_base::ir::step::lower::{table_mode, RootLayouts, StepTypes};
+    use orbital_core_base::ir::step::lower_step_typed;
+    use orbital_core_base::ir::OirType;
+
+    struct Number;
+    impl StepTypes for Number {
+        fn of(&self, node: &OirExpr) -> Option<OirType> {
+            match node {
+                OirExpr::Binding { binding }
+                    if binding.path.is_empty() && matches!(&binding.root, OirBindingRoot::Local(_)) =>
+                {
+                    Some(OirType::Number)
+                }
+                _ => None,
+            }
+        }
+        fn params(&self, _: &OirExpr) -> Option<Vec<Option<OirType>>> {
+            None
+        }
+    }
+
+    let source: orbital_core_base::schema::SExpression =
+        serde_json::from_value(serde_json::json!(["+", "@a", 1])).expect("an expression");
+    let lowered = orbital_compiler::phases::resolve::resolve_sexpr_standalone(&source).expect("lowers");
+    let module = lower_step_typed(
+        &lowered,
+        &RootLayouts::default(),
+        &table_mode,
+        &orbital_core_eval::evaluator::operators::operand_read,
+        &Number,
+    )
+    .expect("lowers to steps");
+    let island = orbital_compiler::island::compile_island(&module, &|_| None).expect("the plus compiles");
+    let free = BTreeMap::from([("a".to_string(), Value::Number(41.0))]);
+    let values: Vec<Value> = island
+        .inputs
+        .iter()
+        .map(|input| input_value(&free, &input.root, &input.steps))
+        .collect();
+    let pairs: Vec<(&Value, &_)> = values.iter().zip(island.inputs.iter().map(|input| &input.machine)).collect();
+    let bytes = encode(&pairs).expect("fits");
+    let spec = orbital_core_base::ir::step::island::IslandSpec {
+        key: orbital_core_base::schema::expression_fingerprint(&source).expect("hashes"),
+        head: "+".to_string(),
+        arity: 3,
+        inputs: island.inputs,
+        output: island.output,
+        wasm: island.wasm,
+        calls: island.calls,
+        table: orbital_core_base::language::registry::operator_table_identity()
+            .expect("an operator table")
+            .to_string(),
+    };
+    (spec, bytes)
+}
+
 #[test]
 #[ignore = "tool: writes the browser host fixture on demand"]
 fn write_the_browser_host_fixture() {
@@ -659,6 +718,10 @@ fn write_the_browser_host_fixture() {
         ("boxes", Value::array(vec![])),
     ]);
     trapping.insert("rigs".to_string(), Value::array(rigs));
+    let plus = plus_island();
+    let mut specs = specs;
+    specs.push(plus.0);
+    std::fs::write(dir.join("island-plus.bin"), plus.1).expect("writes");
     std::fs::write(
         dir.join("islands.json"),
         serde_json::to_string(&specs).expect("writes"),

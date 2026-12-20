@@ -359,6 +359,73 @@ fn arithmetic_answers_what_the_walker_answers() {
 }
 
 #[test]
+fn tagged_arithmetic_chains_inline_and_answer_what_the_walker_answers() {
+    let max = i64::MAX;
+    let min = i64::MIN;
+    let cases: Vec<(serde_json::Value, Vec<Arg>)> = vec![
+        (serde_json::json!(["+", "@a0", "@a1", "@a2", "@a3"]), vec![Arg::Num, Arg::Num, Arg::Num, Arg::Num]),
+        (serde_json::json!(["*", "@a0", "@a1", "@a2"]), vec![Arg::Num, Arg::Num, Arg::Num]),
+        (serde_json::json!(["-", ["-", "@a0", "@a1"], "@a2"]), vec![Arg::Num, Arg::Num, Arg::Num]),
+        (serde_json::json!(["+", ["+", "@a0", 0.5], "@a1", ["+", "@a2", 0.5]]), vec![Arg::Num, Arg::Num, Arg::Num]),
+        (serde_json::json!(["*", "@a0", ["+", "@a1", 0.5], "@a2"]), vec![Arg::Num, Arg::Num, Arg::Num]),
+        (serde_json::json!(["-", ["-", ["+", "@a0", 0.5], ["+", "@a1", 0.5]], "@a2"]), vec![Arg::Num, Arg::Num, Arg::Num]),
+        (serde_json::json!(["+", max, "@a0"]), vec![Arg::Num]),
+        (serde_json::json!(["+", "@a0", max, 1]), vec![Arg::Num]),
+        (serde_json::json!(["+", min, "@a0", "@a0"]), vec![Arg::Num]),
+        (serde_json::json!(["-", min, "@a0"]), vec![Arg::Num]),
+        (serde_json::json!(["-", ["-", max, "@a0"], "@a0"]), vec![Arg::Num]),
+        (serde_json::json!(["*", max, "@a0"]), vec![Arg::Num]),
+        (serde_json::json!(["*", min, "@a0"]), vec![Arg::Num]),
+        (serde_json::json!(["*", "@a0", "@a0", 4611686018427387904i64]), vec![Arg::Num]),
+        (serde_json::json!(["array/map", "@a0", ["fn", ["x", "i"], ["*", ["+", "@x", "@i"], ["default", ["array/nth", "@a0", "@i"], 1]]]]), vec![Arg::List]),
+        (serde_json::json!(["array/map", "@a0", ["fn", ["x", "i"], ["default", ["array/nth", "@a0", "@i"], 0]]]), vec![Arg::List]),
+        (serde_json::json!(["array/nth", "@a0", "@a1"]), vec![Arg::List, Arg::Num]),
+    ];
+    let mut wrong = Vec::new();
+    for (k, (source, args)) in cases.into_iter().enumerate() {
+        let source: SExpression = serde_json::from_value(source).expect("an expression");
+        let case = case_of(source, &args);
+        let island = case.island.unwrap_or_else(|why| panic!("case {k} does not compile: {why}"));
+        if let Err(why) = compare_rounds(&format!("chain {k}"), &args, &case.source, &island) {
+            wrong.push(why);
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn a_range_charges_the_walkers_steps_including_over_budget() {
+    let source: SExpression = serde_json::from_value(serde_json::json!(["array/range", ["+", "@a0", 0.5], ["+", "@a1", 0.5]])).expect("an expression");
+    let args = [Arg::Num, Arg::Num];
+    let case = case_of(source.clone(), &args);
+    let island = case.island.expect("compiles");
+    compare_rounds("range", &args, &source, &island).expect("answers what the walker answers");
+    let native = Native::of(&island).expect("wasmtime takes the island");
+    for (from, to) in [(0.0, 10.0), (-3.5, 4.0), (5.0, 2.0), (0.0, 0.0)] {
+        let free: BTreeMap<String, Value> = [("a0".to_string(), Value::Number(from)), ("a1".to_string(), Value::Number(to))].into();
+        let needs = walker_steps(&source, &free);
+        for left in [0, needs.saturating_sub(1), needs, needs + 5] {
+            let mut ctx = BindingContextBuilder::new();
+            for (name, value) in &free {
+                ctx = ctx.local(name, value.clone());
+            }
+            let ctx = ctx.build();
+            let unit = orbital_core_eval::evaluator::steps::enter(left, "Island", "TEST");
+            let walked = orbital_core_eval::evaluator::islands::walking(|| orbital_core_eval::evaluator::eval_expr(&source, &ctx));
+            let walker_used = unit.used();
+            let exceeded = unit.exceeded();
+            drop(unit);
+            let ran = native.run_within(&island, &free, left);
+            match (walked.is_ok(), ran) {
+                (true, Some(used)) => assert_eq!(used, walker_used, "range {from}..{to} with {left} steps"),
+                (false, None) => assert!(exceeded, "range {from}..{to} with {left} steps fails on its budget"),
+                (w, r) => panic!("range {from}..{to} with {left} steps: walker ok {w}, island {r:?}"),
+            }
+        }
+    }
+}
+
+#[test]
 fn comparisons_answer_what_the_walker_answers() {
     for operator in [">=", ">", "<=", "<"] {
         differential(operator, &[Arg::Num, Arg::Num]);

@@ -158,6 +158,15 @@ impl Native {
         self.run_counted(island, free).map(|(value, _)| value)
     }
 
+    /// The steps the island uses when it is given `left`, or `None` when it traps.
+    pub(crate) fn run_within(&self, island: &Island, free: &BTreeMap<String, Value>, left: u64) -> Option<u64> {
+        use orbital_core_eval::evaluator::islands::IslandRunner;
+        let values: Vec<Value> = island.inputs.iter().map(|input| input_value(free, &input.root, &input.steps)).collect();
+        let pairs: Vec<(&Value, &_)> = values.iter().zip(island.inputs.iter().map(|input| &input.machine)).collect();
+        let bytes = encode(&pairs)?;
+        self.0.run("island", &bytes, left).map(|(_, used)| used)
+    }
+
     pub(crate) fn run_counted(&self, island: &Island, free: &BTreeMap<String, Value>) -> Result<(Value, u64), String> {
         use orbital_core_eval::evaluator::islands::IslandRunner;
         let values: Vec<Value> = island.inputs.iter().map(|input| input_value(free, &input.root, &input.steps)).collect();
