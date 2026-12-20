@@ -359,13 +359,8 @@ fn rewrite_trait_refs_in_tree(node: &Value, renames: &HashMap<String, String>) -
 }
 
 fn rewrite_trait_ref_token(value: &str, renames: &HashMap<String, String>) -> String {
-    let Some(rest) = value.strip_prefix("@trait.") else {
-        return value.to_string();
-    };
-    let split_at = rest.find(['.', '[']);
-    let name = split_at.map_or(rest, |i| &rest[..i]);
-    match renames.get(name) {
-        Some(to) => format!("@trait.{to}{}", split_at.map_or("", |i| &rest[i..])),
+    match orbital_core_base::schema::trait_ref_parts(value).and_then(|(name, rest)| renames.get(name).map(|to| (to, rest))) {
+        Some((to, rest)) => format!("@trait.{to}{rest}"),
         None => value.to_string(),
     }
 }

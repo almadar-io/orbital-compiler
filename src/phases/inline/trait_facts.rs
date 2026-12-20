@@ -274,8 +274,9 @@ fn collect_sites(expr: &SExpression, linked_entity: Option<&str>, sites: &mut Ve
 }
 
 /// The facts of every trait of one import, extracted on first ask and keyed by the trait's allocation: two traits
-/// of one name never share an entry. The import's orbitals keep every keyed `Arc` alive; a rewrite of those
-/// orbitals moves the entries to the new allocations ([`ImportTraitFacts::moved`]).
+/// of one name never share an entry. The import's orbitals, held beside this cache in the same `InlinedImport`, keep
+/// every keyed allocation alive (holding the `Arc` here would make `share_orbitals`' `make_mut` copy every trait); a
+/// rewrite of those orbitals moves the entries to the new allocations ([`ImportTraitFacts::moved`]).
 #[derive(Default)]
 pub(crate) struct ImportTraitFacts {
     by_ptr: RefCell<HashMap<*const TraitDefinition, Rc<TraitFacts>>>,
@@ -292,8 +293,12 @@ impl ImportTraitFacts {
         facts
     }
 
-    /// A cache for orbitals rewritten in place of `old`, whose traits `old` and `new` list in the same order.
+    /// A cache for orbitals rewritten in place of `old`, whose traits `old` and `new` list in the same order; lists of
+    /// different lengths carry nothing over (each trait's facts are built again on first ask).
     pub(crate) fn moved(&self, old: &[*const TraitDefinition], new: &[*const TraitDefinition]) -> Self {
+        if old.len() != new.len() {
+            return Self::default();
+        }
         let by_ptr = self.by_ptr.borrow();
         let moved = old
             .iter()

@@ -344,7 +344,7 @@ pub(super) fn rewrite_trait_embed_tokens(
     trait_subs: &orbital_core_base::collections::IndexMap<String, String>,
 ) {
     let names_an_embed = |text: &str| {
-        text.strip_prefix("@trait.").is_some_and(|rest| trait_subs.contains_key(&rest[..rest.find(['.', '[']).unwrap_or(rest.len())]))
+        orbital_core_base::schema::trait_ref_name(text).is_some_and(|name| trait_subs.contains_key(name))
     };
     td.state_machine.edit_if(
         |machine| {
@@ -401,12 +401,8 @@ pub(super) fn rewrite_config_embed_tokens(
 fn rewrite_trait_embed_in_sexpr(expr: &mut SExpression, subs: &orbital_core_base::collections::IndexMap<String, String>) {
     match expr {
         SExpression::String(s) => {
-            if let Some(rest) = s.strip_prefix("@trait.") {
-                let split_at = rest.find(['.', '[']).unwrap_or(rest.len());
-                let (name, suffix) = rest.split_at(split_at);
-                if let Some(to) = subs.get(name) {
-                    *s = format!("@trait.{}{}", to, suffix).into();
-                }
+            if let Some(renamed) = orbital_core_base::schema::trait_ref_parts(s).and_then(|(name, suffix)| subs.get(name).map(|to| format!("@trait.{to}{suffix}"))) {
+                *s = renamed.into();
             }
         }
         SExpression::Array(items) => {
