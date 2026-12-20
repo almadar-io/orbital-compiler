@@ -298,18 +298,21 @@ pub(crate) fn resolve_schema_with_inline(
 
     // The theme presets the program references travel with it, so a runtime
     // with no installed `@almadar/core` (wasm, mobile) resolves its theme.
-    orbital_core_base::theme::carry_theme_definitions(
-        &mut schema,
-        orbital_core_base::theme::ThemePresets::installed(),
-    );
+    tracing::info_span!(target: ns::COMPILER, "shapes").in_scope(|| -> CompileResult<()> {
+        orbital_core_base::theme::carry_theme_definitions(
+            &mut schema,
+            orbital_core_base::theme::ThemePresets::installed(),
+        );
 
-    // The declared type of every `json/parse` / `as` shape naming a program alias, and the knob types that name aliases.
-    validation::effect::record_declared_shapes(&mut schema).map_err(ResolveError::from)?;
+        // The declared type of every `json/parse` / `as` shape naming a program alias, and the knob types that name aliases.
+        validation::effect::record_declared_shapes(&mut schema).map_err(ResolveError::from)?;
 
-    if let (Some(path), true) = (source_path, schema.locales.as_ref().is_some_and(|l| !l.is_empty())) {
-        let messages = messages::merged_catalogs(&schema, path.parent().unwrap_or(Path::new("."))).map_err(CompilerError::Catalog)?;
-        schema.messages = Some(messages);
-    }
+        if let (Some(path), true) = (source_path, schema.locales.as_ref().is_some_and(|l| !l.is_empty())) {
+            let messages = messages::merged_catalogs(&schema, path.parent().unwrap_or(Path::new("."))).map_err(CompilerError::Catalog)?;
+            schema.messages = Some(messages);
+        }
+        Ok(())
+    })?;
 
     tracing::info_span!(target: ns::COMPILER, "callbacks").in_scope(|| raw_callbacks_as_lambdas(&mut schema));
 

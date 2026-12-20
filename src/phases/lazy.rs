@@ -6,6 +6,7 @@
 use super::inline::InlineError;
 use super::{resolve_schema_with_inline, CompileResult, CompilerOptions};
 use orbital_core_base::schema::{EntityRef, LazyPage, LazyTrait, NonEmptyText, Orbital, OrbitalSchema, PageRef, TraitReference};
+use orbital_core_base::logging::ns;
 use std::path::Path;
 
 /// One `uses lazy` orbital of a program, recorded before the program resolves.
@@ -471,12 +472,15 @@ pub fn resolve_program_with_path(
     let inline = program_inline(options);
     prelower_lazy_imports(&schema, &plan, &inline, source_path);
     let mut schema = resolve_schema_with_inline(schema, options, &inline, source_path)?;
-    super::reflect::fold_program(&mut schema, &mut [], source_path)?;
+    tracing::info_span!(target: ns::COMPILER, "fold").in_scope(|| super::reflect::fold_program(&mut schema, &mut [], source_path))?;
     if options.split_pages {
         plan_page_parts(&schema, &mut plan);
     }
-    let mut lazy = split_resolved_lazy(&mut schema, &plan, options.split_pages)?;
-    store_lazy(&mut lazy, options, source_path);
+    let lazy = tracing::info_span!(target: ns::COMPILER, "lazy split").in_scope(|| -> CompileResult<Vec<ResolvedLazy>> {
+        let mut lazy = split_resolved_lazy(&mut schema, &plan, options.split_pages)?;
+        store_lazy(&mut lazy, options, source_path);
+        Ok(lazy)
+    })?;
     Ok((schema, lazy))
 }
 
