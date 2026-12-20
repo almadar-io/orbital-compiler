@@ -337,8 +337,85 @@ fn operators_called_through_the_kernel_answer_what_the_walker_answers() {
 
 #[test]
 fn generic_list_operators_called_through_the_kernel_answer_what_the_walker_answers() {
-    for operator in ["array/sum", "array/len", "array/first", "array/last", "array/reverse"] {
+    for operator in ["array/len", "array/first", "array/last", "array/reverse"] {
         differential(operator, &[Arg::List]);
+    }
+}
+
+/// One input of a lowered operator, run through the walker, wasmi and wasmtime; `may_trap` admits an island that
+/// traps where the walker answers (a signed-zero tie the walker leaves to the platform), which falls back to it.
+fn compare_input(
+    operator: &str,
+    source: &SExpression,
+    island: &Island,
+    native: &Native,
+    free: &BTreeMap<String, Value>,
+    may_trap: bool,
+) -> Result<(), String> {
+    let mut ctx = BindingContextBuilder::new();
+    for (name, value) in free {
+        ctx = ctx.local(name, value.clone());
+    }
+    let walked = orbital_core_eval::evaluator::islands::walking(|| orbital_core_eval::evaluator::eval_expr(source, &ctx.build())).map_err(|e| e.to_string());
+    let ran = run_counted(island, free);
+    let natively = native.run(island, free);
+    match (&walked, &ran) {
+        (Ok(w), Ok((r, steps))) if same(w, r) => {
+            let walked_steps = walker_steps(source, free);
+            if *steps != walked_steps {
+                return Err(format!("{operator} {free:?}: walker charges {walked_steps} steps, island {steps}"));
+            }
+        }
+        (Err(_), Err(_)) => {}
+        (Ok(_), Err(_)) if may_trap => return Ok(()),
+        _ => return Err(format!("{operator} {free:?}: walker {walked:?} island {ran:?}")),
+    }
+    match (&walked, &natively) {
+        (Ok(w), Ok(r)) if same(w, r) => Ok(()),
+        (Err(_), Err(_)) => Ok(()),
+        _ => Err(format!("{operator} {free:?}: walker {walked:?} wasmtime {natively:?}")),
+    }
+}
+
+#[test]
+fn numeric_list_folds_lower_in_place_and_answer_what_the_walker_answers() {
+    let num = Value::Number;
+    let int = Value::Int;
+    let inputs: Vec<(&str, Vec<Value>, bool)> = vec![
+        ("floats", vec![num(1.5), num(-2.25), num(3.0)], false),
+        ("ints", vec![int(3), int(-7), int(12)], false),
+        ("mixed", vec![int(3), num(2.5), int(-1)], false),
+        ("empty", vec![], false),
+        ("one int", vec![int(9)], false),
+        ("nan in the middle", vec![num(1.0), num(f64::NAN), num(3.0)], false),
+        ("only nan", vec![num(f64::NAN)], false),
+        ("nan with an int", vec![int(2), num(f64::NAN)], false),
+        ("float ties", vec![num(2.0), num(2.0), num(1.0)], false),
+        ("int ties", vec![int(4), int(4), int(1)], false),
+        ("int and equal float", vec![int(2), num(2.0)], false),
+        ("negative zero alone", vec![num(-0.0)], false),
+        ("negative zero then zero", vec![num(-0.0), num(0.0)], true),
+        ("zero then negative zero", vec![num(0.0), num(-0.0)], true),
+        ("int zero and negative zero", vec![int(0), num(-0.0)], true),
+        ("int sum overflow", vec![int(i64::MAX), int(1)], false),
+        ("int sum underflow", vec![int(i64::MIN), int(-1)], false),
+        ("int extremes", vec![int(i64::MAX), int(i64::MIN)], false),
+        ("big int with a float", vec![int(i64::MAX), num(1.0)], false),
+    ];
+    for operator in ["array/min", "array/max", "array/sum", "array/avg"] {
+        let case = case(operator, &[Arg::List]);
+        let island = case.island.unwrap_or_else(|why| panic!("{operator} does not compile: {why}"));
+        assert!(island.calls.is_empty(), "{operator} still calls the kernel: {:?}", island.calls);
+        let native = Native::of(&island).unwrap_or_else(|why| panic!("{operator}: wasmtime refuses the island: {why}"));
+        for (label, items, may_trap) in &inputs {
+            let free = BTreeMap::from([("a0".to_string(), Value::array(items.clone()))]);
+            if let Err(why) = compare_input(operator, &case.source, &island, &native, &free, *may_trap) {
+                panic!("{label}: {why}");
+            }
+        }
+        if let Err(why) = compare_rounds(operator, &[Arg::List], &case.source, &island) {
+            panic!("{why}");
+        }
     }
 }
 
