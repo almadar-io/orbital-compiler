@@ -14,7 +14,7 @@ use super::InlineError;
 use crate::phases::validation::config_type::config_declared_kind;
 use orbital_core_base::schema::{
     ConfigField, ConfigProvenanceRecord, EntityDefinition, EntityRef, FieldType, OrbitalSchema,
-    PayloadField, SExpression, SourceBehaviorMetadata, TraitDefinition, TraitReference,
+    PayloadField, SExpression, SourceBehaviorMetadata, TraitDefinition, TraitReference, TraitUse,
 };
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -1530,39 +1530,6 @@ fn substitute_nested_forwards(
     }
 }
 
-/// `@trait.<SiblingName>` into `out`. App atoms embed a curated variation as
-/// a sibling trait and reference it inside the main trait's render-ui as the
-/// literal `"@trait.SiblingView"`. The form is the full string equal to
-/// `@trait.<Name>` (no trailing path segment) — that's how a render node
-/// addresses a sibling trait's projected view.
-///
-/// Also the single owner of the `@trait.X`-collection contract for the
-/// lambda-splice pass (inline/splice.rs) and the shared-entity render-
-/// authority attribution (validation/entity_mutation.rs) — no second
-/// `@trait` walker exists.
-pub(crate) fn collect_sibling_trait_refs(expr: &SExpression, out: &mut HashSet<String>) {
-    match expr {
-        SExpression::String(s) => {
-            if let Some(name) = s.strip_prefix("@trait.") {
-                if !name.is_empty() && !name.contains('.') {
-                    out.insert(name.to_string());
-                }
-            }
-        }
-        SExpression::Array(items) => {
-            for item in items {
-                collect_sibling_trait_refs(item, out);
-            }
-        }
-        SExpression::Object(map) => {
-            for v in map.values() {
-                collect_sibling_trait_refs(v, out);
-            }
-        }
-        SExpression::Null | SExpression::Bool(_) | SExpression::Number(_) => {}
-    }
-}
-
 /// Scan a resolved trait's render trees (every SExpr inside transition effects
 /// + guards, and tick effects + guards) for `@trait.<Sibling>` references.
 ///
@@ -1597,34 +1564,7 @@ pub(crate) fn sibling_trait_refs_of(
     ctx: &InlineContext,
     host_routes: &HashSet<(String, String)>,
 ) -> Vec<(String, bool)> {
-    let mut out = HashSet::new();
-    for transition in &trait_def.state_machine.transitions {
-        if let Some(guard) = transition.guard.as_ref() {
-            collect_sibling_trait_refs(guard, &mut out);
-        }
-        if let Some(effects) = transition.effects.as_ref() {
-            for effect in effects {
-                collect_sibling_trait_refs(effect, &mut out);
-            }
-        }
-    }
-    if let Some(ticks) = trait_def.ticks.as_ref() {
-        for tick in ticks {
-            if let Some(guard) = tick.guard.as_ref() {
-                collect_sibling_trait_refs(guard, &mut out);
-            }
-            for effect in &tick.effects {
-                collect_sibling_trait_refs(effect, &mut out);
-            }
-        }
-    }
-    if let Some(config) = trait_def.config.as_ref() {
-        for field in config.values() {
-            if let Some(default) = field.default.as_ref() {
-                collect_sibling_trait_refs(default, &mut out);
-            }
-        }
-    }
+    let out: HashSet<String> = TraitUse::of(trait_def).trait_refs.into_iter().collect();
     use orbital_core_base::payload_check::{resolve_event_ref, EventTarget};
     let mut receivers: HashSet<String> = HashSet::new();
     let mut config_events = HashSet::new();

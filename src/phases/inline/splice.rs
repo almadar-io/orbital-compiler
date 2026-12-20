@@ -20,13 +20,12 @@
 //! Outside lambda scope, references are left untouched (normal trait
 //! composition + render-authority attribution).
 
-use super::r#trait::collect_sibling_trait_refs;
 use std::sync::Arc;
 use super::rewrite::trait_ref_name;
 use super::InlineError;
 use crate::phases::validation::render_ui::is_render_ui_effect;
 use orbital_core_base::schema::{
-    ConfigField, EmitDefinition, Orbital, PageRef, SExpression, StringOrArray, TraitDefinition, TraitReference,
+    ConfigField, EmitDefinition, Orbital, PageRef, SExpression, StringOrArray, TraitDefinition, TraitReference, TraitUse,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -499,27 +498,7 @@ fn remove_consumed_wrappers(orbital: &mut Orbital, spliced: &HashSet<String>) ->
         let mut still_referenced: HashSet<String> = HashSet::new();
         for tr in &orbital.traits {
             if let TraitReference::Inline(td) = tr {
-                for transition in &td.state_machine.transitions {
-                    if let Some(guard) = &transition.guard {
-                        collect_sibling_trait_refs(guard, &mut still_referenced);
-                    }
-                    for effect in transition.effects.iter().flatten() {
-                        collect_sibling_trait_refs(effect, &mut still_referenced);
-                    }
-                }
-                for tick in td.ticks.iter().flatten() {
-                    if let Some(guard) = &tick.guard {
-                        collect_sibling_trait_refs(guard, &mut still_referenced);
-                    }
-                    for effect in &tick.effects {
-                        collect_sibling_trait_refs(effect, &mut still_referenced);
-                    }
-                }
-                for field in td.config.iter().flat_map(|c| c.values()) {
-                    if let Some(default) = &field.default {
-                        collect_sibling_trait_refs(default, &mut still_referenced);
-                    }
-                }
+                still_referenced.extend(TraitUse::of(td).trait_refs);
             }
         }
 

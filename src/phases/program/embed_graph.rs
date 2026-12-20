@@ -31,9 +31,7 @@
 //! its own yet — every transition's guard + effects and every tick's guard +
 //! effects.
 
-use orbital_core_base::schema::{
-    collect_state_machine_trait_tokens, collect_trait_tokens, ConfigField, TraitReference,
-};
+use orbital_core_base::schema::{ConfigField, TraitReference, TraitUse};
 use std::collections::{HashMap, HashSet};
 
 pub(crate) struct EmbedGraph {
@@ -65,15 +63,16 @@ impl EmbedGraph {
                 TraitReference::Reference { name: None, .. } => continue,
             };
 
-            let mut children: HashSet<String> = HashSet::new();
-            for field in config.values() {
-                if let Some(default) = field.default.as_ref() {
-                    collect_trait_tokens(default, &mut children);
+            let children = match trait_ref {
+                TraitReference::Inline(td) => TraitUse::of(td).trait_refs,
+                TraitReference::Reference { .. } => {
+                    let mut view = TraitUse::empty();
+                    for default in config.values().filter_map(|field| field.default.as_ref()) {
+                        view.visit(default, "CONFIG_DEFAULT");
+                    }
+                    view.trait_refs
                 }
-            }
-            if let TraitReference::Inline(td) = trait_ref {
-                collect_state_machine_trait_tokens(td, &mut children);
-            }
+            };
             for child in children {
                 if child != name {
                     referrers.entry(child).or_default().push(name.to_string());

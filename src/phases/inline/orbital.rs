@@ -17,7 +17,6 @@
 //! and `rewrite_entity_field_paths` (`@entity.<field>` tokens, the `fields
 //! {}` override surface).
 
-use super::collect_sibling_trait_refs;
 use std::sync::Arc;
 use super::context::{parse_reference, InlineContext, ParsedReference};
 use super::identity_normalize::{rewrite_config_embed_tokens, rewrite_trait_embed_tokens};
@@ -36,7 +35,7 @@ use super::InlineError;
 use crate::phases::validation::user_identity::{identity_entities_of, vocabulary};
 use orbital_core_base::schema::{
     ConfigField, EntityDefinition, EntityRef, ExpectDeclaration, FieldDefinition, ListenSource, Orbital,
-    OrbitalRefObject, PageRef, Persistence, SExpression, TraitDefinition, TraitReference,
+    OrbitalRefObject, PageRef, Persistence, SExpression, TraitDefinition, TraitReference, TraitUse,
 };
 pub(crate) use orbital_core_eval::type_scope::trait_scopes::expected_entity_shape;
 use std::collections::{HashMap, HashSet};
@@ -187,7 +186,7 @@ fn reopen_forwards_of_embedded_traits(
         let mut frontier: Vec<String> = vec![owner.clone()];
         while let Some(name) = frontier.pop() {
             let Some(td) = kept.iter().find(|td| td.name == name) else { continue };
-            for child in embedded_trait_refs_of(td) {
+            for child in TraitUse::of(td).trait_refs {
                 if child != *owner && reached.insert(child.clone()) {
                     frontier.push(child);
                 }
@@ -692,7 +691,7 @@ pub(crate) fn resolve_orbital_reference(
             .traits
             .iter()
             .filter_map(|tr| match tr {
-                TraitReference::Inline(td) => Some(embedded_trait_refs_of(td)),
+                TraitReference::Inline(td) => Some(TraitUse::of(td).trait_refs),
                 _ => None,
             })
             .flatten()
@@ -706,7 +705,7 @@ pub(crate) fn resolve_orbital_reference(
                 let TraitReference::Inline(td) = tr else {
                     continue;
                 };
-                for child in embedded_trait_refs_of(td) {
+                for child in TraitUse::of(td).trait_refs {
                     embedders.entry(child).or_default().push(td.name.clone());
                 }
             }
@@ -905,7 +904,7 @@ pub(crate) fn resolve_orbital_reference(
             .get(&td.name)
             .cloned()
             .unwrap_or_else(|| td.name.clone());
-        for child in embedded_trait_refs_of(td) {
+        for child in TraitUse::of(td).trait_refs {
             if let Some(child_final) = subs.get(&child) {
                 embedders_of
                     .entry(child_final.clone())
@@ -2345,7 +2344,7 @@ pub(crate) fn only_closure(upstream: &Orbital, only: &[String]) -> HashSet<Strin
             if !keep.contains(&td.name) {
                 continue;
             }
-            for child in embedded_trait_refs_of(td) {
+            for child in TraitUse::of(td).trait_refs {
                 grew |= keep.insert(child);
             }
         }
@@ -2353,43 +2352,6 @@ pub(crate) fn only_closure(upstream: &Orbital, only: &[String]) -> HashSet<Strin
             return keep;
         }
     }
-}
-
-/// `@trait.<Sibling>` refs a trait carries, scanned across the same surface
-/// `collect_sibling_trait_refs`'s private wrapper (`trait.rs`'s
-/// `sibling_trait_refs_of`) does: transition guards/effects, tick
-/// guards/effects, and config-field defaults (`std-browse`'s
-/// `bodyContent`-shaped knobs can carry an embed inside their default tree).
-fn embedded_trait_refs_of(td: &TraitDefinition) -> HashSet<String> {
-    let mut out = HashSet::new();
-    for t in &td.state_machine.transitions {
-        if let Some(guard) = t.guard.as_ref() {
-            collect_sibling_trait_refs(guard, &mut out);
-        }
-        if let Some(effects) = t.effects.as_ref() {
-            for e in effects {
-                collect_sibling_trait_refs(e, &mut out);
-            }
-        }
-    }
-    if let Some(ticks) = td.ticks.as_ref() {
-        for tick in ticks {
-            if let Some(guard) = tick.guard.as_ref() {
-                collect_sibling_trait_refs(guard, &mut out);
-            }
-            for e in &tick.effects {
-                collect_sibling_trait_refs(e, &mut out);
-            }
-        }
-    }
-    if let Some(cfg) = td.config.as_ref() {
-        for field in cfg.values() {
-            if let Some(default) = field.default.as_ref() {
-                collect_sibling_trait_refs(default, &mut out);
-            }
-        }
-    }
-    out
 }
 
 /// Rename every entity NAME in `entity_subs` (old → new) across a trait's

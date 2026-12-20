@@ -53,12 +53,7 @@ use entity::{
 };
 use page::inline_pages;
 use r#trait::{alias_kept_entities, inline_traits};
-// Re-exported at the `inline` namespace so validation passes (e.g.
-// `validation::entity_mutation`) can reach it as
-// `crate::phases::inline::collect_sibling_trait_refs`. The fn lives in the
-// private `r#trait` submodule as `pub(crate)`; without this re-export the path
-// is E0425 (latent — surfaces whenever orbital-compiler recompiles).
-pub(crate) use r#trait::{collect_sibling_trait_refs, sibling_trait_refs_of};
+pub(crate) use r#trait::sibling_trait_refs_of;
 // Diagnostics collected while resolving `orbital X = Alias.orbitals.Y { … }`
 // references — re-exported so `phases::validation` (W4-R) can name them.
 use orbital::{
