@@ -155,6 +155,7 @@ pub(crate) fn validate_dispatch_residence(
                     format!("{path}.stateMachine.transitions[{i}]"),
                     t.event.as_str(),
                     t.effects.as_deref().unwrap_or_default(),
+                    None,
                 )
             })
             .chain(trait_def.ticks.iter().flatten().enumerate().map(|(i, t)| {
@@ -162,9 +163,10 @@ pub(crate) fn validate_dispatch_residence(
                     format!("{path}.ticks[{i}]"),
                     t.name.as_str(),
                     t.effects.as_slice(),
+                    Some(t.background),
                 )
             }));
-        for (at, event, effects) in arms {
+        for (at, event, effects, tick_background) in arms {
             let touches = effects.iter().try_fold(
                 BTreeSet::from([orbital_core_base::runs_on::LegTouch::NONE]),
                 |acc, e| {
@@ -185,6 +187,20 @@ pub(crate) fn validate_dispatch_residence(
                     continue;
                 }
             };
+            if let Some(background) = tick_background {
+                if orbital_core_base::dispatch_mode::tick_runs_on_client(background, trait_def.dispatch)
+                    && touches.iter().any(|t| t.server_work)
+                {
+                    result.add_error(ValidationError::error(
+                        ErrorCode::ClientTickServerEffect,
+                        &at,
+                        format!(
+                            "the tick {event} of {} runs in the browser and reaches server work; mark it [background] or move the server work behind an emit",
+                            trait_def.name
+                        ),
+                    ));
+                }
+            }
             if touches.iter().any(|t| t.is_mixed()) {
                 result.add_error(ValidationError::error(
                     ErrorCode::DispatchMixedResidence,

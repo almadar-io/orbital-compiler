@@ -369,3 +369,46 @@ fn control_an_all_browser_arm_an_all_server_arm_and_alternative_branches_are_cle
         assert!(!mixed(&validate(effects, saved_payload())));
     }
 }
+
+fn validate_tick(dispatch: Option<&str>, background: bool) -> ValidationResult {
+    let mut tr = json!({
+        "name": "Ticker", "linkedEntity": "Row",
+        "ticks": [{ "name": "beat", "interval": 1000, "runsInBackground": background, "effects": [["persist", "create", "Row", { "id": "r" }]] }],
+        "stateMachine": {
+            "states": [{ "name": "idle", "isInitial": true }],
+            "events": [{ "key": "INIT" }],
+            "transitions": [{ "from": "idle", "to": "idle", "event": "INIT", "effects": [] }]
+        }
+    });
+    if let Some(d) = dispatch {
+        tr["dispatch"] = json!(d);
+    }
+    let schema = json!({
+        "name": "fixture", "version": "1.0.0",
+        "orbitals": [{ "name": "Rows", "entity": row(), "auxiliaryEntities": [draft()], "traits": [tr], "pages": [] }]
+    });
+    let schema: OrbitalSchema = from_json_value(&schema).expect("schema");
+    validate_comprehensive_without_services(&schema)
+}
+
+fn client_tick_refused(r: &ValidationResult) -> bool {
+    r.errors.iter().any(|e| e.code == ErrorCode::ClientTickServerEffect)
+}
+
+#[test]
+fn a_browser_run_tick_reaching_server_work_is_refused() {
+    let r = validate_tick(Some("client"), false);
+    assert!(client_tick_refused(&r), "{:?}", codes(&r));
+}
+
+#[test]
+fn control_a_background_tick_reaching_server_work_is_not_refused() {
+    let r = validate_tick(Some("client"), true);
+    assert!(!client_tick_refused(&r), "{:?}", codes(&r));
+}
+
+#[test]
+fn control_a_server_trait_tick_reaching_server_work_is_not_refused() {
+    let r = validate_tick(None, false);
+    assert!(!client_tick_refused(&r), "{:?}", codes(&r));
+}

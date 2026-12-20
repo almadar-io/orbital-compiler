@@ -145,6 +145,8 @@ pub enum ErrorCode {
     PersistBatchOpsNotArray,
     /// one dispatch's delegated effects reach browser-stored rows and server work
     DispatchMixedResidence,
+    /// a browser-run tick reaches server work
+    ClientTickServerEffect,
     /// the installed language data cannot answer a lookup the validated program needs
     LanguageDataFault,
     /// Multiple render_ui effects targeting same slot
@@ -423,6 +425,7 @@ impl ErrorCode {
             ErrorCode::TabRequestRefused => "ORB_TAB_REQUEST_REFUSED",
             ErrorCode::PersistBatchOpsNotArray => "ORB_PERSIST_BATCH_OPS_NOT_ARRAY",
             ErrorCode::DispatchMixedResidence => "ORB_X_DISPATCH_MIXED_RESIDENCE",
+            ErrorCode::ClientTickServerEffect => "ORB_X_CLIENT_TICK_SERVER_EFFECT",
             ErrorCode::LanguageDataFault => "ORB_LANGUAGE_DATA_FAULT",
             ErrorCode::EffectSlotConflict => "ORB_EFF_SLOT_CONFLICT",
             ErrorCode::HeadUnknown => "ORB_LOAD_HEAD_UNKNOWN",
@@ -555,6 +558,7 @@ impl ErrorCode {
             | ErrorCode::EffectNotifyRetired
             | ErrorCode::PersistBatchOpsNotArray
             | ErrorCode::DispatchMixedResidence
+            | ErrorCode::ClientTickServerEffect
             | ErrorCode::LanguageDataFault
             | ErrorCode::EffectSlotConflict
             | ErrorCode::HeadUnknown
