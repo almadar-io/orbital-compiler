@@ -10,11 +10,6 @@ Every open gap this repo owns lives here. This file is the source of truth; the 
 - **G-ORBITAL-COMPILER-034** [architectural] — The lint input lowers an atom with its config defaults substituted into effects (`(when @config.split ..)` reaches the fold as `(when false ..)`), so the fold cannot tell knob-gated code from a hand-written constant-false branch: any folded-off branch in a trait with knobs is deadByConfig and deadAlways fires only in knob-free traits, so G-STD-656's ruling ("never reachable under any knob value, reported once against the atom") is not implemented. Owners: orbital-compiler (the lint index must carry the un-substituted condition) and almadar-std std-orb-fired-events. Reproduce: a trait with a knob-gated emit and a hand-written `(when false ..)`; `orb-dev lint event-wiring`. Prevention rung: (2) `orb validate` (the lint index fact).
   Severity: medium. Root cause: one-off. Evidence: finding. Validate-preventable: yes (orb validate rule).
 
-- **G-ORBITAL-COMPILER-040** [architectural] — A trait-reference `fields { old: new }` rename leaves the old field name in listen guards, listen payloadMapping and `field @entity` knob defaults, and an alias entity rename leaves the old entity in propositions, payload entity types and entity-typed knob defaults: the per-use override path renames fewer positions than base `rewrite_entity_fields_in_trait` / `rename_entities_in_trait` (two rename routines for one fact). Owner orbital-compiler + orbital-core-eval (link/overrides.rs). Reproduce: an atom whose listen guard reads `@entity.status`, used as `trait T = A.traits.X { fields { status: state } }`: the compiled guard still reads `@entity.status`. Prevention rung: (1) type system — knob defaults now rename by declared `field @entity` (owner 12-21); (2) one rename routine so the paths cannot differ.
-  Severity: high.
-  Root cause: one-off.
-  Evidence: finding.
-  Validate-preventable: no.
 
 Next code: `G-ORBITAL-COMPILER-041`
 
