@@ -83,6 +83,9 @@ pub enum CompilerError {
     #[error("IO error: {0}")]
     Io(#[from] std::io::Error),
 
+    #[error("Instantiate error: {0}")]
+    Instantiate(#[from] orbital_core_base::schema::instantiate::InstantiateError),
+
     #[error("Reflection error: {0}")]
     Reflection(String),
 
@@ -319,6 +322,8 @@ pub(crate) fn resolve_schema_with_inline(
     })?;
 
     tracing::info_span!(target: ns::COMPILER, "callbacks").in_scope(|| raw_callbacks_as_lambdas(&mut schema));
+
+    tracing::info_span!(target: ns::COMPILER, "share").in_scope(|| orbital_core_base::schema::instantiate::share_uses(&mut schema))?;
 
     schema.resolved = Some(orbital_core_base::schema::ResolvedMark {
         orb: env!("CARGO_PKG_VERSION").to_string(),

@@ -141,9 +141,12 @@ fn without_ids(value: serde_json::Value) -> serde_json::Value {
     }
 }
 
-/// The orbital as JSON, its imports written relative to the program's directory: resolution anchors a relative import to
-/// the file it names (G-CROSS-358), and two programs in different directories name the same sibling.
+/// The linked orbital (what every host reads, EXEC-LOAD-4) as JSON, its imports written relative to the program's
+/// directory: resolution anchors a relative import to the file it names (G-CROSS-358), and two programs in different
+/// directories name the same sibling.
 fn orbital_json(schema: &OrbitalSchema, name: &str, program: &Path) -> serde_json::Value {
+    let mut schema = schema.clone();
+    orbital_core_base::schema::instantiate::link(&mut schema).expect("links");
     let orbital: &Orbital = schema
         .orbitals
         .iter()

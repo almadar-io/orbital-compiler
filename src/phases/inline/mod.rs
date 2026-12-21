@@ -38,7 +38,7 @@ mod trait_value_refs;
 // name-based inliner + validators (compiled-path twin of the runtime's
 // `resolveEntityTokensById`). Called from `phases::resolve_schema_with_path`.
 pub use identity_normalize::normalize_identity_tokens;
-use orbital_core_base::schema::instantiate::{edit_bodies, edit_linked, rewrite_trait_embed_tokens};
+use orbital_core_base::schema::instantiate::{edit_bodies, edit_linked, rewrite_trait_embed_tokens, swap_event_ids};
 use std::sync::Arc;
 
 /// Rename records carry no wall-clock time: a resolve is a pure function of its input.
@@ -4151,7 +4151,7 @@ fn reconcile_event_id_renames(schema: &mut OrbitalSchema) -> Result<(), InlineEr
                     .map(|(site, new_id)| (site.old_id.as_str(), new_id.as_str()))
                     .collect();
                 if !subs.is_empty() {
-                    swap_instance_event_ids(Arc::make_mut(td), &subs);
+                    swap_event_ids(Arc::make_mut(td), &|id| subs.get(id).map(|to| (*to).to_string()));
                 }
             })
             .map_err(InlineError::from),
@@ -4248,40 +4248,6 @@ fn reconcile_event_id_renames(schema: &mut OrbitalSchema) -> Result<(), InlineEr
         ledger.entries.remove(&id);
     }
     Ok(())
-}
-
-fn swap_instance_event_ids(td: &mut TraitDefinition, subs: &HashMap<&str, &str>) {
-    fn swap<T: event_id_hygiene::IdSlot>(subs: &HashMap<&str, &str>, slot: &mut Option<T>) {
-        if let Some(to) = slot.as_ref().and_then(|id| subs.get(id.id())).and_then(|to| T::make(to)) {
-            *slot = Some(to);
-        }
-    }
-    td.state_machine.edit(|machine| {
-        for ev in machine.events.iter_mut().flatten() {
-            swap(subs, &mut ev.id);
-        }
-        for t in machine.transitions.iter_mut() {
-            swap(subs, &mut t.event_id);
-        }
-    });
-    if let Some(emits) = td.emits.as_mut() {
-        emits.edit(|emits| {
-            for e in emits.iter_mut() {
-                swap(subs, &mut e.event_id);
-            }
-        });
-    }
-    if let Some(listens) = td.listens.as_mut() {
-        listens.edit(|listens| {
-            for l in listens.iter_mut() {
-                swap(subs, &mut l.event_id);
-                swap(subs, &mut l.triggers_id);
-            }
-        });
-    }
-    for cf in td.config.iter_mut().flat_map(|c| c.values_mut()) {
-        swap(subs, &mut cf.ref_id);
-    }
 }
 
 // ============================================================================

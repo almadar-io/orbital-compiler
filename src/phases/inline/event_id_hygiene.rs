@@ -25,7 +25,7 @@
 
 use super::InlineError;
 use orbital_core_base::identity::{derive_id, IdKind, LedgerEntry, LedgerOwner};
-use orbital_core_base::schema::instantiate::edit_linked;
+use orbital_core_base::schema::instantiate::{edit_linked, swap_event_ids, IdSlot};
 use std::sync::Arc;
 use orbital_core_base::schema::{
     Orbital, OrbitalSchema, PageRef, SExpression, TraitDefinition, TraitReference,
@@ -251,34 +251,7 @@ fn rederive_instance_ids(
                     parent: td.id.clone(),
                 });
         }
-        td.state_machine.edit(|machine| {
-            for ev in machine.events.iter_mut().flatten() {
-                swap_id(&mut ev.id, &subs);
-            }
-            for t in machine.transitions.iter_mut() {
-                swap_id(&mut t.event_id, &subs);
-            }
-        });
-        if let Some(emits) = td.emits.as_mut() {
-            emits.edit(|emits| {
-                for e in emits.iter_mut() {
-                    swap_id(&mut e.event_id, &subs);
-                }
-            });
-        }
-        if let Some(listens) = td.listens.as_mut() {
-            listens.edit(|listens| {
-                for l in listens.iter_mut() {
-                    swap_id(&mut l.event_id, &subs);
-                    swap_id(&mut l.triggers_id, &subs);
-                }
-            });
-        }
-        if let Some(config) = td.config.as_mut() {
-            for cf in config.values_mut() {
-                swap_id(&mut cf.ref_id, &subs);
-            }
-        }
+        swap_event_ids(td, &|id| subs.get(id).cloned());
     }
 }
 
@@ -342,37 +315,6 @@ fn holds_retired_id(td: &TraitDefinition, retired: &HashSet<String>) -> bool {
             .iter()
             .flatten()
             .any(|(_, cf)| cf.field_type == "event" && cf.ref_id.as_ref().is_some_and(|id| retired.contains(id.id())))
-}
-
-pub(super) trait IdSlot: Sized {
-    fn id(&self) -> &str;
-    fn make(text: &str) -> Option<Self>;
-}
-
-impl IdSlot for String {
-    fn id(&self) -> &str {
-        self
-    }
-    fn make(text: &str) -> Option<Self> {
-        Some(text.to_string())
-    }
-}
-
-impl IdSlot for orbital_core_base::schema::NonEmptyText {
-    fn id(&self) -> &str {
-        self.as_str()
-    }
-    fn make(text: &str) -> Option<Self> {
-        Self::new(text.to_string()).ok()
-    }
-}
-
-fn swap_id<T: IdSlot>(slot: &mut Option<T>, subs: &orbital_core_base::collections::IndexMap<String, String>) {
-    if let Some(id) = slot.as_ref() {
-        if let Some(new) = subs.get(id.id()).and_then(|new| T::make(new)) {
-            *slot = Some(new);
-        }
-    }
 }
 
 fn reresolve<T: IdSlot>(

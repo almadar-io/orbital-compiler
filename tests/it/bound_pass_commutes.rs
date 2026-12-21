@@ -93,3 +93,48 @@ fn fold_literal_reflection_commutes_with_link() {
         orbital_compiler::phases::reflect::fold_literal_reflection(schema, None).expect("reflection");
     });
 }
+
+const UPSTREAM: &str = r#"{ "name": "up", "version": "1.0.0", "orbitals": [{
+  "name": "DocOrbital",
+  "entity": { "name": "Doc", "persistence": "runtime", "fields": [{ "name": "id", "type": "string", "required": true }] },
+  "traits": [{ "name": "DocView", "linkedEntity": "Doc",
+    "stateMachine": { "states": [{ "name": "idle", "isInitial": true }], "events": [{ "key": "OPEN" }],
+      "transitions": [{ "from": "idle", "to": "idle", "event": "OPEN", "effects": [["render-ui", "main", { "type": "typography", "content": "x" }]] }] } }],
+  "pages": [{ "name": "DocPage", "path": "/docs", "traits": [{ "ref": "DocView" }] }] }] }"#;
+
+fn importer(name: &str) -> String {
+    format!(
+        r#"{{ "name": "{name}", "uses": [{{ "from": "./upstream.orb", "as": "Up" }}],
+          "entity": "Up.orbitals.DocOrbital.entity", "traits": [],
+          "reference": {{ "ref": "Up.orbitals.DocOrbital" }} }}"#
+    )
+}
+
+/// P-086 R16 stage 1: two orbitals importing one atom resolve to two uses of one shared body.
+#[test]
+fn two_imports_of_one_atom_resolve_to_uses_of_one_shared_body() {
+    let dir = tempfile::TempDir::new().expect("temp dir");
+    std::fs::write(dir.path().join("upstream.orb"), UPSTREAM).unwrap();
+    let path = dir.path().join("consumer.orb");
+    let orbitals = [importer("First"), importer("Second")].join(",");
+    std::fs::write(&path, format!(r#"{{ "name": "c", "version": "1.0.0", "orbitals": [{orbitals}] }}"#)).unwrap();
+    let schema = orbital_compiler::phases::parse::parse_file(&path).expect("parses");
+    let resolved = orbital_compiler::phases::resolve_schema_with_path(schema, &orbital_compiler::phases::CompilerOptions::default(), Some(&path))
+        .expect("resolves");
+    let bodies: Vec<std::sync::Arc<orbital_core_base::schema::TraitDefinition>> = resolved
+        .orbitals
+        .iter()
+        .flat_map(|o| &o.traits)
+        .filter_map(|t| match t {
+            TraitReference::Bound { body, .. } => Some(std::sync::Arc::clone(body)),
+            TraitReference::Inline(_) | TraitReference::Reference { .. } => None,
+        })
+        .collect();
+    assert_eq!(bodies.len(), 2, "{}", serde_json::to_string(&resolved).unwrap());
+    assert!(std::sync::Arc::ptr_eq(&bodies[0], &bodies[1]));
+    let mut linked = resolved.clone();
+    link(&mut linked).expect("links");
+    let names: Vec<_> = linked.orbitals.iter().flat_map(|o| &o.traits).filter_map(TraitReference::trait_name).map(str::to_string).collect();
+    assert_eq!(names.len(), 2);
+    assert_ne!(names[0], names[1]);
+}
