@@ -21,7 +21,7 @@ use std::sync::Arc;
 use super::context::{parse_reference, InlineContext, ParsedReference};
 use super::r#trait::forwarded_sibling_config_from_tracked;
 use orbital_core_eval::link::overrides::apply_overrides_to_trait;
-use orbital_core_eval::link::{edit_linked, retarget_listen_sources};
+use orbital_core_eval::link::{edit_linked, record_refusal, retarget_listen_sources, ShareRefusal};
 use orbital_core_eval::link::override_fold::{apply_post_subst_overrides, fold_declared_config_override};
 use orbital_core_base::schema::instantiate::{
     rename_entities_in_trait, rename_events_in_trait, resolve_event_scope_renames, rewrite_config_embed_tokens,
@@ -1450,11 +1450,22 @@ pub(crate) fn resolve_orbital_reference(
         let mut schema_only_keys: HashSet<String> = HashSet::new();
         if let Some(origin) = bound_by_final.get(&td.name) {
             let listened = obj.listens.iter().flatten().any(|entry| subs.get(&entry.trait_name) == Some(&td.name));
-            let bindable = obj.config.is_none() && obj.traits.is_none() && !listened && expressible_by_binding(td, &rewrites);
-            if let Some(shared) = bindable.then(|| {
+            let gate = if obj.config.is_some() {
+                Err(ShareRefusal::OrbitalConfigOverride)
+            } else if obj.traits.is_some() {
+                Err(ShareRefusal::OrbitalTraitOverride)
+            } else if listened {
+                Err(ShareRefusal::ListenedTrait)
+            } else if !expressible_by_binding(td, &rewrites) {
+                Err(ShareRefusal::ConfigForward)
+            } else {
+                Ok(())
+            };
+            let shared = gate.inspect_err(|reason| record_refusal("import_gate", *reason)).and_then(|()| {
                 let retargets = listen_source_retargets(td, &subs, &id_by_name, &upstream.name, &local_name, &alias, listen_source_targets);
                 shared_use(td, origin, &retargets, &rewrites)
-            }).flatten() {
+            });
+            if let Ok(shared) = shared {
                 shared_uses.insert(td.name.clone(), shared);
                 if !cfg!(debug_assertions) {
                     continue;
@@ -2695,13 +2706,13 @@ fn expressible_by_binding(td: &TraitDefinition, rewrites: &ImportRewrites<'_>) -
 }
 
 /// The use an import leaves for one kept trait: the upstream's shared body under the upstream's binding composed with
-/// this import's rewrites. `None` when the composition cannot be exact, and the trait then materializes.
+/// this import's rewrites. Refused when the composition cannot be exact, and the trait then materializes.
 fn shared_use(
     td: &TraitDefinition,
     origin: &(Arc<TraitDefinition>, Arc<orbital_core_base::schema::TraitBinding>),
     retargets: &orbital_core_base::collections::IndexMap<String, orbital_core_base::schema::ListenSourceRetarget>,
     rewrites: &ImportRewrites<'_>,
-) -> Option<TraitReference> {
+) -> Result<TraitReference, ShareRefusal> {
     {
         let (body, inner) = origin;
         let outer = orbital_core_base::schema::TraitBinding {
@@ -2720,8 +2731,9 @@ fn shared_use(
             listen_sources: (!retargets.is_empty()).then(|| retargets.clone()),
             ..Default::default()
         };
-        let composed = orbital_core_eval::link::compose(inner, &outer)?;
-        Some(TraitReference::Bound { body: Arc::clone(body), binding: Arc::new(composed) })
+        let composed = orbital_core_eval::link::compose(inner, &outer).ok_or(ShareRefusal::ComposeRefused);
+        let composed = composed.inspect_err(|reason| record_refusal("shared_use", *reason))?;
+        Ok(TraitReference::Bound { body: Arc::clone(body), binding: Arc::new(composed) })
     }
 }
 

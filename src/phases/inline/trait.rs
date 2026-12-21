@@ -3,18 +3,17 @@
 
 use super::context::{parse_reference, InlineContext, ParsedReference};
 use super::rewrite::apply_inline_config_defaults;
-use orbital_core_eval::link::{instantiate, instantiate_in, InstantiateContext};
+use orbital_core_eval::link::{instantiate, instantiate_in, instantiate_outcome, InstantiateContext};
 use orbital_core_eval::link::overrides::{apply_overrides_to_trait, bind_deferred_use, override_outcome};
+use orbital_core_eval::link::{record_refusal, ShareRefusal};
 #[cfg(test)]
 use orbital_core_eval::link::overrides::local_payload_fields_for_knob;
-use orbital_core_base::schema::instantiate::{
-    rewrite_entity_ref_ids, rewrite_identifiers, rewrite_trait_embed_tokens,
-};
+use orbital_core_base::schema::instantiate::rewrite_trait_embed_tokens;
 use orbital_core_eval::link::edit_linked;
 use super::InlineError;
 use orbital_core_base::schema::{
     ConfigField, ConfigProvenanceRecord, EntityDefinition, EntityRef, FieldType, OrbitalSchema,
-    SExpression, SourceBehaviorMetadata, TraitBinding, TraitDefinition, TraitReference,
+    NonEmptyText, SExpression, SourceBehaviorMetadata, TraitBinding, TraitDefinition, TraitReference,
 };
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -472,6 +471,10 @@ pub(super) fn forwarded_sibling_config_keeping(
                 let mut forwarded = field.clone();
                 forwarded.forward_source = field.forward_source.clone().or_else(|| field.default.clone());
                 forwarded.default = Some(hit.value.clone());
+                if forwarded.items.is_none() && forwarded.properties.is_none() {
+                    forwarded.items = hit.source.items.clone();
+                    forwarded.properties = hit.source.properties.clone();
+                }
                 forwarded.forwarded_from = Some(hit.target);
                 out.insert(key.clone(), forwarded);
             }
@@ -530,6 +533,8 @@ struct ForwardRungs<'a> {
 
 struct ForwardHit<'a> {
     value: &'a SExpression,
+    /// The declaration the value was read from; its `items`/`properties` shape rides the forward.
+    source: &'a ConfigField,
     /// `@config.<key>` of the rung key the value was finally read from.
     target: String,
     /// Only the outermost app rung supplied it.
@@ -546,6 +551,7 @@ impl<'a> ForwardRungs<'a> {
         }
         let mut current_key = knob.to_string();
         let mut resolved: Option<&'a SExpression> = None;
+        let mut source: Option<&'a ConfigField> = None;
         for rung in self.embedder_chain {
             let Some(value) = rung.get(&current_key).and_then(|f| f.default.as_ref()) else {
                 continue;
@@ -559,6 +565,7 @@ impl<'a> ForwardRungs<'a> {
                 }
             }
             resolved = Some(value);
+            source = rung.get(&current_key);
             break;
         }
         let target = format!("@config.{current_key}");
@@ -567,30 +574,32 @@ impl<'a> ForwardRungs<'a> {
         let from =
             |c: Option<&'a orbital_core_base::collections::IndexMap<String, ConfigField>>| {
                 c.and_then(|c| c.get(&current_key))
-                    .and_then(|f| f.default.as_ref())
+                    .and_then(|f| f.default.as_ref().map(|d| (d, f)))
             };
         let mut value = resolved;
         if value.is_none_or(is_still_forward) {
-            value = from(self.orbital_config);
+            if let Some((v, f)) = from(self.orbital_config) { value = Some(v); source = Some(f); } else { value = None; }
         }
         if value.is_none_or(is_still_forward) {
-            value = from(self.upstream_orbital_config);
+            if let Some((v, f)) = from(self.upstream_orbital_config) { value = Some(v); source = Some(f); } else { value = None; }
         }
         if value.is_none_or(is_still_forward) {
-            value = from(self.upstream_schema_config);
+            if let Some((v, f)) = from(self.upstream_schema_config) { value = Some(v); source = Some(f); } else { value = None; }
         }
         // Every nearer rung came up empty or self-forwarding — whatever the
         // app rung supplies next is ONLY reachable through it.
         let schema_only = value.is_none_or(is_still_forward);
         if schema_only {
-            value = from(self.schema_config);
+            if let Some((v, f)) = from(self.schema_config) { value = Some(v); source = Some(f); } else { value = None; }
         }
         let value = value?;
+        let source = source?;
         if is_still_forward(value) {
             return None;
         }
         Some(ForwardHit {
             value,
+            source,
             target,
             schema_only,
         })
@@ -1197,6 +1206,7 @@ pub(crate) fn inline_traits(
                                         ctx.collect_references.then(|| Arc::clone(&trait_def));
                                     let pristine = Arc::clone(&trait_def);
                                     let mut body_touched = false;
+                                    let mut config_forwarded = false;
                                     let mut trait_def = Arc::unwrap_or_clone(trait_def);
                                     if let Some(definition) = upstream_declaration {
                                         let entry = ctx.get_entry(&alias)?;
@@ -1351,6 +1361,7 @@ pub(crate) fn inline_traits(
                                             alias_schema_configs.get(&alias),
                                             schema_config,
                                         ) {
+                                            config_forwarded = true;
                                             let cfg = trait_def.config.get_or_insert_with(
                                                 orbital_core_base::collections::IndexMap::default,
                                             );
@@ -1399,8 +1410,16 @@ pub(crate) fn inline_traits(
                                     let source_linked_entity = trait_def.linked_entity.clone();
                                     let declared_types = ctx.get_types_for_trait_orbital(&alias, &name, ref_id.as_deref());
                                     let local_types = ctx.local_types_for_trait_orbital(&alias, &name, ref_id.as_deref());
+                                    let alias_subs = alias_entity_renames.get(&alias).filter(|subs| !subs.is_empty());
                                     let binding = TraitBinding {
                                         name: name_override.clone(),
+                                        entities: alias_subs.map(|subs| {
+                                            subs.iter()
+                                                .filter_map(|(from, to)| {
+                                                    Some((NonEmptyText::new(from.clone()).ok()?, NonEmptyText::new(to.clone()).ok()?))
+                                                })
+                                                .collect()
+                                        }),
                                         linked_entity: linked_entity.clone(),
                                         config: ref_config_arg.cloned(),
                                         events: events_override.clone(),
@@ -1410,6 +1429,7 @@ pub(crate) fn inline_traits(
                                         type_args: type_args_override.clone(),
                                         dispatch: *call_site_dispatch,
                                         source_behavior: Some(provenance),
+                                        bake: (!ctx.defer_config_subst).then_some(true),
                                         source_entity_definition: source_entity_def.map(|mut entity| {
                                             if let Some(local) = &local_types {
                                                 local.entity(&mut entity);
@@ -1418,57 +1438,41 @@ pub(crate) fn inline_traits(
                                         }),
                                         ..TraitBinding::default()
                                     };
-                                    let alias_subs = alias_entity_renames.get(&alias).filter(|subs| !subs.is_empty());
                                     let mut after_overrides = |trait_def: &mut TraitDefinition| {
-                                        // Alias-scoped cross-trait entity rename
-                                        // (see `alias_entity_renames`'s doc comment
-                                        // above): a SIBLING pull from the SAME
-                                        // alias may already have established a
-                                        // rebind for an atom-local entity name
-                                        // THIS trait's own `linked_entity` override
-                                        // never touches — a secondary, positional
-                                        // reference.
-                                        if let Some(subs) = alias_subs {
-                                            let no_events = orbital_core_base::collections::IndexMap::default();
-                                            trait_def.state_machine.edit(|machine| {
-                                                for t in machine.transitions.iter_mut() {
-                                                    if let Some(guard) = t.guard.as_mut() {
-                                                        rewrite_identifiers(guard, subs, &no_events);
-                                                    }
-                                                    for effect in t.effects.iter_mut().flatten() {
-                                                        rewrite_identifiers(effect, subs, &no_events);
-                                                    }
-                                                }
-                                            });
-                                            for tick in trait_def.ticks.iter_mut().flatten() {
-                                                if let Some(guard) = tick.guard.as_mut() {
-                                                    rewrite_identifiers(guard, subs, &no_events);
-                                                }
-                                                for effect in tick.effects.iter_mut() {
-                                                    rewrite_identifiers(effect, subs, &no_events);
-                                                }
-                                            }
-                                            rewrite_entity_ref_ids(trait_def, subs, entity_ids);
-                                        }
                                         if let Some(local) = &local_types {
                                             local.trait_definition(trait_def);
                                         }
                                     };
-                                    let bound_binding = (ctx.defer_config_subst
-                                        && !body_touched
-                                        && alias_subs.is_none()
-                                        && local_types.as_ref().is_none_or(|local| !local.trait_needs_qualify(&pristine)))
-                                    .then(|| {
-                                        bind_deferred_use(
-                                            &pristine,
-                                            TraitBinding { id: decl_id.clone(), ..binding.clone() },
-                                            entity_ids,
-                                        )
-                                    })
-                                    .flatten();
+                                    let gate = if body_touched {
+                                        Err(ShareRefusal::BodyTouched)
+                                    } else if config_forwarded {
+                                        Err(ShareRefusal::ConfigForwardTopLevel)
+                                    } else if local_types.as_ref().is_some_and(|local| local.trait_needs_qualify(&pristine)) {
+                                        Err(ShareRefusal::LocalTypes)
+                                    } else {
+                                        Ok(())
+                                    };
+                                    let bound_binding = gate
+                                        .inspect_err(|reason| record_refusal("bind_gate", *reason))
+                                        .and_then(|()| {
+                                            bind_deferred_use(
+                                                &pristine,
+                                                TraitBinding { id: decl_id.clone(), ..binding.clone() },
+                                                entity_ids,
+                                            )
+                                        })
+                                        .ok();
                                     let (use_name, links, use_reference, outcome) = match bound_binding {
                                         Some(bound_binding) => {
-                                            let outcome = override_outcome(&pristine, &bound_binding, Some(&declared_types))?;
+                                            let mut outcome = override_outcome(&pristine, &bound_binding, Some(&declared_types))?;
+                                            let baked = if bound_binding.bake == Some(true) {
+                                                let (linked, bake_outcome) = instantiate_outcome(&pristine, &bound_binding)
+                                                    .map_err(orbital_core_eval::link::overrides::LinkError::from)?;
+                                                outcome = bake_outcome;
+                                                Some(linked)
+                                            } else {
+                                                None
+                                            };
                                             #[cfg(debug_assertions)]
                                             {
                                                 let mut legacy_body = (*pristine).clone();
@@ -1481,7 +1485,7 @@ pub(crate) fn inline_traits(
                                                     &bound_binding,
                                                     &mut InstantiateContext {
                                                         entity_ids,
-                                                        defer_config_subst: true,
+                                                        defer_config_subst: ctx.defer_config_subst,
                                                         declared_types: Some(&declared_types),
                                                         after_overrides: &mut keep,
                                                     },
@@ -1498,7 +1502,9 @@ pub(crate) fn inline_traits(
                                                 }
                                             }
                                             let use_name = bound_binding.name.clone().unwrap_or_else(|| pristine.name.clone());
-                                            let links = if ref_config_arg.is_none()
+                                            let links = if let Some(linked) = &baked {
+                                                links_after_overrides(linked, &source_facts, ref_config_arg.is_some())
+                                            } else if ref_config_arg.is_none()
                                                 && pristine.config.as_ref().is_none_or(|c| c.is_empty())
                                             {
                                                 let mut links = super::trait_facts::TraitLinks::with_siblings(

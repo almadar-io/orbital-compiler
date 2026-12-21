@@ -5711,9 +5711,8 @@ mod tests {
         )
         .expect("inlines");
         let dispatch_of = |name: &str| {
-            result.0.iter().find_map(|t| match t {
-                TraitReference::Inline(td) if td.name == name => Some(td.dispatch),
-                _ => None,
+            result.0.iter().find_map(|t| {
+                orbital_core_eval::link::linked(t).filter(|td| td.name == name).map(|td| td.dispatch)
             })
         };
         assert_eq!(
@@ -5749,9 +5748,8 @@ mod tests {
         )
         .expect("inlines");
         let dispatch_of = |name: &str| {
-            result.0.iter().find_map(|t| match t {
-                TraitReference::Inline(td) if td.name == name => Some(td.dispatch),
-                _ => None,
+            result.0.iter().find_map(|t| {
+                orbital_core_eval::link::linked(t).filter(|td| td.name == name).map(|td| td.dispatch)
             })
         };
         assert_eq!(dispatch_of("ServerModal"), Some(Some(DispatchMode::Server)));
@@ -5820,13 +5818,11 @@ mod tests {
         .expect("two distinct `name` overrides must inline successfully without collision");
         assert_eq!(result.len(), 2, "both references must be inlined");
 
-        let names: Vec<&str> = result
+        let names: Vec<String> = result
             .iter()
-            .filter_map(|t| match t {
-                TraitReference::Inline(def) => Some(def.name.as_str()),
-                _ => None,
-            })
+            .filter_map(|t| orbital_core_eval::link::linked(t).map(|def| def.name.clone()))
             .collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
         assert!(
             names.contains(&"CartItemAddItem"),
             "first override name missing; got {:?}",
@@ -5840,7 +5836,7 @@ mod tests {
 
         // And both carry the linked_entity override.
         for t in &result {
-            if let TraitReference::Inline(def) = t {
+            if let Some(def) = orbital_core_eval::link::linked(t) {
                 assert_eq!(def.linked_entity.as_deref(), Some("CartItem"));
             }
         }
@@ -5870,13 +5866,11 @@ mod tests {
         .expect("one renamed + one not-renamed must succeed (no name collision)");
         assert_eq!(result.len(), 2);
 
-        let names: Vec<&str> = result
+        let names: Vec<String> = result
             .iter()
-            .filter_map(|t| match t {
-                TraitReference::Inline(def) => Some(def.name.as_str()),
-                _ => None,
-            })
+            .filter_map(|t| orbital_core_eval::link::linked(t).map(|def| def.name.clone()))
             .collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
         assert!(names.contains(&"CartItemAddItem"));
         assert!(names.contains(&"ModalRecordModal"));
     }

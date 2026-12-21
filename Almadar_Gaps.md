@@ -10,7 +10,13 @@ Every open gap this repo owns lives here. This file is the source of truth; the 
 - **G-ORBITAL-COMPILER-034** [architectural] — The lint input lowers an atom with its config defaults substituted into effects (`(when @config.split ..)` reaches the fold as `(when false ..)`), so the fold cannot tell knob-gated code from a hand-written constant-false branch: any folded-off branch in a trait with knobs is deadByConfig and deadAlways fires only in knob-free traits, so G-STD-656's ruling ("never reachable under any knob value, reported once against the atom") is not implemented. Owners: orbital-compiler (the lint index must carry the un-substituted condition) and almadar-std std-orb-fired-events. Reproduce: a trait with a knob-gated emit and a hand-written `(when false ..)`; `orb-dev lint event-wiring`. Prevention rung: (2) `orb validate` (the lint index fact).
   Severity: medium. Root cause: one-off. Evidence: finding. Validate-preventable: yes (orb validate rule).
 
-Next code: `G-ORBITAL-COMPILER-040`
+- **G-ORBITAL-COMPILER-040** [architectural] — A trait-reference `fields { old: new }` rename leaves the old field name in listen guards, listen payloadMapping and `field @entity` knob defaults, and an alias entity rename leaves the old entity in propositions, payload entity types and entity-typed knob defaults: the per-use override path renames fewer positions than base `rewrite_entity_fields_in_trait` / `rename_entities_in_trait` (two rename routines for one fact). Owner orbital-compiler + orbital-core-eval (link/overrides.rs). Reproduce: an atom whose listen guard reads `@entity.status`, used as `trait T = A.traits.X { fields { status: state } }`: the compiled guard still reads `@entity.status`. Prevention rung: (1) type system — knob defaults now rename by declared `field @entity` (owner 12-21); (2) one rename routine so the paths cannot differ.
+  Severity: high.
+  Root cause: one-off.
+  Evidence: finding.
+  Validate-preventable: no.
+
+Next code: `G-ORBITAL-COMPILER-041`
 
 - **G-ORBITAL-COMPILER-039** [architectural] — Copy-per-use class: every `uses` site copies the atom's whole trait body and rewrites it, instead of holding the body once and binding each use to it. Project Friday resolves 694 trait declarations into 7,102 trait copies, stores ~250 MB, and resolves in ~13 s cold against the 2 s goal of G-ORBITAL-COMPILER-037; cost grows with uses, not atoms. Owner: orbital-compiler `phases/inline` (per-use rewrite in `inline_traits`/`apply_overrides_to_trait` and `resolve_orbital_reference`). Reproduce: resolve project-friday with an empty derived cache and count trait definitions in the resolved output (7,102 vs 694 declared). Fix in progress: P-086 R16 (body once + binding per use, kernel links at load; stage 1 shares by diff, stage 2 builds bindings before the copy). Prevention rung: verifier (resolve-size gate: trait copies bounded by declarations times a factor).
   Severity: medium.

@@ -101,14 +101,11 @@ fn inline_consumer() -> OrbitalSchema {
     schema
 }
 
-fn trait_named<'a>(schema: &'a OrbitalSchema, name: &str) -> &'a orbital_core_base::schema::TraitDefinition {
+fn trait_named(schema: &OrbitalSchema, name: &str) -> std::sync::Arc<orbital_core_base::schema::TraitDefinition> {
     schema.orbitals[0]
         .traits
         .iter()
-        .find_map(|t| match t {
-            TraitReference::Inline(td) if td.name == name => Some(&**td),
-            _ => None,
-        })
+        .find_map(|t| orbital_core_eval::link::linked(t).filter(|td| td.name == name))
         .unwrap_or_else(|| panic!("trait {name} is composed"))
 }
 

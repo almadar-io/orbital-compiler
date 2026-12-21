@@ -1973,6 +1973,7 @@ const G3_HOIST_UPSTREAM: &str = r#"{
           "config": {
             "columns": {
               "type": "[ColumnSpec]",
+              "items": { "type": "object", "properties": { "field": { "type": "field", "record": "@entity" }, "key": { "type": "string" }, "header": { "type": "string" } } },
               "default": [ { "field": "hourlyRate", "key": "hourlyRate", "header": "Rate" } ]
             }
           },
@@ -2071,9 +2072,9 @@ fn g3_field_rename_reaches_a_hoisted_renders_forwarded_columns() {
     assert_eq!(
         entry.get("key"),
         Some(&orbital_core_base::schema::SExpression::String(
-            ("billRate".to_string()).into()
+            ("hourlyRate".to_string()).into()
         )),
-        "the forwarded columns[0].key must follow the rename, not stay pinned to 'hourlyRate'"
+        "the undeclared columns[0].key is not a field @entity member and must not be renamed"
     );
 }
 
