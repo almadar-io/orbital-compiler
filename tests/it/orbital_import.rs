@@ -1591,8 +1591,8 @@ const G3_UPSTREAM: &str = r#"{
           "id": "trt_G3DEALBOARDID00000000000",
           "linkedEntity": "Deal",
           "config": {
-            "formFields": { "type": "[string]", "default": ["title", "amount"] },
-            "searchField": { "type": "string", "default": "title" },
+            "formFields": { "type": "[field]", "items": { "type": "field", "record": "@entity" }, "default": ["title", "amount"] },
+            "searchField": { "type": "field", "record": "@entity", "default": "title" },
             "cardTitleBinding": { "type": "string", "default": "@item.title" }
           },
           "stateMachine": {
@@ -1637,8 +1637,8 @@ fn inline_g3_consumer() -> OrbitalSchema {
 }
 
 /// The bug: before this fix, `rewrite_entity_field_paths` only rewrote
-/// `@entity.<f>` strings, so `formFields` (a bare `[string]` list),
-/// `searchField` (a bare `string`), `cardTitleBinding` (`@item.<f>`, not
+/// `@entity.<f>` strings, so `formFields` (`[field @entity]`),
+/// `searchField` (`field @entity`), `cardTitleBinding` (`@item.<f>`, not
 /// `@entity.<f>`), and the `read_policy`'s `(object/get @entity title)` all
 /// kept naming the pre-rename upstream field — silently, since nothing
 /// validated the mismatch. All four must now read `company`, never `title`.
@@ -1687,7 +1687,7 @@ fn g3_fields_rename_reaches_bare_config_defaults_item_sigil_and_object_get_polic
             orbital_core_base::schema::SExpression::String(("company".to_string()).into()),
             orbital_core_base::schema::SExpression::String(("value".to_string()).into()),
         ].into())),
-        "a bare `[string]` field-name list must be rewritten element-by-element"
+        "a `[field @entity]` list must be rewritten element-by-element"
     );
 
     let search_field = cfg.get("searchField").expect("searchField knob carried");
@@ -1696,7 +1696,7 @@ fn g3_fields_rename_reaches_bare_config_defaults_item_sigil_and_object_get_polic
         Some(orbital_core_base::schema::SExpression::String(
             ("company".to_string()).into()
         )),
-        "a bare `string` field-name default must be rewritten"
+        "a `field @entity` default must be rewritten"
     );
 
     let card_title_binding = cfg
