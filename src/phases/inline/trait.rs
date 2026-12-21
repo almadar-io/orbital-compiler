@@ -3,7 +3,7 @@
 
 use super::context::{parse_reference, InlineContext, ParsedReference};
 use super::rewrite::apply_inline_config_defaults;
-use orbital_core_eval::link::override_fold::apply_post_subst_overrides;
+use orbital_core_eval::link::{instantiate_in, InstantiateContext};
 use orbital_core_eval::link::overrides::apply_overrides_to_trait;
 #[cfg(test)]
 use orbital_core_eval::link::overrides::local_payload_fields_for_knob;
@@ -1356,104 +1356,78 @@ pub(crate) fn inline_traits(
                                     let ref_config_arg = (!effective_ref_config.is_empty())
                                         .then_some(&effective_ref_config);
                                     let source_linked_entity = trait_def.linked_entity.clone();
-                                    let events_plain = events_override.as_ref().map(super::context::plain_text_map);
-                                    let fields_plain = fields_override.as_ref().map(super::context::plain_text_map);
-                                    let knob_reads = apply_overrides_to_trait(
-                                        &mut trait_def,
-                                        linked_entity.as_ref(),
-                                        entity_ids,
-                                        ref_config_arg,
-                                        name_override.as_deref(),
-                                        events_plain.as_ref(),
-                                        fields_plain.as_ref(),
-                                        ctx.defer_config_subst,
-                                        recorder,
-                                        Some(&ctx.get_types_for_trait_orbital(
-                                            &alias,
-                                            &name,
-                                            ref_id.as_deref(),
-                                        )),
-                                    )?;
-                                    ctx.knob_reads.borrow_mut().extend(
-                                        knob_reads.into_iter().map(|read| (trait_def.name.clone(), read)),
-                                    );
-                                    // Alias-scoped cross-trait entity rename
-                                    // (see `alias_entity_renames`'s doc comment
-                                    // above): a SIBLING pull from the SAME
-                                    // alias may already have established a
-                                    // rebind for an atom-local entity name
-                                    // THIS trait's own `linked_entity` override
-                                    // never touches — a secondary, positional
-                                    // reference. Applied as an extra pass, same
-                                    // shape as `apply_overrides_to_trait`'s own
-                                    // step 4 + `rewrite_entity_ref_ids`.
-                                    if let Some(subs) = alias_entity_renames.get(&alias) {
-                                        if !subs.is_empty() {
+                                    let declared_types = ctx.get_types_for_trait_orbital(&alias, &name, ref_id.as_deref());
+                                    let local_types = ctx.local_types_for_trait_orbital(&alias, &name, ref_id.as_deref());
+                                    let binding = TraitBinding {
+                                        name: name_override.clone(),
+                                        linked_entity: linked_entity.clone(),
+                                        config: ref_config_arg.cloned(),
+                                        events: events_override.clone(),
+                                        fields: fields_override.clone(),
+                                        listens: listens_override.clone(),
+                                        emits_scope: emits_scope_override.clone(),
+                                        type_args: type_args_override.clone(),
+                                        dispatch: *call_site_dispatch,
+                                        source_behavior: Some(provenance),
+                                        source_entity_definition: source_entity_def.map(|mut entity| {
+                                            if let Some(local) = &local_types {
+                                                local.entity(&mut entity);
+                                            }
+                                            Arc::new(entity)
+                                        }),
+                                        ..TraitBinding::default()
+                                    };
+                                    let alias_subs = alias_entity_renames.get(&alias).filter(|subs| !subs.is_empty());
+                                    let mut after_overrides = |trait_def: &mut TraitDefinition| {
+                                        // Alias-scoped cross-trait entity rename
+                                        // (see `alias_entity_renames`'s doc comment
+                                        // above): a SIBLING pull from the SAME
+                                        // alias may already have established a
+                                        // rebind for an atom-local entity name
+                                        // THIS trait's own `linked_entity` override
+                                        // never touches — a secondary, positional
+                                        // reference.
+                                        if let Some(subs) = alias_subs {
+                                            let no_events = orbital_core_base::collections::IndexMap::default();
                                             trait_def.state_machine.edit(|machine| {
-                                                for t in machine.transitions.iter_mut()
-                                                {
+                                                for t in machine.transitions.iter_mut() {
                                                     if let Some(guard) = t.guard.as_mut() {
-                                                        rewrite_identifiers(
-                                                            guard,
-                                                            subs,
-                                                            &orbital_core_base::collections::IndexMap::default(),
-                                                        );
+                                                        rewrite_identifiers(guard, subs, &no_events);
                                                     }
-                                                    if let Some(effects) = t.effects.as_mut() {
-                                                        for effect in effects.iter_mut() {
-                                                            rewrite_identifiers(
-                                                                effect,
-                                                                subs,
-                                                                &orbital_core_base::collections::IndexMap::default(),
-                                                            );
-                                                        }
+                                                    for effect in t.effects.iter_mut().flatten() {
+                                                        rewrite_identifiers(effect, subs, &no_events);
                                                     }
                                                 }
                                             });
-                                            if let Some(ticks) = trait_def.ticks.as_mut() {
-                                                for tick in ticks.iter_mut() {
-                                                    if let Some(guard) = tick.guard.as_mut() {
-                                                        rewrite_identifiers(
-                                                            guard,
-                                                            subs,
-                                                            &orbital_core_base::collections::IndexMap::default(),
-                                                        );
-                                                    }
-                                                    for effect in tick.effects.iter_mut() {
-                                                        rewrite_identifiers(
-                                                            effect,
-                                                            subs,
-                                                            &orbital_core_base::collections::IndexMap::default(),
-                                                        );
-                                                    }
+                                            for tick in trait_def.ticks.iter_mut().flatten() {
+                                                if let Some(guard) = tick.guard.as_mut() {
+                                                    rewrite_identifiers(guard, subs, &no_events);
+                                                }
+                                                for effect in tick.effects.iter_mut() {
+                                                    rewrite_identifiers(effect, subs, &no_events);
                                                 }
                                             }
-                                            rewrite_entity_ref_ids(
-                                                &mut trait_def,
-                                                subs,
-                                                entity_ids,
-                                            );
+                                            rewrite_entity_ref_ids(trait_def, subs, entity_ids);
                                         }
-                                    }
-                                    // Increment 3-II: stash the reference's
-                                    // call-site type-parameter arguments onto
-                                    // the cloned trait_def — it already
-                                    // carries its OWN declared `type_params`
-                                    // (kind info) from the source atom's
-                                    // `.orb`, cloned verbatim above. Both
-                                    // survive together to the per-orbital
-                                    // `resolve_orbital_type_param_sentinels`
-                                    // pass (run once `inline_orbital` fully
-                                    // resolves this orbital's entities), which
-                                    // needs the FULLY composed entity set to
-                                    // resolve an entity-valued argument — the
-                                    // same timing 3-I's `linkedEntity` default
-                                    // already relies on. That pass clears this
-                                    // field after consuming it.
-                                    trait_def.type_args = type_args_override.as_ref().map(super::context::plain_text_map);
-                                    // Call-site `[client]`/`[server]` overrides the atom's declared dispatch.
-                                    trait_def.dispatch =
-                                        (*call_site_dispatch).or(trait_def.dispatch);
+                                        if let Some(local) = &local_types {
+                                            local.trait_definition(trait_def);
+                                        }
+                                    };
+                                    let (linked_def, knob_reads) = instantiate_in(
+                                        Arc::new(trait_def),
+                                        &binding,
+                                        &mut InstantiateContext {
+                                            entity_ids,
+                                            defer_config_subst: ctx.defer_config_subst,
+                                            declared_types: Some(&declared_types),
+                                            recorder,
+                                            after_overrides: &mut after_overrides,
+                                        },
+                                    )?;
+                                    let mut trait_def = Arc::unwrap_or_clone(linked_def);
+                                    ctx.knob_reads.borrow_mut().extend(
+                                        knob_reads.into_iter().map(|read| (trait_def.name.clone(), read)),
+                                    );
                                     owner_subs
                                         .entry(trait_def.name.clone())
                                         .or_default()
@@ -1477,41 +1451,6 @@ pub(crate) fn inline_traits(
                                                 .insert(trait_def.name.clone(), pruned);
                                         }
                                     }
-                                    // Phase F.7: replace the trait's
-                                    // listens and/or set every emit's scope
-                                    // to the caller-supplied values. These
-                                    // are STRUCTURAL overrides applied
-                                    // after the substitution pass; they do
-                                    // not require identifier rewriting.
-                                    apply_post_subst_overrides(
-                                        &mut trait_def,
-                                        listens_override.as_ref(),
-                                        emits_scope_override.as_ref(),
-                                    )?;
-                                    // STUDIO-1/2: stamp provenance onto the
-                                    // resolved trait. Runtime + codegen
-                                    // ignore both fields; only Studio's L2
-                                    // canvas reads them to bucket cards by
-                                    // alias and populate mock rows for
-                                    // imported entities.
-                                    let local_types = ctx.local_types_for_trait_orbital(
-                                        &alias,
-                                        &name,
-                                        ref_id.as_deref(),
-                                    );
-                                    if let Some(local) = &local_types {
-                                        local.trait_definition(&mut trait_def);
-                                    }
-                                    // The call-site `::` args are the composer's own names, never the behavior's.
-                                    trait_def.type_args = type_args_override.as_ref().map(super::context::plain_text_map);
-                                    trait_def.source_behavior = Some(provenance);
-                                    trait_def.source_entity_definition =
-                                        source_entity_def.map(|mut entity| {
-                                            if let Some(local) = &local_types {
-                                                local.entity(&mut entity);
-                                            }
-                                            Arc::new(entity)
-                                        });
                                     // Collision check happens AFTER
                                     // override application so
                                     // post-rename names are what we

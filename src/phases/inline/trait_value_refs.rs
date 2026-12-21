@@ -77,7 +77,11 @@ pub(crate) fn resolve_trait_value_refs(
             match tref {
                 TraitReference::Inline(_) | TraitReference::Bound { .. } => {
                     let mut outcome = Ok(());
-                    edit_linked(tref, |td| outcome = pass.trait_body(&base, Arc::make_mut(td)))?;
+                    edit_linked(tref, |td| {
+                        if trait_touches_value_refs(td) {
+                            outcome = pass.trait_body(&base, Arc::make_mut(td));
+                        }
+                    })?;
                     outcome?;
                 }
                 TraitReference::Reference {
@@ -100,6 +104,31 @@ pub(crate) fn resolve_trait_value_refs(
         }
     }
     Ok(())
+}
+
+fn expr_touches_value_refs(expr: &SExpression) -> bool {
+    match expr {
+        SExpression::Array(items) => {
+            matches!(items.first(), Some(SExpression::String(h)) if h == UNQUOTE_HEAD || h == "behavior/ref")
+                || items.iter().any(expr_touches_value_refs)
+        }
+        SExpression::Object(map) => {
+            let as_value = Value::from(SExpression::Object(map.clone()));
+            TraitValueRef::from_value(&as_value).is_some()
+                || OrbitalValueRef::from_value(&as_value).is_some()
+                || map.values().any(expr_touches_value_refs)
+        }
+        _ => false,
+    }
+}
+
+fn trait_touches_value_refs(td: &TraitDefinition) -> bool {
+    let opt = |e: &Option<SExpression>| e.as_ref().is_some_and(expr_touches_value_refs);
+    td.state_machine.transitions.iter().any(|tr| {
+        opt(&tr.guard) || tr.effects.iter().flatten().any(expr_touches_value_refs)
+    }) || td.ticks.iter().flatten().any(|t| {
+        opt(&t.guard) || t.effects.iter().any(expr_touches_value_refs)
+    }) || td.config.iter().flatten().any(|(_, cf)| opt(&cf.default))
 }
 
 impl Pass<'_> {
@@ -350,6 +379,26 @@ mod tests {
             from_json_value::<SExpression>(&tv("./loader/fixtures/health", "HealthTrait"))
                 .unwrap()
         );
+    }
+
+    #[test]
+    fn a_trait_without_value_refs_keeps_its_arc_and_one_with_a_ref_is_rewritten() {
+        let hold = |schema: &OrbitalSchema| match &schema.orbitals[0].traits[0] {
+            TraitReference::Inline(a) => Arc::clone(a),
+            _ => panic!("inline trait"),
+        };
+        let mut plain = schema_with(serde_json::Value::Null, serde_json::json!(["log", "x"]));
+        let before = hold(&plain);
+        run(&mut plain).expect("resolves");
+        assert!(Arc::ptr_eq(&before, &hold(&plain)));
+
+        let mut refd = schema_with(
+            serde_json::Value::Null,
+            serde_json::json!(["set", "@entity.id", ["behavior/ref", "./loader/fixtures/health"]]),
+        );
+        let before = hold(&refd);
+        run(&mut refd).expect("resolves");
+        assert!(!Arc::ptr_eq(&before, &hold(&refd)));
     }
 
     fn ov(behavior: &str, orbital: &str) -> serde_json::Value {

@@ -21,7 +21,7 @@ use std::sync::Arc;
 use super::context::{parse_reference, InlineContext, ParsedReference};
 use super::r#trait::forwarded_sibling_config_from_tracked;
 use orbital_core_eval::link::overrides::apply_overrides_to_trait;
-use orbital_core_eval::link::edit_linked;
+use orbital_core_eval::link::{edit_linked, retarget_listen_sources};
 use orbital_core_eval::link::override_fold::{apply_post_subst_overrides, fold_declared_config_override};
 use orbital_core_base::schema::instantiate::{
     rename_entities_in_trait, rename_events_in_trait, resolve_event_scope_renames, rewrite_config_embed_tokens,
@@ -1433,10 +1433,6 @@ pub(crate) fn resolve_orbital_reference(
         let mut schema_only_keys: HashSet<String> = HashSet::new();
         rewrite_trait_embed_tokens(td, &subs);
         rename_entities_in_trait(td, &subs, &entity_ids);
-        // (B) the trait's own source-entity provenance copy must track the
-        // same rename, or a trait whose atom-original entity coincided with
-        // upstream's own entity name reads as a spurious rebind post-import.
-        rename_source_entity_definition(td, &subs, &entity_ids);
         // Stage B: role literals in policies/guards/effects/listens/config
         // defaults, and (inside) `source_entity_definition`'s own policies —
         // same scope `rewrite_entity_fields_in_trait` covers, run right
@@ -1445,7 +1441,7 @@ pub(crate) fn resolve_orbital_reference(
         if !field_subs.is_empty() {
             rewrite_entity_fields_in_trait(td, &field_subs);
         }
-        rewrite_listen_sources(
+        let listen_sources = listen_source_retargets(
             td,
             &subs,
             &id_by_name,
@@ -1454,6 +1450,7 @@ pub(crate) fn resolve_orbital_reference(
             &alias,
             listen_source_targets,
         );
+        retarget_listen_sources(td, &listen_sources);
         if !nav_path_map.is_empty() {
             rewrite_trait_navigate_targets(td, &nav_path_map);
         }
@@ -2127,7 +2124,7 @@ pub(crate) fn resolve_orbital_reference(
             if let orbital_core_base::schema::ExpectDeclaration::Entity { shape: Some(fields), .. }
             | orbital_core_base::schema::ExpectDeclaration::Identity { shape: Some(fields), .. } = &mut expect
             {
-                rename_relation_targets_in_fields(fields, &shape_subs, &entity_ids);
+                orbital_core_base::schema::instantiate::rename_relation_targets_in_fields(fields, &shape_subs, &entity_ids);
             }
             if let orbital_core_base::schema::ExpectDeclaration::Entity { name, strict: true, .. } = &mut expect {
                 if let Some(local) = entity_renames.get(name.as_str()) {
@@ -2459,7 +2456,6 @@ pub(crate) fn bind_inherited_entity_expectations(
                 TraitReference::Inline(_) | TraitReference::Bound { .. } => edit_linked(tr, |td| {
                     let td = Arc::make_mut(td);
                     rename_entities_in_trait(td, &subs, &entity_ids);
-                    rename_source_entity_definition(td, &subs, &entity_ids);
                 })?,
                 TraitReference::Reference { .. } => {}
             }
@@ -2522,57 +2518,6 @@ fn rewrite_entity_fields_in_entity(
                     Some(direction) => format!("{to}:{direction}"),
                     None => to.clone(),
                 };
-            }
-        }
-    }
-}
-
-/// Rename every relation TARGET (`FieldDefinition.relation.entity`, plus its
-/// dual-carry `relation.entityId` sibling) reachable from `fields`, recursing
-/// through array `items` and object `properties` — the only entity-name-
-/// bearing slot `FieldDefinition` carries. Distinct from
-/// `rewrite_entity_fields_in_entity`/`_in_trait`, which rename FIELD KEYS (the
-/// `fields {}` override surface), not relation targets. Gap (A): an imported
-/// entity's own `authorId`/`parentId`/`tagIds`-style relation fields still
-/// named the upstream entity, tripping `ORB_E_INVALID_RELATION` /
-/// `ORB_X_UNRESOLVED_RELATION_TARGET` (and the consequential
-/// `ORB_S_OWNER_FIELD_NOT_IDENTITY_TYPED` once the owner field's relation no
-/// longer resolves to an `[identity]` entity). `entity_ids` (final entity name
-/// → its OWN freshly materialized id) resets `entityId` to the RENAMED
-/// target's own id rather than leaving it pointing at upstream's id — the
-/// id-integrity dual-carry check (the std `id-refs` lint) reads `entityId` against
-/// the ORIGINAL schema's ledger, and a stale upstream id there resolves to
-/// upstream's un-prefixed `curName`, tripping `ORB_ID_NAME_MISMATCH` against
-/// the just-renamed `.entity`. A target missing from `entity_ids` (should not
-/// happen within one materialized closure) drops the id sibling rather than
-/// leaving it dangling — `entityId` is optional (pre-Phase-7).
-pub(super) fn rename_relation_targets_in_fields(
-    fields: &mut [FieldDefinition],
-    entity_subs: &orbital_core_base::collections::IndexMap<String, String>,
-    entity_ids: &orbital_core_base::collections::IndexMap<String, String>,
-) {
-    for f in fields.iter_mut() {
-        if let Some(rel) = f.relation.as_mut() {
-            if let Some(to) = entity_subs.get(&rel.entity) {
-                rel.entity = to.clone();
-                rel.entity_id = entity_ids.get(to).cloned();
-            }
-        }
-        if let Some(projection) = f.projected_from.as_mut() {
-            if let Some(to) = entity_subs.get(&projection.type_name) {
-                projection.type_name = to.clone();
-            }
-        }
-        if let Some(items) = f.items.as_mut() {
-            rename_relation_targets_in_fields(
-                std::slice::from_mut(&mut **items),
-                entity_subs,
-                entity_ids,
-            );
-        }
-        if let Some(props) = f.properties.as_mut() {
-            for v in props.values_mut() {
-                rename_relation_targets_in_fields(std::slice::from_mut(v), entity_subs, entity_ids);
             }
         }
     }
@@ -2662,39 +2607,7 @@ fn rename_entity_refs_in_entity(
     entity_subs: &orbital_core_base::collections::IndexMap<String, String>,
     entity_ids: &orbital_core_base::collections::IndexMap<String, String>,
 ) {
-    rename_relation_targets_in_fields(&mut entity.fields, entity_subs, entity_ids);
-}
-
-/// Gap (B): a materialized trait's `source_entity_definition` is a COPY of
-/// the atom's own entity, stamped when the trait was originally inlined
-/// (`source_behavior` + `source_entity_definition` together record "this
-/// trait came from an atom bound to entity X"). An orbital import is a CLONE
-/// of the whole subsystem, not a re-host of it onto a foreign entity — so the
-/// cloned trait's source entity must track the clone: rename its `.name` (and
-/// any relation target it carries) through the SAME `subs` map used for
-/// `linked_entity`, so a trait whose atom-original entity coincided with the
-/// upstream orbital's own entity (the common `PageAtom.traits.X -> Note` shape,
-/// where the atom's own entity is ALSO named `Note`) still has
-/// `source_entity_definition.name == linked_entity` post-import, exactly as it
-/// did pre-import. Left un-renamed, `validate_entity_rebind`
-/// (`trait_validator.rs`) sees a spurious rebind (source now named
-/// upstream's un-prefixed name, linked_entity already renamed) and fires
-/// `ORB_T_ENTITY_NOT_REBINDABLE` on traits that were never a rebind at all.
-/// Does NOT touch `entity_rebindable` or clear the field — provenance and any
-/// genuine (pre-existing) rebind opt-in must survive untouched.
-fn rename_source_entity_definition(
-    td: &mut TraitDefinition,
-    entity_subs: &orbital_core_base::collections::IndexMap<String, String>,
-    entity_ids: &orbital_core_base::collections::IndexMap<String, String>,
-) {
-    let Some(src) = td.source_entity_definition.as_mut() else {
-        return;
-    };
-    let src = Arc::make_mut(src);
-    if let Some(to) = entity_subs.get(&src.name) {
-        src.name = to.clone();
-    }
-    rename_entity_refs_in_entity(src, entity_subs, entity_ids);
+    orbital_core_base::schema::instantiate::rename_relation_targets_in_fields(&mut entity.fields, entity_subs, entity_ids);
 }
 
 /// Point a materialized trait's `listens[].source` at its renamed name.
@@ -2714,7 +2627,7 @@ fn rename_source_entity_definition(
 /// key at once). A source naming an upstream orbital that is imported
 /// NOWHERE in this schema matches neither and is left exactly as-is, so
 /// `ORB_X_LISTEN_SOURCE_UNRESOLVED` still fires correctly for it (rung 2).
-fn rewrite_listen_sources(
+fn listen_source_retargets(
     td: &mut TraitDefinition,
     subs: &orbital_core_base::collections::IndexMap<String, String>,
     id_by_name: &orbital_core_base::collections::IndexMap<String, String>,
@@ -2722,99 +2635,67 @@ fn rewrite_listen_sources(
     own_local_name: &str,
     alias: &str,
     listen_source_targets: &HashMap<(String, String), SiblingImportInfo>,
-) {
-    let rewrite = |source: &mut ListenSource| {
-        rewrite_import_source(
-            source,
-            subs,
-            id_by_name,
-            own_upstream_name,
-            own_local_name,
-            alias,
-            listen_source_targets,
-        )
-    };
-    if let Some(listens) = td.listens.as_mut() {
-        listens.edit(|listens| {
-            for listen in listens.iter_mut() {
-                if let Some(source) = listen.source.as_mut() {
-                    rewrite(source);
-                }
-            }
-        });
+) -> orbital_core_base::collections::IndexMap<String, orbital_core_base::schema::ListenSourceRetarget> {
+    use orbital_core_base::schema::ListenSourceRetarget;
+    let mut map = orbital_core_base::collections::IndexMap::default();
+    for (from, to) in subs.iter().filter(|(from, to)| from != to) {
+        map.insert(
+            from.clone(),
+            ListenSourceRetarget { trait_name: to.clone(), trait_id: id_by_name.get(to).cloned(), orbital: None },
+        );
     }
-    // A `listens`-addressed event value in config is the same address.
-    let mut move_address = |event: &str, source: &ListenSource| {
-        let mut moved = source.clone();
-        rewrite(&mut moved);
-        (moved != *source).then(|| (event.to_string(), moved))
+    let mut addressed: Vec<(String, String)> = Vec::new();
+    let mut note = |source: &ListenSource| {
+        if let ListenSource::Orbital { orbital, trait_name, .. } = source {
+            addressed.push((orbital.clone(), trait_name.clone()));
+        }
     };
-    orbital_core_base::schema::instantiate::map_config_event_addresses(td, &mut move_address);
-    orbital_core_base::schema::instantiate::map_effect_event_addresses(td, &mut move_address);
-}
-
-/// The one rewrite of a `listens` address (a listen source, or the source part
-/// of an event-typed config value) when its trait is materialized by import.
-fn rewrite_import_source(
-    source: &mut ListenSource,
-    subs: &orbital_core_base::collections::IndexMap<String, String>,
-    id_by_name: &orbital_core_base::collections::IndexMap<String, String>,
-    own_upstream_name: &str,
-    own_local_name: &str,
-    alias: &str,
-    listen_source_targets: &HashMap<(String, String), SiblingImportInfo>,
-) {
-    match source {
-        ListenSource::Trait {
-            trait_name,
-            trait_id,
-        } => {
-            if let Some(target) = subs.get(trait_name.as_str()) {
-                if target != trait_name {
-                    *trait_id = id_by_name.get(target).cloned();
-                    *trait_name = target.clone();
-                }
+    if let Some(listens) = td.listens.as_ref() {
+        for listen in listens.iter() {
+            if let Some(source) = listen.source.as_ref() {
+                note(source);
             }
         }
-        ListenSource::Orbital {
-            orbital,
-            trait_name,
-            trait_id,
-            orbital_id,
-        } => {
-            if orbital.as_str() == own_upstream_name {
-                let target = subs
-                    .get(trait_name.as_str())
-                    .cloned()
-                    .unwrap_or_else(|| trait_name.clone());
-                *trait_id = id_by_name.get(&target).cloned();
-                *trait_name = target;
-                *orbital = own_local_name.to_string();
-                // The old value named the UPSTREAM orbital; there is no
-                // reliable local-orbital id to carry here, so clear the
-                // dual-carry sibling (matches the JS twin, which never
-                // emits `orbitalId` on this rewrite).
-                *orbital_id = None;
-            } else if let Some(info) =
-                listen_source_targets.get(&(alias.to_string(), orbital.clone()))
-            {
-                match info.trait_subs.get(trait_name.as_str()) {
-                    Some((final_trait, final_id)) => {
-                        *trait_name = final_trait.clone();
-                        *trait_id = Some(final_id.clone());
-                    }
-                    // The target import exists but never kept a trait by
-                    // this name (e.g. `omit {}`'d) — no reliable id to
-                    // carry, so clear it, same as the self case above on
-                    // an unresolved trait name.
-                    None => *trait_id = None,
-                }
-                *orbital = info.local_name.clone();
-                *orbital_id = None;
-            }
-        }
-        ListenSource::Any => {}
     }
+    let mut visit = |_: &str, source: &ListenSource| -> Option<(String, ListenSource)> {
+        note(source);
+        None
+    };
+    orbital_core_base::schema::instantiate::map_config_event_addresses(td, &mut visit);
+    orbital_core_base::schema::instantiate::map_effect_event_addresses(td, &mut visit);
+    for (orbital, trait_name) in &addressed {
+        if orbital == own_upstream_name {
+            continue;
+        }
+        if let Some(info) = listen_source_targets.get(&(alias.to_string(), orbital.clone())) {
+            let (final_trait, final_id) = match info.trait_subs.get(trait_name) {
+                Some((t, id)) => (t.clone(), Some(id.clone())),
+                None => (trait_name.clone(), None),
+            };
+            map.insert(
+                format!("{orbital}.{trait_name}"),
+                ListenSourceRetarget {
+                    trait_name: final_trait,
+                    trait_id: final_id,
+                    orbital: Some(info.local_name.clone()),
+                },
+            );
+        }
+    }
+    for (orbital, trait_name) in &addressed {
+        if orbital == own_upstream_name {
+            let target = subs.get(trait_name).cloned().unwrap_or_else(|| trait_name.clone());
+            map.insert(
+                format!("{own_upstream_name}.{trait_name}"),
+                ListenSourceRetarget {
+                    trait_id: id_by_name.get(&target).cloned(),
+                    trait_name: target,
+                    orbital: Some(own_local_name.to_string()),
+                },
+            );
+        }
+    }
+    map
 }
 
 #[cfg(test)]

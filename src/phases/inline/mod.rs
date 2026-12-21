@@ -57,11 +57,12 @@ use page::inline_pages;
 use r#trait::{alias_kept_entities, inline_traits};
 pub(crate) use r#trait::sibling_trait_refs_of;
 use orbital_core_eval::link::override_fold::fold_declared_config_override;
+use orbital_core_base::schema::instantiate::rename_relation_targets_in_fields;
 // Diagnostics collected while resolving `orbital X = Alias.orbitals.Y { … }`
 // references — re-exported so `phases::validation` (W4-R) can name them.
 use orbital::{
     derive_materialized_id, effective_page_remap,
-    materialized_primary_entity, materialized_trait_subs, only_closure, rename_relation_targets_in_fields,
+    materialized_primary_entity, materialized_trait_subs, only_closure,
     trait_refs_unmemoized,
     resolve_orbital_reference, SiblingImportInfo,
 };
@@ -1477,83 +1478,6 @@ fn differing_members(first: &[PayloadField], second: &[PayloadField]) -> String 
         return "the same members in a different order".to_string();
     }
     differences.join("; ")
-}
-
-/// Retype every entity name `subs` maps in a payload shape (a pulled type alias): the field type token
-/// (`E`, `[E]`, `E?`), its `entity` marker, its projection, and the nested items and properties. Answers the
-/// targets it wrote, sorted, so the caller can name the retyped alias after them.
-fn rename_entity_types_in_payload_fields(
-    fields: &mut [orbital_core_base::schema::PayloadField],
-    subs: &orbital_core_base::collections::IndexMap<String, String>,
-) -> Vec<String> {
-    let mut used: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
-    rename_payload_field_tokens(fields, subs, true, &mut used);
-    used.into_iter().collect()
-}
-
-/// Retype a payload of a trait pulled from an import by the names this orbital renames for that import: the
-/// entities a same-alias rebind targets and the type aliases retyped under this orbital's own key, whether the
-/// payload names the alias or carries it expanded (its projection and nested fields).
-fn rename_imported_types_in_payload_fields(
-    fields: &mut [orbital_core_base::schema::PayloadField],
-    renames: &orbital_core_base::collections::IndexMap<String, String>,
-) {
-    rename_payload_field_tokens(fields, renames, true, &mut std::collections::BTreeSet::new());
-}
-
-fn rename_payload_field_tokens(
-    fields: &mut [orbital_core_base::schema::PayloadField],
-    subs: &orbital_core_base::collections::IndexMap<String, String>,
-    entities: bool,
-    used: &mut std::collections::BTreeSet<String>,
-) {
-    for f in fields.iter_mut() {
-        if let Some((renamed, to)) = rename_type_token(&f.field_type, subs) {
-            f.field_type = renamed;
-            used.insert(to);
-        }
-        if entities {
-            if let Some(to) = f.entity.as_deref().and_then(|e| subs.get(e)) {
-                used.insert(to.clone());
-                if let Ok(entity) = orbital_core_base::schema::NonEmptyText::new(to.clone()) {
-                    f.entity = Some(entity);
-                }
-            }
-            if let Some(projection) = f.projected_from.as_mut() {
-                if let Some(to) = subs.get(&projection.type_name) {
-                    used.insert(to.clone());
-                    projection.type_name = to.clone();
-                }
-            }
-        }
-        if let Some(items) = f.items.as_mut() {
-            items.edit(|item| rename_payload_field_tokens(std::slice::from_mut(item), subs, entities, used));
-        }
-        if let Some(props) = f.properties.as_mut() {
-            props.edit(|nested| rename_payload_field_tokens(nested, subs, entities, used));
-        }
-        if let Some(extra) = f.additional_properties.as_mut() {
-            extra.edit(|item| rename_payload_field_tokens(std::slice::from_mut(item), subs, entities, used));
-        }
-    }
-}
-
-/// `E`, `[E]`, `E?` or `[E?]` with `E` renamed through `subs`, and the name it was renamed to.
-fn rename_type_token(
-    token: &str,
-    subs: &orbital_core_base::collections::IndexMap<String, String>,
-) -> Option<(String, String)> {
-    let (list, inner) = match token.strip_prefix('[').and_then(|t| t.strip_suffix(']')) {
-        Some(inner) => (true, inner),
-        None => (false, token),
-    };
-    let (name, optional) = match inner.strip_suffix('?') {
-        Some(name) => (name, "?"),
-        None => (inner, ""),
-    };
-    let to = subs.get(name)?;
-    let renamed = if list { format!("[{to}{optional}]") } else { format!("{to}{optional}") };
-    Some((renamed, to.clone()))
 }
 
 /// Drop an imported auxiliary entity when its name collides with a PRIMARY
@@ -3386,7 +3310,7 @@ fn inline_orbital(
                         }
                         if let Some(subs) = alias_rebinds.get(&alias) {
                             let mut retyped = fields.clone();
-                            let used = rename_entity_types_in_payload_fields(&mut retyped, subs);
+                            let used = orbital_core_base::schema::type_rename::rename_types_in_payload_fields(&mut retyped, subs);
                             if !used.is_empty() {
                                 let own = format!("{type_name}__{}", used.join("__"));
                                 if let Some(file) = &declaring_file {
@@ -3890,23 +3814,7 @@ fn inline_orbital(
                     else {
                         return;
                     };
-                    let td = Arc::make_mut(td);
-                    td.state_machine.edit(|machine| {
-                        for event in machine.events.iter_mut().flatten() {
-                            if let Some(payload) = event.payload_schema.as_mut() {
-                                payload.edit(|fields| rename_imported_types_in_payload_fields(fields, renames));
-                            }
-                        }
-                    });
-                    if let Some(emits) = td.emits.as_mut() {
-                        emits.edit(|emits| {
-                            for emit in emits.iter_mut() {
-                                if let Some(payload) = emit.payload_schema.as_mut() {
-                                    payload.edit(|fields| rename_imported_types_in_payload_fields(fields, renames));
-                                }
-                            }
-                        });
-                    }
+                    orbital_core_base::schema::type_rename::rename_types_in_trait(Arc::make_mut(td), renames);
                 })?,
                 TraitReference::Reference { .. } => {}
             }

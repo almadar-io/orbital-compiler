@@ -185,6 +185,33 @@ fn knob_value(config: Option<&orbital_core_base::collections::IndexMap<String, C
     }
 }
 
+fn knob_records_resolvable(
+    config: Option<&orbital_core_base::collections::IndexMap<String, ConfigField>>,
+    entities: &HashMap<String, orbital_core_base::value::Shared<Vec<FieldDefinition>>>,
+) -> bool {
+    let named = |record: &Option<String>| -> bool {
+        record
+            .as_deref()
+            .and_then(|r| r.strip_prefix("@entity(")?.strip_suffix(')'))
+            .and_then(|knob| knob_value(config, knob))
+            .is_some_and(|name| entities.contains_key(&name))
+    };
+    fn walk(def: &FieldDefinition, named: &dyn Fn(&Option<String>) -> bool) -> bool {
+        named(&def.record)
+            || def.relation.as_ref().is_some_and(|r| named(&Some(r.entity.clone())))
+            || def.items.as_deref().is_some_and(|i| walk(i, named))
+            || def.additional_properties.as_deref().is_some_and(|a| walk(a, named))
+            || def.properties.iter().flat_map(|p| p.values()).any(|m| walk(m, named))
+    }
+    config.is_some_and(|c| {
+        c.values().any(|f| {
+            named(&f.record)
+                || f.items.as_deref().is_some_and(|i| walk(i, &named))
+                || f.properties.iter().flat_map(|p| p.values()).any(|m| walk(m, &named))
+        })
+    })
+}
+
 pub(crate) fn resolve_sigil_types(schema: &mut OrbitalSchema) -> Result<(), InlineError> {
     let payloads = build_payload_index(schema);
 
@@ -258,6 +285,12 @@ pub(crate) fn resolve_sigil_types(schema: &mut OrbitalSchema) -> Result<(), Inli
             let Some(fields) = entities.get(&bound) else {
                 return;
             };
+            let has = |fields: &[PayloadField]| fields.iter().any(|f| matches!(f.field_type.as_str(), "@entity" | "[@entity]"));
+            let in_emits = td.emits.as_deref().map(Vec::as_slice).unwrap_or(&[]).iter().any(|e| e.payload_schema.as_deref().is_some_and(|f| has(f)));
+            let in_events = td.state_machine.events.iter().flatten().any(|e| e.payload_schema.as_deref().is_some_and(|f| has(f)));
+            if !in_emits && !in_events {
+                return;
+            }
             let td = Arc::make_mut(td);
             let row: Vec<PayloadField> = fields.iter().map(payload_field_of).collect();
             if let Some(emits) = td.emits.as_mut() {
@@ -289,9 +322,15 @@ pub(crate) fn resolve_sigil_types(schema: &mut OrbitalSchema) -> Result<(), Inli
                 TraitReference::Inline(_) | TraitReference::Bound { .. } => {}
             }
             edit_linked(trait_ref, |td| {
+            let has = |fields: &[PayloadField]| fields.iter().any(|f| f.field_type.contains("@entity("));
+            let in_emits = td.emits.as_deref().map(Vec::as_slice).unwrap_or(&[]).iter().any(|e| e.payload_schema.as_deref().is_some_and(|f| has(f)));
+            let in_events = td.state_machine.events.iter().flatten().any(|e| e.payload_schema.as_deref().is_some_and(|f| has(f)));
+            if !in_emits && !in_events {
+                return;
+            }
             let td = Arc::make_mut(td);
             let declared = td.config.clone();
-            let resolve = |knob: &str| {
+            let resolve =|knob: &str| {
                 let name = knob_value(declared.as_ref(), knob)?;
                 let fields = entities.get(&name)?;
                 Some((
@@ -329,6 +368,9 @@ pub(crate) fn resolve_sigil_types(schema: &mut OrbitalSchema) -> Result<(), Inli
                 TraitReference::Inline(_) | TraitReference::Bound { .. } => {}
             }
             edit_linked(trait_ref, |td| {
+            if !knob_records_resolvable(td.config.as_ref(), &entities) {
+                return;
+            }
             let td = Arc::make_mut(td);
             let declared = td.config.clone();
             let Some(config) = td.config.as_mut() else {
@@ -361,6 +403,9 @@ pub(crate) fn resolve_sigil_types(schema: &mut OrbitalSchema) -> Result<(), Inli
                 TraitReference::Inline(_) | TraitReference::Bound { .. } => {}
             }
             edit_linked(trait_ref, |td| {
+            if !td.config.as_ref().is_some_and(|c| c.values().any(|f| parse_sigil(&f.field_type).is_some())) {
+                return;
+            }
             let td = Arc::make_mut(td);
             let declared = td.config.clone();
             let linked = td.linked_entity.clone();
@@ -799,6 +844,45 @@ mod tests {
         let rebuilt = field_of(&payload_field_of(&owner));
         assert_eq!(rebuilt.field_type, FieldType::Relation);
         assert_eq!(rebuilt.relation, owner.relation);
+    }
+
+    #[test]
+    fn a_trait_without_sigils_keeps_its_arc_and_one_with_a_sigil_is_rewritten() {
+        use orbital_core_base::schema::{OrbitalSchema, TraitReference};
+        use std::sync::Arc;
+        let trait_json = |name: &str, config: serde_json::Value| {
+            serde_json::json!({
+                "name": name,
+                "linkedEntity": "Panel",
+                "config": config,
+                "stateMachine": {
+                    "states": [{ "name": "idle", "isInitial": true }],
+                    "events": [{ "key": "GO" }],
+                    "transitions": [{ "from": "idle", "to": "idle", "event": "GO" }]
+                }
+            })
+        };
+        let mut schema: OrbitalSchema = from_json_value(&serde_json::json!({
+            "name": "App",
+            "orbitals": [{
+                "name": "Holder",
+                "entity": { "name": "Panel", "persistence": "runtime", "fields": [{ "name": "id", "type": "string", "required": true }] },
+                "traits": [
+                    trait_json("Plain", serde_json::json!({ "label": { "type": "string" } })),
+                    trait_json("Sigiled", serde_json::json!({ "who": { "type": "@user" } }))
+                ],
+                "pages": []
+            }]
+        }))
+        .expect("schema fixture");
+        let arc = |s: &OrbitalSchema, i: usize| match &s.orbitals[0].traits[i] {
+            TraitReference::Inline(a) => Arc::clone(a),
+            _ => panic!("inline trait"),
+        };
+        let (plain, sigiled) = (arc(&schema, 0), arc(&schema, 1));
+        super::resolve_sigil_types(&mut schema).expect("resolves");
+        assert!(Arc::ptr_eq(&plain, &arc(&schema, 0)));
+        assert!(!Arc::ptr_eq(&sigiled, &arc(&schema, 1)));
     }
 
     /// Control: a plain string member is unchanged by the round trip.

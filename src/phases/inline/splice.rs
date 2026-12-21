@@ -76,6 +76,9 @@ pub(crate) fn splice_lambda_trait_refs(
         }
         let mut host_outcome: Result<(), InlineError> = Ok(());
         edit_linked(tr, |td| host_outcome = (|| -> Result<(), InlineError> {
+        if !body_names_template(td, &templates, &id_to_name) {
+            return Ok(());
+        }
         let td = Arc::make_mut(td);
         let path = format!("{}.traits[name={}]", orbital_path, td.name);
         // The host's own embed side-map drives id-primary resolution for the
@@ -143,6 +146,38 @@ pub(crate) fn splice_lambda_trait_refs(
         return Ok(Vec::new());
     }
     Ok(remove_consumed_wrappers(orbital, &spliced))
+}
+
+fn expr_names_template(
+    expr: &SExpression,
+    embed: Option<&orbital_core_base::collections::IndexMap<String, String>>,
+    templates: &HashMap<String, SpliceEntry>,
+    id_to_name: &orbital_core_base::collections::IndexMap<String, String>,
+) -> bool {
+    match expr {
+        SExpression::String(s) => s.strip_prefix("@trait.").is_some_and(|token| {
+            let name = embed
+                .and_then(|m| m.get(token))
+                .and_then(|id| id_to_name.get(id))
+                .map(String::as_str)
+                .unwrap_or(token);
+            templates.contains_key(name)
+        }),
+        SExpression::Array(items) => items.iter().any(|i| expr_names_template(i, embed, templates, id_to_name)),
+        SExpression::Object(map) => map.values().any(|v| expr_names_template(v, embed, templates, id_to_name)),
+        _ => false,
+    }
+}
+
+fn body_names_template(
+    td: &TraitDefinition,
+    templates: &HashMap<String, SpliceEntry>,
+    id_to_name: &orbital_core_base::collections::IndexMap<String, String>,
+) -> bool {
+    let embed = td.trait_embed_ids.as_ref();
+    let hit = |e: &SExpression| expr_names_template(e, embed, templates, id_to_name);
+    td.state_machine.transitions.iter().any(|t| t.effects.iter().flatten().any(hit))
+        || td.ticks.iter().flatten().any(|t| t.effects.iter().any(hit))
 }
 
 /// The structural render-only test. Returns the single render-ui pattern
@@ -1068,6 +1103,31 @@ mod tests {
         splice_lambda_trait_refs(&mut orbital, "orbitals[0]").expect("splice must succeed");
         let json = serde_json::to_string(&host_pattern_of_effect(&orbital, "Host")).unwrap();
         assert!(json.contains("@trait.InlineW1"), "{json}");
+    }
+
+    #[test]
+    fn a_trait_naming_no_template_keeps_its_arc_and_a_naming_one_is_rewritten() {
+        let wrapper = render_only_trait("InlineW1", s("leaf"));
+        let plain = host_with_render("Plain", lambda_render_pattern(vec![s("text")]));
+        let naming = host_with_render("Naming", lambda_render_pattern(vec![s("@trait.InlineW1")]));
+        let mut orbital = make_orbital(vec![wrapper, plain, naming]);
+        let before = |o: &Orbital, i: usize| match &o.traits[i] {
+            TraitReference::Inline(a) => Arc::clone(a),
+            _ => panic!(),
+        };
+        let plain_before = before(&orbital, 1);
+        let naming_before = before(&orbital, 2);
+        splice_lambda_trait_refs(&mut orbital, "orbitals[0]").expect("splice must succeed");
+        let plain_after = orbital.traits.iter().find_map(|t| match t {
+            TraitReference::Inline(a) if a.name == "Plain" => Some(Arc::clone(a)),
+            _ => None,
+        });
+        assert!(Arc::ptr_eq(&plain_before, &plain_after.expect("plain kept")));
+        let naming_after = orbital.traits.iter().find_map(|t| match t {
+            TraitReference::Inline(a) if a.name == "Naming" => Some(Arc::clone(a)),
+            _ => None,
+        });
+        assert!(!Arc::ptr_eq(&naming_before, &naming_after.expect("naming kept")));
     }
 
     fn host_pattern_of_effect(orbital: &Orbital, name: &str) -> serde_json::Value {
