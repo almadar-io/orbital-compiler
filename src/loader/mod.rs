@@ -628,7 +628,9 @@ fn prelower_with(
         for _ in 0..workers {
             let (shared, queue, wake, exports) = (shared.clone(), &queue, &wake, &exports);
             let spawned = std::thread::Builder::new().stack_size(64 * 1024 * 1024).spawn_scoped(scope, move || {
-                let mut loader = ExternalOrbitalLoader::new(LoaderConfig { reads: Default::default(), ..config.clone() });
+                let reads = orbital_core_base::read_set::ReadRecorder::new();
+                let _epoch = reads.epoch();
+                let mut loader = ExternalOrbitalLoader::new(LoaderConfig { reads: reads.clone(), ..config.clone() });
                 setup(&mut loader);
                 loader.shared = Some(shared);
                 loop {

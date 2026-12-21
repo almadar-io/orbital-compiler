@@ -34,6 +34,7 @@ mod input_number_narrowing;
 mod intrinsic_rebind_merge;
 mod lazy_uses;
 mod resolved_written_once;
+mod share_uses_refusal;
 mod listener_refinement_carry;
 mod multi_entity_rebind_merge;
 mod multi_instance_explicit_companion;

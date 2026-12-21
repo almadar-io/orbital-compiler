@@ -428,13 +428,26 @@ fn kept_catalogs(catalogs: Option<&Catalogs>, keep: impl Fn(&str) -> bool) -> Op
 /// instead of the program.
 fn store_lazy(lazy: &mut [ResolvedLazy], options: &CompilerOptions, source_path: Option<&Path>) {
     let Some(cache) = options.lazy_cache.0.as_ref() else { return };
-    for child in lazy {
-        let Ok(digest) = orbital_core_base::program_ref::ProgramDigest::of(&child.schema) else { continue };
-        let key = digest.to_hex();
-        let reads = Default::default();
-        cache.put(&lazy_cache_slot(&child.orb_ref, source_path), &key, CachedLazyRef { resolved: child, reads: &reads });
-        child.cache_key = Some(key);
+    // Each part is digested and written on its own, so the parts are stored on worker threads.
+    let store = |part: &mut [ResolvedLazy]| {
+        for child in part {
+            let Ok(digest) = orbital_core_base::program_ref::ProgramDigest::of(&child.schema) else { continue };
+            let key = digest.to_hex();
+            let reads = Default::default();
+            cache.put(&lazy_cache_slot(&child.orb_ref, source_path), &key, CachedLazyRef { resolved: child, reads: &reads });
+            child.cache_key = Some(key);
+        }
+    };
+    let workers = std::thread::available_parallelism().map_or(1, |n| n.get());
+    if workers < 2 || lazy.len() < 2 {
+        return store(lazy);
     }
+    let size = lazy.len().div_ceil(workers);
+    std::thread::scope(|scope| {
+        for part in lazy.chunks_mut(size) {
+            scope.spawn(|| store(part));
+        }
+    });
 }
 
 /// Records the pages of a resolved lazy behavior on its importer.
