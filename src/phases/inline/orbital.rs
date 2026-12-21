@@ -2032,7 +2032,11 @@ pub(crate) fn resolve_orbital_reference(
     for sibling in siblings.iter_mut() {
         match sibling {
             TraitReference::Inline(_) | TraitReference::Bound { .. } => {
-                edit_linked(sibling, |td| rewrite_trait_embed_tokens(Arc::make_mut(td), &embed_subs))?
+                if !embed_subs.is_empty() {
+                    edit_linked(sibling, |td| {
+                        rewrite_trait_embed_tokens(Arc::make_mut(td), &embed_subs);
+                    })?
+                }
             }
             TraitReference::Reference { binding, .. } => {
                 if let Some(config) = binding.config.as_mut() {

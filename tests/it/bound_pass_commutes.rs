@@ -168,3 +168,9 @@ fn an_imported_atom_used_twice_is_bound_at_the_uses_site_before_sharing() {
     let names: Vec<_> = linked.orbitals.iter().flat_map(|o| &o.traits).filter_map(TraitReference::trait_name).collect();
     assert!(names.iter().all(|n| n.contains("NoteView")), "{names:?}");
 }
+
+#[test]
+fn inline_schema_commutes_with_link() {
+    let config = orbital_compiler::phases::InlineConfig::default();
+    commutes(|schema| orbital_compiler::phases::inline_schema(schema, &config, None).expect("inlines"));
+}

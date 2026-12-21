@@ -1849,7 +1849,10 @@ fn prefix_orbital_traits(
             for tr in orbitals[*orbital_idx].traits.iter_mut() {
                 match tr {
                     TraitReference::Inline(_) | TraitReference::Bound { .. } => edit_linked(tr, |td| {
-                        rewrite_trait_embed_tokens(Arc::make_mut(td), &renames);
+                        let mut rewritten = (**td).clone();
+                        if rewrite_trait_embed_tokens(&mut rewritten, &renames) {
+                            *td = Arc::new(rewritten);
+                        }
                     })?,
                     TraitReference::Reference { .. } => {}
                 }

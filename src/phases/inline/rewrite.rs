@@ -940,7 +940,12 @@ pub(crate) fn resolve_schema_type_param_sentinels(orbitals: &mut [Orbital]) -> R
                             return;
                         }
                         let Some(entity_def) = all.get(&name) else { return };
-                        outcome = try_resolve_type_param_sentinels(Arc::make_mut(trait_def), Some(entity_def), &all, &types_by_name).map(|_| ());
+                        let mut copy = (**trait_def).clone();
+                        outcome = try_resolve_type_param_sentinels(&mut copy, Some(entity_def), &all, &types_by_name).map(|changed| {
+                            if changed {
+                                *trait_def = Arc::new(copy);
+                            }
+                        });
                     })?;
                     outcome?;
                 }

@@ -130,8 +130,10 @@ fn apply_overrides_to_page(
                             TraitReference::Reference { .. } => continue,
                             TraitReference::Inline(_) | TraitReference::Bound { .. } => {}
                         }
-                        edit_linked(trait_ref, |inline_trait| {
-                            let inline_trait = Arc::make_mut(inline_trait);
+                        edit_linked(trait_ref, |linked_trait| {
+                            let mut changed = false;
+                            let mut rebound = (**linked_trait).clone();
+                            let inline_trait = &mut rebound;
                             // V4 leverage-ids: augment the page-primary rebind
                             // subs with any stale token name the trait's
                             // `entity_ref_ids` side-map ties to its bound entity
@@ -146,31 +148,35 @@ fn apply_overrides_to_page(
                             // matched the original.
                             if let Some(le) = inline_trait.linked_entity.as_mut() {
                                 if let Some(to) = trait_subs.get(le) {
+                                    changed |= le != to;
                                     *le = to.clone();
                                 }
                             }
                             for p in inline_trait.propositions_mut() {
-                                rewrite_identifiers(p, &trait_subs, &event_subs);
+                                changed |= rewrite_identifiers(p, &trait_subs, &event_subs);
                             }
                             for transition in inline_trait.state_machine.transitions.iter_mut() {
                                 if let Some(guard) = transition.guard.as_mut() {
-                                    rewrite_identifiers(guard, &trait_subs, &event_subs);
+                                    changed |= rewrite_identifiers(guard, &trait_subs, &event_subs);
                                 }
                                 if let Some(effects) = transition.effects.as_mut() {
                                     for effect in effects.iter_mut() {
-                                        rewrite_identifiers(effect, &trait_subs, &event_subs);
+                                        changed |= rewrite_identifiers(effect, &trait_subs, &event_subs);
                                     }
                                 }
                             }
                             if let Some(ticks) = inline_trait.ticks.as_mut() {
                                 for tick in ticks.iter_mut() {
                                     if let Some(guard) = tick.guard.as_mut() {
-                                        rewrite_identifiers(guard, &trait_subs, &event_subs);
+                                        changed |= rewrite_identifiers(guard, &trait_subs, &event_subs);
                                     }
                                     for effect in tick.effects.iter_mut() {
-                                        rewrite_identifiers(effect, &trait_subs, &event_subs);
+                                        changed |= rewrite_identifiers(effect, &trait_subs, &event_subs);
                                     }
                                 }
+                            }
+                            if changed {
+                                *linked_trait = Arc::new(rebound);
                             }
                         })?;
                     }
