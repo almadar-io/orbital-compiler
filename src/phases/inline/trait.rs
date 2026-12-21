@@ -3,8 +3,8 @@
 
 use super::context::{parse_reference, InlineContext, ParsedReference};
 use super::rewrite::apply_inline_config_defaults;
-use orbital_core_eval::link::{instantiate_in, InstantiateContext};
-use orbital_core_eval::link::overrides::apply_overrides_to_trait;
+use orbital_core_eval::link::{instantiate, instantiate_in, InstantiateContext};
+use orbital_core_eval::link::overrides::{apply_overrides_to_trait, bind_deferred_use, override_outcome};
 #[cfg(test)]
 use orbital_core_eval::link::overrides::local_payload_fields_for_knob;
 use orbital_core_base::schema::instantiate::{
@@ -32,6 +32,36 @@ fn links_after_overrides(
         super::trait_facts::TraitLinks::with_siblings(td, source.links.siblings.clone())
     } else {
         super::trait_facts::TraitLinks::of(td)
+    }
+}
+
+#[cfg(debug_assertions)]
+fn first_json_difference(a: &serde_json::Value, b: &serde_json::Value, path: &str) -> Option<String> {
+    use serde_json::Value;
+    match (a, b) {
+        (Value::Object(x), Value::Object(y)) => {
+            for (key, left) in x {
+                let here = format!("{path}/{key}");
+                match y.get(key) {
+                    Some(right) => {
+                        if let Some(found) = first_json_difference(left, right, &here) {
+                            return Some(found);
+                        }
+                    }
+                    None => return Some(here),
+                }
+            }
+            y.keys().find(|key| !x.contains_key(*key)).map(|key| format!("{path}/{key}"))
+        }
+        (Value::Array(x), Value::Array(y)) => {
+            for (at, (left, right)) in x.iter().zip(y).enumerate() {
+                if let Some(found) = first_json_difference(left, right, &format!("{path}/{at}")) {
+                    return Some(found);
+                }
+            }
+            (x.len() != y.len()).then(|| format!("{path}/{}", x.len().min(y.len())))
+        }
+        _ => (a != b).then(|| path.to_string()),
     }
 }
 
@@ -1159,6 +1189,8 @@ pub(crate) fn inline_traits(
                                     let source_facts = ctx.trait_facts(&alias, &trait_def);
                                     let upstream_declaration =
                                         ctx.collect_references.then(|| Arc::clone(&trait_def));
+                                    let pristine = Arc::clone(&trait_def);
+                                    let mut body_touched = false;
                                     let mut trait_def = Arc::unwrap_or_clone(trait_def);
                                     if let Some(definition) = upstream_declaration {
                                         let entry = ctx.get_entry(&alias)?;
@@ -1347,6 +1379,7 @@ pub(crate) fn inline_traits(
                                             None,
                                             Some(&overridable),
                                         ) {
+                                            body_touched = true;
                                             let cfg = trait_def.config.get_or_insert_with(
                                                 orbital_core_base::collections::IndexMap::default,
                                             );
@@ -1415,28 +1448,103 @@ pub(crate) fn inline_traits(
                                             local.trait_definition(trait_def);
                                         }
                                     };
-                                    let (linked_def, outcome) = instantiate_in(
-                                        Arc::new(trait_def),
-                                        &binding,
-                                        &mut InstantiateContext {
+                                    let bound_binding = (ctx.defer_config_subst
+                                        && !body_touched
+                                        && alias_subs.is_none()
+                                        && local_types.as_ref().is_none_or(|local| !local.trait_needs_qualify(&pristine)))
+                                    .then(|| {
+                                        bind_deferred_use(
+                                            &pristine,
+                                            TraitBinding { id: decl_id.clone(), ..binding.clone() },
                                             entity_ids,
-                                            defer_config_subst: ctx.defer_config_subst,
-                                            declared_types: Some(&declared_types),
-                                            after_overrides: &mut after_overrides,
-                                        },
-                                    )?;
-                                    let mut trait_def = Arc::unwrap_or_clone(linked_def);
+                                        )
+                                    })
+                                    .flatten();
+                                    let (use_name, links, use_reference, outcome) = match bound_binding {
+                                        Some(bound_binding) => {
+                                            let outcome = override_outcome(&pristine, &bound_binding, Some(&declared_types))?;
+                                            #[cfg(debug_assertions)]
+                                            {
+                                                let mut legacy_body = (*pristine).clone();
+                                                if let Some(decl) = decl_id.as_ref() {
+                                                    legacy_body.id = Some(decl.clone());
+                                                }
+                                                let mut keep = |_: &mut TraitDefinition| {};
+                                                let (expected, _) = instantiate_in(
+                                                    Arc::new(legacy_body),
+                                                    &bound_binding,
+                                                    &mut InstantiateContext {
+                                                        entity_ids,
+                                                        defer_config_subst: true,
+                                                        declared_types: Some(&declared_types),
+                                                        after_overrides: &mut keep,
+                                                    },
+                                                )?;
+                                                let actual = instantiate(&pristine, &bound_binding)
+                                                    .unwrap_or_else(|error| panic!("bound use of trait `{}` refused: {error:?}", pristine.name));
+                                                let expected = serde_json::to_value(&*expected).expect("trait serializes");
+                                                let actual = serde_json::to_value(&*actual).expect("trait serializes");
+                                                if let Some(path) = first_json_difference(&expected, &actual, "") {
+                                                    panic!(
+                                                        "bound use of trait `{}` differs from its copy at `{path}`",
+                                                        pristine.name
+                                                    );
+                                                }
+                                            }
+                                            let use_name = bound_binding.name.clone().unwrap_or_else(|| pristine.name.clone());
+                                            let links = if ref_config_arg.is_none()
+                                                && pristine.config.as_ref().is_none_or(|c| c.is_empty())
+                                            {
+                                                let mut links = super::trait_facts::TraitLinks::with_siblings(
+                                                    &pristine,
+                                                    source_facts.links.siblings.clone(),
+                                                );
+                                                links.name = use_name.clone();
+                                                links
+                                            } else {
+                                                let folded = instantiate(
+                                                    &pristine,
+                                                    &TraitBinding {
+                                                        name: bound_binding.name.clone(),
+                                                        config: bound_binding.config.clone(),
+                                                        ..TraitBinding::default()
+                                                    },
+                                                )
+                                                .map_err(orbital_core_eval::link::overrides::LinkError::from)?;
+                                                super::trait_facts::TraitLinks::of(&folded)
+                                            };
+                                            let reference = TraitReference::Bound {
+                                                body: Arc::clone(&pristine),
+                                                binding: Arc::new(bound_binding),
+                                            };
+                                            (use_name, links, reference, outcome)
+                                        }
+                                        None => {
+                                            let (linked_def, outcome) = instantiate_in(
+                                                Arc::new(trait_def),
+                                                &binding,
+                                                &mut InstantiateContext {
+                                                    entity_ids,
+                                                    defer_config_subst: ctx.defer_config_subst,
+                                                    declared_types: Some(&declared_types),
+                                                    after_overrides: &mut after_overrides,
+                                                },
+                                            )?;
+                                            let links = links_after_overrides(&linked_def, &source_facts, ref_config_arg.is_some());
+                                            (linked_def.name.clone(), links, TraitReference::Inline(linked_def), outcome)
+                                        }
+                                    };
                                     recorder.extend(outcome.provenance);
                                     ctx.gated_os_uses.borrow_mut().absorb(outcome.gated_os_uses);
                                     ctx.knob_reads.borrow_mut().extend(
-                                        outcome.knob_reads.into_iter().map(|read| (trait_def.name.clone(), read)),
+                                        outcome.knob_reads.into_iter().map(|read| (use_name.clone(), read)),
                                     );
                                     owner_subs
-                                        .entry(trait_def.name.clone())
+                                        .entry(use_name.clone())
                                         .or_default()
-                                        .insert(original_name.clone(), trait_def.name.clone());
-                                    if trait_def.name != original_name {
-                                        rename_map.insert(original_name, trait_def.name.clone());
+                                        .insert(original_name.clone(), use_name.clone());
+                                    if use_name != original_name {
+                                        rename_map.insert(original_name, use_name.clone());
                                     }
                                     if let Some(evmap) = events_override.as_ref() {
                                         let pruned: orbital_core_base::collections::IndexMap<
@@ -1451,7 +1559,7 @@ pub(crate) fn inline_traits(
                                             .collect();
                                         if !pruned.is_empty() {
                                             event_renames_by_trait
-                                                .insert(trait_def.name.clone(), pruned);
+                                                .insert(use_name.clone(), pruned);
                                         }
                                     }
                                     // Collision check happens AFTER
@@ -1460,9 +1568,9 @@ pub(crate) fn inline_traits(
                                     // compare. Two references with
                                     // distinct `name` overrides will
                                     // never collide here.
-                                    if !seen_names.insert(trait_def.name.clone()) {
+                                    if !seen_names.insert(use_name.clone()) {
                                         return Err(InlineError::DuplicateTraitName {
-                                            name: trait_def.name.clone(),
+                                            name: use_name.clone(),
                                             path: trait_path.clone(),
                                         });
                                     }
@@ -1487,34 +1595,26 @@ pub(crate) fn inline_traits(
                                         ));
                                     }
                                     for key in instance_keys {
-                                        explicit_ref_instances.insert(key, trait_def.name.clone());
+                                        explicit_ref_instances.insert(key, use_name.clone());
                                     }
                                     // Record this resolved ref so the sibling-pull
                                     // pass below can instantiate any same-alias
                                     // `@trait.X` siblings its body references,
                                     // rebinding them with the SAME linkedEntity.
-                                    for (sibling, receiver) in sibling_trait_refs_of(
-                                        &links_after_overrides(
-                                            &trait_def,
-                                            &source_facts,
-                                            ref_config_arg.is_some(),
-                                        ),
-                                        &alias,
-                                        &name,
-                                        ctx,
-                                        &host_routes,
-                                    ) {
+                                    for (sibling, receiver) in
+                                        sibling_trait_refs_of(&links, &alias, &name, ctx, &host_routes)
+                                    {
                                         sibling_pull_work.push((
                                             alias.clone(),
                                             sibling,
                                             linked_entity.clone(),
-                                            trait_def.name.clone(),
-                                            trait_def.name.clone(),
+                                            use_name.clone(),
+                                            use_name.clone(),
                                             source_linked_entity.clone(),
                                             receiver,
                                         ));
                                     }
-                                    result.push(TraitReference::Inline(Arc::new(trait_def)));
+                                    result.push(use_reference);
                                 }
                                 other => {
                                     // Defensive: `ctx.get_trait` is
