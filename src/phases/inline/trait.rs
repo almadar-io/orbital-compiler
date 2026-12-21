@@ -293,7 +293,7 @@ pub(super) fn forwarded_sibling_config(
     schema_config: Option<&orbital_core_base::collections::IndexMap<String, ConfigField>>,
 ) -> Option<orbital_core_base::collections::IndexMap<String, ConfigField>> {
     let declared_trait_of =
-        |name: &str| -> Option<Arc<TraitDefinition>> { result.iter().find_map(|tr| orbital_core_eval::link::linked(tr).filter(|td| td.name == name)) };
+        |name: &str| -> Option<Arc<TraitDefinition>> { result.iter().find(|tr| !matches!(tr, TraitReference::Reference { .. }) && tr.trait_name() == Some(name)).and_then(orbital_core_eval::link::linked) };
     // Innermost-first: `parent_name` itself, then its own parent (via
     // `parent_of`), and so on out to the top-level trait. Bounded by
     // `result.len()` (the chain can never be longer than the traits
@@ -852,7 +852,7 @@ fn inherit_embedder_dispatch(
     if child.dispatch.is_some() {
         return;
     }
-    child.dispatch = traits.iter().find_map(|tr| orbital_core_eval::link::linked(tr).filter(|td| td.name == embedder).and_then(|td| td.dispatch));
+    child.dispatch = traits.iter().find(|tr| !matches!(tr, TraitReference::Reference { .. }) && tr.trait_name() == Some(embedder)).and_then(orbital_core_eval::link::linked).and_then(|td| td.dispatch);
 }
 
 /// `(alias, entity)` pairs an explicit ref of the alias stays bound to. A sibling ref that rebinds such an
@@ -1836,8 +1836,9 @@ pub(crate) fn inline_traits(
             // several orbitals composing that atom, in the orbital that declares the pulling parent.
             let parent_source = result
                 .iter()
+                .filter(|tr| !matches!(tr, TraitReference::Reference { .. }) && tr.trait_name() == Some(parent_name.as_str()))
                 .find_map(|tr| {
-                    orbital_core_eval::link::linked(tr).filter(|td| td.name == parent_name).map(|td| {
+                    orbital_core_eval::link::linked(tr).map(|td| {
                         td.source_behavior
                             .as_ref()
                             .filter(|sb| sb.alias == alias)
@@ -2022,7 +2023,8 @@ pub(crate) fn inline_traits(
     // after dedup; the id must follow the surviving declaration.
     let local_inline_trait_ids: HashMap<String, Option<String>> = result
         .iter()
-        .filter_map(|tr| orbital_core_eval::link::linked(tr).map(|td| (td.name.clone(), td.id.clone())))
+        .filter(|tr| !matches!(tr, TraitReference::Reference { .. }))
+        .filter_map(|tr| tr.trait_name().map(|name| (name.to_string(), tr.trait_decl_id().map(str::to_string))))
         .collect();
 
     for trait_ref in result.iter_mut() {

@@ -3,13 +3,10 @@
 //! `link::overrides::declared_list_types`) gets the program types it names. No operator argument is wrapped any more:
 //! declared types are static and the kernel checks no argument.
 
-use super::set::ExprReturnCtx;
-use super::{GuaranteedPayloads, TraitScopes};
-use orbital_core_eval::type_scope::declared_types::DeclaredTypes;
 use orbital_core_base::ir::types::{DeclaredShape, OirType, ShapeError};
 use orbital_core_base::schema::types::PayloadField;
 use orbital_core_base::schema::{
-    EntityDefinition, OrbitalSchema, RewriteVisit, SExpression, TraitDefinition,
+    OrbitalSchema, RewriteVisit, SExpression, TraitDefinition,
 };
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -37,124 +34,60 @@ fn unchanged_list(old: &[SExpression], new: &[SExpression]) -> bool {
 pub fn record_declared_shapes(schema: &mut OrbitalSchema) -> Result<(), crate::phases::resolve::ResolveError> {
     let recorded = {
         let view: &OrbitalSchema = schema;
-        let mut entities: HashMap<String, &EntityDefinition> = HashMap::new();
-        for orbital in &view.orbitals {
-            if let Some(entity) = orbital.entity.as_inline() {
-                entities.insert(entity.name.clone(), entity);
-            }
-            for aux in orbital.auxiliary_entities.iter().flatten() {
-                if let Some(entity) = aux.as_inline() {
-                    entities.insert(entity.name.clone(), entity);
-                }
-            }
-        }
-        let mut recorded: Vec<TraitShapes> = Vec::new();
-        let guaranteed = GuaranteedPayloads::new();
-        let declared = DeclaredTypes::new(view);
-        // The shapes of a trait body depend only on the trait (its Arc), the program-wide inputs held above
-        // (entities, guaranteed payloads, declared types, the program) and the orbital's alias table.
-        let mut computed: HashMap<usize, Vec<(Arc<TraitDefinition>, Aliases, TraitShapes)>> = HashMap::new();
+        let version = view.type_contract_version;
+        let mut work: Vec<(usize, usize, Arc<Aliases>)> = Vec::new();
         for (i, orbital) in view.orbitals.iter().enumerate() {
             let mut aliases = view.types.clone().unwrap_or_default();
             aliases.extend(orbital.types.clone().unwrap_or_default());
-            for (j, trait_ref) in orbital.traits.iter().enumerate() {
-                let linked_trait = orbital_core_eval::link::linked(trait_ref);
-                let Some(trait_def) = &linked_trait else {
+            let aliases = Arc::new(aliases);
+            for j in 0..orbital.traits.len() {
+                work.push((i, j, Arc::clone(&aliases)));
+            }
+        }
+        // Each trait's shapes depend only on the linked trait, the program's contract version and the orbital's
+        // alias table, so the traits are shaped on worker threads; a trait shared by several uses is shaped once per thread.
+        let shape_chunk = |chunk: &[(usize, usize, Arc<Aliases>)]| -> Result<Vec<TraitShapes>, ShapeError> {
+            let mut computed: HashMap<usize, Vec<(Arc<TraitDefinition>, Arc<Aliases>, TraitShapes)>> = HashMap::new();
+            let mut recorded = Vec::new();
+            for (i, j, aliases) in chunk {
+                let (i, j) = (*i, *j);
+                let Some(trait_def) = orbital_core_eval::link::linked(&view.orbitals[i].traits[j]) else {
                     continue;
                 };
-                let key = Arc::as_ptr(trait_def) as usize;
+                let key = Arc::as_ptr(&trait_def) as usize;
                 let hit = computed
                     .get(&key)
-                    .and_then(|held| held.iter().find(|(t, a, _)| Arc::ptr_eq(t, trait_def) && *a == aliases))
+                    .and_then(|held| held.iter().find(|(t, a, _)| Arc::ptr_eq(t, &trait_def) && (Arc::ptr_eq(a, aliases) || **a == **aliases)))
                     .map(|(_, _, shapes)| TraitShapes { orbital: i, trait_at: j, ..shapes.clone() });
-                if let Some(out) = hit {
-                    if !out.transitions.is_empty() || !out.ticks.is_empty() {
-                        recorded.push(out);
+                let out = match hit {
+                    Some(out) => out,
+                    None => {
+                        let out = shapes_of(&trait_def, version, aliases, i, j)?;
+                        computed.entry(key).or_default().push((Arc::clone(&trait_def), Arc::clone(aliases), out.clone()));
+                        out
                     }
-                    continue;
-                }
-                #[cfg(test)]
-                COMPUTED.with(|c| c.set(c.get() + 1));
-                let scopes = TraitScopes::with_declared(view, trait_def, &entities, &guaranteed, &declared);
-                let mut out = TraitShapes {
-                    orbital: i,
-                    trait_at: j,
-                    transitions: Vec::new(),
-                    ticks: Vec::new(),
                 };
-                for (k, transition) in trait_def.state_machine.transitions.iter().enumerate() {
-                    let payload = scopes.payload_for(&transition.event);
-                    let types = scopes.types_for(view, trait_def, &transition.event);
-                    let ctx = ExprReturnCtx {
-                        entity: &scopes.entity_field_types,
-                        payload: &payload,
-                        types: Some(&types),
-                        schema: Some(view),
-                    };
-                    let guard = transition
-                        .guard
-                        .as_ref()
-                        .map(|guard| declare(guard, &ctx, &aliases))
-                        .transpose()?;
-                    let effects = transition
-                        .effects
-                        .as_ref()
-                        .map(|effects| {
-                            effects
-                                .iter()
-                                .map(|e| declare(e, &ctx, &aliases))
-                                .collect::<Result<Vec<_>, _>>()
-                        })
-                        .transpose()?;
-                    let guard_kept = match (&transition.guard, &guard) {
-                        (Some(old), Some(new)) => old.same_node(new),
-                        _ => true,
-                    };
-                    let effects_kept = match (&transition.effects, &effects) {
-                        (Some(old), Some(new)) => unchanged_list(old, new),
-                        _ => true,
-                    };
-                    if !(guard_kept && effects_kept) {
-                        out.transitions.push((k, guard, effects));
-                    }
-                }
-                if let Some(ticks) = &trait_def.ticks {
-                    let ctx = ExprReturnCtx {
-                        entity: &scopes.entity_field_types,
-                        payload: &scopes.payload_field_types,
-                        types: Some(&scopes.tick_types),
-                        schema: Some(view),
-                    };
-                    for (k, tick) in ticks.iter().enumerate() {
-                        let guard = tick
-                            .guard
-                            .as_ref()
-                            .map(|guard| declare(guard, &ctx, &aliases))
-                            .transpose()?;
-                        let effects: Vec<SExpression> = tick
-                            .effects
-                            .iter()
-                            .map(|e| declare(e, &ctx, &aliases))
-                            .collect::<Result<_, _>>()?;
-                        let guard_kept = match (&tick.guard, &guard) {
-                            (Some(old), Some(new)) => old.same_node(new),
-                            _ => true,
-                        };
-                        if !(guard_kept && unchanged_list(&tick.effects, &effects)) {
-                            out.ticks.push((k, guard, effects));
-                        }
-                    }
-                }
-                computed
-                    .entry(key)
-                    .or_default()
-                    .push((Arc::clone(trait_def), aliases.clone(), out.clone()));
                 if !out.transitions.is_empty() || !out.ticks.is_empty() {
                     recorded.push(out);
                 }
             }
+            Ok(recorded)
+        };
+        let workers = std::thread::available_parallelism().map_or(1, |n| n.get());
+        if workers < 2 || work.len() < 256 {
+            shape_chunk(&work)?
+        } else {
+            let size = work.len().div_ceil(workers);
+            let parts: Vec<Result<Vec<TraitShapes>, ShapeError>> = std::thread::scope(|scope| {
+                let handles: Vec<_> = work.chunks(size).map(|chunk| scope.spawn(move || shape_chunk(chunk))).collect();
+                handles.into_iter().map(|h| h.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic))).collect()
+            });
+            let mut recorded = Vec::new();
+            for part in parts {
+                recorded.extend(part?);
+            }
+            recorded
         }
-        recorded
     };
     for shapes in recorded {
         orbital_core_eval::link::edit_linked(&mut schema.orbitals[shapes.orbital].traits[shapes.trait_at], |target| {
@@ -185,10 +118,9 @@ pub fn record_declared_shapes(schema: &mut OrbitalSchema) -> Result<(), crate::p
 /// `expr` with each `json/parse` / `yaml/parse` / `as` shape naming a program alias recorded as that alias's type (G-ORB-420).
 fn declare(
     expr: &SExpression,
-    ctx: &ExprReturnCtx<'_>,
+    version: Option<u32>,
     aliases: &Aliases,
 ) -> Result<SExpression, ShapeError> {
-    let version = ctx.schema.and_then(|schema| schema.type_contract_version);
     record_parse_shapes(expr, aliases, version)
 }
 
@@ -620,4 +552,44 @@ mod tests {
         record_declared_shapes(&mut schema).expect("shapes");
         assert_eq!(effect_of(&schema), effect);
     }
+}
+
+/// The shapes `declare` records in one linked trait's guards and effects: only what changes.
+fn shapes_of(trait_def: &TraitDefinition, version: Option<u32>, aliases: &Aliases, i: usize, j: usize) -> Result<TraitShapes, ShapeError> {
+    #[cfg(test)]
+    COMPUTED.with(|c| c.set(c.get() + 1));
+    let mut out = TraitShapes { orbital: i, trait_at: j, transitions: Vec::new(), ticks: Vec::new() };
+    for (k, transition) in trait_def.state_machine.transitions.iter().enumerate() {
+        let guard = transition.guard.as_ref().map(|guard| declare(guard, version, aliases)).transpose()?;
+        let effects = transition
+            .effects
+            .as_ref()
+            .map(|effects| effects.iter().map(|e| declare(e, version, aliases)).collect::<Result<Vec<_>, _>>())
+            .transpose()?;
+        let guard_kept = match (&transition.guard, &guard) {
+            (Some(old), Some(new)) => old.same_node(new),
+            _ => true,
+        };
+        let effects_kept = match (&transition.effects, &effects) {
+            (Some(old), Some(new)) => unchanged_list(old, new),
+            _ => true,
+        };
+        if !(guard_kept && effects_kept) {
+            out.transitions.push((k, guard, effects));
+        }
+    }
+    if let Some(ticks) = &trait_def.ticks {
+        for (k, tick) in ticks.iter().enumerate() {
+            let guard = tick.guard.as_ref().map(|guard| declare(guard, version, aliases)).transpose()?;
+            let effects: Vec<SExpression> = tick.effects.iter().map(|e| declare(e, version, aliases)).collect::<Result<_, _>>()?;
+            let guard_kept = match (&tick.guard, &guard) {
+                (Some(old), Some(new)) => old.same_node(new),
+                _ => true,
+            };
+            if !(guard_kept && unchanged_list(&tick.effects, &effects)) {
+                out.ticks.push((k, guard, effects));
+            }
+        }
+    }
+    Ok(out)
 }

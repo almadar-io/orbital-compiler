@@ -254,8 +254,8 @@ mod tests {
                     .expect("shapes")
             })
         };
-        assert_eq!(shapes(3), 1);
-        assert_eq!(shapes(6), 1, "six consuming traits still run it once");
+        assert_eq!(shapes(3), 0, "recording shapes reads no payloads");
+        assert_eq!(shapes(6), 0, "recording shapes reads no payloads");
         let validate = |count: usize| {
             let program = consumers(count, true);
             runs_while(|| {
