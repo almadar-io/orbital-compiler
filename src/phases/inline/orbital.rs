@@ -19,9 +19,8 @@
 
 use std::sync::Arc;
 use super::context::{parse_reference, InlineContext, ParsedReference};
-use super::r#trait::{
-    apply_overrides_to_trait, forwarded_sibling_config_from_tracked,
-};
+use super::r#trait::forwarded_sibling_config_from_tracked;
+use orbital_core_eval::link::overrides::apply_overrides_to_trait;
 use orbital_core_eval::link::edit_linked;
 use orbital_core_eval::link::override_fold::{apply_post_subst_overrides, fold_declared_config_override};
 use orbital_core_base::schema::instantiate::{

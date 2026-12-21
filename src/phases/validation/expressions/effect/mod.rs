@@ -33,7 +33,6 @@ pub(crate) use set::{
     validate_set_required_field_from_optional_knob, validate_set_return_type,
     validate_set_value_type, BindingTypes, EntityFieldMeta, ExprReturnCtx,
 };
-pub(crate) use typed_args::needs_declaration;
 pub use typed_args::record_declared_shapes;
 pub use utils::effect_operators;
 

@@ -67,14 +67,15 @@ use orbital::{
 };
 pub use orbital::{OrbitalRefDiagnostic, UsesConfigSite};
 pub(crate) use orbital::{expected_entity_names, expected_entity_shape};
-use rewrite::{apply_inline_config_defaults, take_config_gated_os_uses, trait_ref_name};
+use orbital_core_eval::link::overrides::{take_config_gated_os_uses, EffectKnobRead};
+use rewrite::{apply_inline_config_defaults, trait_ref_name};
 use service::inline_services;
 use splice::splice_lambda_trait_refs;
 
 // Test-only helpers exercised directly by the unit tests below; gated so a
 // non-test build doesn't flag them as unused.
 #[cfg(test)]
-use r#trait::apply_overrides_to_trait;
+use orbital_core_eval::link::overrides::apply_overrides_to_trait;
 #[cfg(test)]
 use orbital_core_base::schema::instantiate::{rewrite_entity_refs, rewrite_identifiers};
 
@@ -398,6 +399,19 @@ impl From<orbital_core_base::schema::instantiate::InstantiateError> for InlineEr
     }
 }
 
+impl From<orbital_core_eval::link::overrides::LinkError> for InlineError {
+    fn from(error: orbital_core_eval::link::overrides::LinkError) -> Self {
+        use orbital_core_eval::link::overrides::LinkError;
+        match error {
+            LinkError::ConfigWiringTypeMismatch { trait_name, knob, wired, declared } => {
+                InlineError::ConfigWiringTypeMismatch { trait_name, knob, wired, declared }
+            }
+            LinkError::UnstampedConfigKnob { trait_name, knob } => InlineError::UnstampedConfigKnob { trait_name, knob },
+            LinkError::Instantiate(error) => InlineError::from(error),
+        }
+    }
+}
+
 impl InlineError {
     /// Structured path to the source-position that produced this error,
     /// when the variant carries one. Returns an empty string for
@@ -610,7 +624,7 @@ impl InlineSession {
     }
 
     /// The binding knobs each composed trait's effects read in the last inline run, as (orbital, trait, read).
-    pub(crate) fn take_knob_reads(&self) -> Vec<(String, String, rewrite::EffectKnobRead)> {
+    pub(crate) fn take_knob_reads(&self) -> Vec<(String, String, EffectKnobRead)> {
         std::mem::take(&mut self.0.borrow_mut().references.knob_reads)
     }
 
@@ -664,7 +678,7 @@ struct ReferenceSink {
     /// (orbital, shell trait name, final trait name) for each trait an orbital import composed, this schema run.
     composed_names: Vec<(String, String, String)>,
     /// (orbital, trait, read) for each composed trait's effects that read a binding knob, this schema run.
-    knob_reads: Vec<(String, String, rewrite::EffectKnobRead)>,
+    knob_reads: Vec<(String, String, EffectKnobRead)>,
 }
 
 #[derive(Debug, Clone, Copy, serde::Serialize)]

@@ -17,6 +17,7 @@ use orbital_core_base::schema::{
 };
 use orbital_core_base::ir::OirType as OrbitalOirType;
 use orbital_core_base::type_compat::set_value_type_compatible;
+use orbital_core_eval::link::overrides::config_declared_kind;
 
 use super::error::{ErrorCode, ValidationError};
 use super::render_ui_binding::{resolve_binding_type, BindingContext, BindingType};
@@ -444,37 +445,6 @@ fn trait_own_payload_fields(trait_def: &TraitDefinition) -> Vec<PayloadField> {
         }
     }
     out
-}
-
-/// A `ConfigField.field_type` tag normalized to the vocabulary
-/// `set_value_type_compatible` speaks. That predicate's vocabulary targets
-/// entity/struct field types (`string`/`number`/`money`/`node`/PascalCase
-/// names/…); a handful of config-knob-specific tags are STRINGS at the
-/// binding level but aren't in that vocabulary — `event`/`slot`/`pattern`/
-/// `icon`/`component`/`secret`/`asset` (mirrors `check_primitive_shape`'s own
-/// `type_tag` handling below, and `FieldType::Slot | FieldType::Pattern |
-/// FieldType::Event => BindingType::String` in the render-ui binding
-/// resolver). `None` defers entirely for a handful of tags this file has no
-/// static opinion on (an unresolved `@trait.X`-only tag, or a generic form
-/// like `Map<string,string>`) — permissive by design, matching this file's
-/// posture of skipping opaque types it doesn't know how to validate.
-pub(crate) fn config_declared_kind(field_type: &str) -> Option<&str> {
-    match field_type {
-        "event" | "field" | "slot" | "pattern" | "icon" | "component" | "secret" | "asset" => Some("string"),
-        "int" | "float" => Some("number"),
-        width if orbital_core_base::num_width::NumWidth::from_name(width).is_some() => Some("number"),
-        "trait" => None,
-        // `Map K V` is a real dictionary type, not an opaque generic: it lowers
-        // to a `Map<K,V>` tag with the VALUE shape in `items`, and codegen
-        // emits `Record<K,V>`. Reporting it as `object` lets a bound
-        // `@entity.X` be type-compared (an object/json binding fits, a string
-        // does not) instead of opting out of the check entirely. Guarded on
-        // the `Map<` PREFIX, never `contains("Map")` — `[MapViewMarkersItem]`
-        // is an array of a struct that merely starts with those letters.
-        s if s.starts_with("Map<") => Some("object"),
-        s if s.contains('<') => None,
-        other => Some(other),
-    }
 }
 
 /// Every `PropSchema.types` value for a prop bound to exactly `value_str`

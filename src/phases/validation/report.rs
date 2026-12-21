@@ -290,7 +290,7 @@ fn own_secret_findings(schema: &OrbitalSchema) -> Vec<Finding> {
 #[derive(Debug, Clone, Default)]
 pub struct ResolveDiagnostics {
     secret_findings: Vec<Finding>,
-    knob_reads: Vec<(String, String, crate::phases::inline::rewrite::EffectKnobRead)>,
+    knob_reads: Vec<(String, String, orbital_core_eval::link::overrides::EffectKnobRead)>,
 }
 
 impl ResolveDiagnostics {
@@ -734,7 +734,7 @@ struct UnboundEntityKnob {
 /// were substituted: an error inside a substituted value otherwise points only into the behavior's own body.
 fn effect_knob_notes(
     schema: &OrbitalSchema,
-    reads: Vec<(String, String, crate::phases::inline::rewrite::EffectKnobRead)>,
+    reads: Vec<(String, String, orbital_core_eval::link::overrides::EffectKnobRead)>,
 ) -> Vec<(String, String)> {
     let mut notes = Vec::new();
     for (orbital_name, trait_name, read) in reads {

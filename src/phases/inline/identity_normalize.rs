@@ -194,6 +194,9 @@ fn normalize_trait_reference(
 ) -> Result<(), InlineError> {
     match tr {
         TraitReference::Inline(_) | TraitReference::Bound { .. } => edit_linked(tr, |td| {
+            if !normalize_changes(td, entity_id_to_name, trait_id_to_name, event_id_to_name) {
+                return;
+            }
             let td = Arc::make_mut(td);
             normalize_inline_trait(td, entity_id_to_name, trait_id_to_name);
             normalize_config_ref_tokens(
@@ -218,6 +221,65 @@ fn normalize_trait_reference(
         }
     }
     Ok(())
+}
+
+/// Read-only mirror of the rewrite rules below: true when any rule would
+/// substitute a token or write a different value. Token substitution counts as
+/// a change whenever a substitution is pending.
+fn normalize_changes(
+    td: &TraitDefinition,
+    entity_id_to_name: &orbital_core_base::collections::IndexMap<String, String>,
+    trait_id_to_name: &orbital_core_base::collections::IndexMap<String, String>,
+    event_id_to_name: &orbital_core_base::collections::IndexMap<String, String>,
+) -> bool {
+    if !entity_id_to_name.is_empty() {
+        if let Some(id) = td.linked_entity_id.as_deref() {
+            if let Some(cur) = entity_id_to_name.get(id) {
+                if td.linked_entity.as_deref() != Some(cur.as_str()) {
+                    return true;
+                }
+            }
+        }
+        if let Some(refs) = td.entity_ref_ids.as_ref() {
+            for (token_name, entity_id) in refs {
+                if let Some(cur) = entity_id_to_name.get(entity_id) {
+                    if cur != token_name {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    if !trait_id_to_name.is_empty() {
+        if let Some(embeds) = td.trait_embed_ids.as_ref() {
+            for (token_name, trait_id) in embeds {
+                if let Some(cur) = trait_id_to_name.get(trait_id) {
+                    if cur != token_name {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    if let Some(config) = td.config.as_ref() {
+        for cf in config.values() {
+            let Some(ref_id) = cf.ref_id.as_deref() else {
+                continue;
+            };
+            let cur = match cf.field_type.as_str() {
+                "entity" => entity_id_to_name.get(ref_id).cloned(),
+                "trait" => trait_id_to_name.get(ref_id).map(|n| format!("@trait.{n}")),
+                "event" => event_id_to_name.get(ref_id).cloned(),
+                _ => None,
+            };
+            if let Some(cur) = cur {
+                if cf.default.as_ref() != Some(&SExpression::string(cur)) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
 }
 
 /// Rewrite one inline trait's entity tokens, `linkedEntity`, and `@trait.<x>`
@@ -639,6 +701,52 @@ mod tests {
             Some(SExpression::string("NOTE_SEARCH"))
         );
         assert_eq!(default_of(1), Some(SExpression::string("SEARCH")));
+    }
+
+    fn guard_schema(linked: &str) -> OrbitalSchema {
+        schema(json!({
+            "version": "2.0", "name": "T",
+            "orbitals": [{
+                "name": "O",
+                "entity": { "name": "Record", "fields": [], "id": "ent_a" },
+                "traits": [{
+                    "name": "V", "linkedEntity": linked, "linkedEntityId": "ent_a",
+                    "stateMachine": {
+                        "states": [{ "name": "idle", "isInitial": true }],
+                        "transitions": [{ "from": "idle", "to": "idle", "event": "S" }]
+                    }
+                }]
+            }]
+        }))
+    }
+
+    fn inline_arc(s: &OrbitalSchema) -> Arc<TraitDefinition> {
+        match &s.orbitals[0].traits[0] {
+            TraitReference::Inline(td) => Arc::clone(td),
+            _ => panic!("inline"),
+        }
+    }
+
+    #[test]
+    fn a_normalized_trait_keeps_its_arc() {
+        let mut s = guard_schema("Record");
+        let before = inline_arc(&s);
+        let ids = collect_entity_id_names(&s.orbitals[0]);
+        let none = Default::default();
+        assert!(!normalize_changes(&before, &ids, &none, &none));
+        normalize_identity_tokens(&mut s).unwrap();
+        assert!(Arc::ptr_eq(&before, &inline_arc(&s)));
+    }
+
+    #[test]
+    fn a_stale_linked_entity_is_flagged_and_rewritten() {
+        let mut s = guard_schema("Old");
+        let before = inline_arc(&s);
+        let ids = collect_entity_id_names(&s.orbitals[0]);
+        let none = Default::default();
+        assert!(normalize_changes(&before, &ids, &none, &none));
+        normalize_identity_tokens(&mut s).unwrap();
+        assert_eq!(inline_arc(&s).linked_entity.as_deref(), Some("Record"));
     }
 
     /// No side-map ids present → the schema passes through byte-identical.

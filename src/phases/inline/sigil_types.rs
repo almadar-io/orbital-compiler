@@ -21,6 +21,7 @@
 
 use super::InlineError;
 use orbital_core_eval::link::edit_linked;
+use orbital_core_eval::link::overrides::name_knob_records;
 use orbital_core_base::json_value::{from_json_value};
 use orbital_core_base::schema::{
     ConfigField, EntityRef, ExpectDeclaration, FieldDefinition, FieldType, NonEmptyText, OrbitalSchema,
@@ -181,27 +182,6 @@ fn knob_value(config: Option<&orbital_core_base::collections::IndexMap<String, C
     match config?.get(knob)?.default.as_ref()? {
         SExpression::String(s) => Some(s.clone().into_inner()),
         _ => None,
-    }
-}
-
-/// Names the entity in every `@entity(<knob>)` record and relation of a definition tree, through `named`.
-pub(crate) fn name_knob_records(def: &mut FieldDefinition, named: &dyn Fn(&Option<String>) -> Option<String>) {
-    if let Some(name) = named(&def.record) {
-        def.record = Some(name);
-    }
-    if let Some(relation) = def.relation.as_mut() {
-        if let Some(name) = named(&Some(relation.entity.clone())) {
-            relation.entity = name;
-        }
-    }
-    if let Some(item) = def.items.as_deref_mut() {
-        name_knob_records(item, named);
-    }
-    if let Some(additional) = def.additional_properties.as_deref_mut() {
-        name_knob_records(additional, named);
-    }
-    for member in def.properties.iter_mut().flat_map(|p| p.values_mut()) {
-        name_knob_records(member, named);
     }
 }
 

@@ -224,7 +224,7 @@ pub(crate) struct InlineContext {
     /// orbital behind `Alias.entity`. An orbital nothing references contributes nothing.
     pub(crate) referenced_orbitals: Vec<(String, String)>,
     /// Per composed trait (by its name in this orbital), the binding knobs each of its effects read.
-    pub(crate) knob_reads: std::cell::RefCell<Vec<(String, super::rewrite::EffectKnobRead)>>,
+    pub(crate) knob_reads: std::cell::RefCell<Vec<(String, orbital_core_eval::link::overrides::EffectKnobRead)>>,
 }
 
 impl InlineContext {

@@ -1,6 +1,6 @@
 //! Declared shapes recorded in the resolved program: a `json/parse` / `as` shape naming a program alias gets that
 //! alias's type, and a `let` binding's declared type (a local annotation, or a knob's literal bound by
-//! `inline::rewrite::declared_list_types`) gets the program types it names. No operator argument is wrapped any more:
+//! `link::overrides::declared_list_types`) gets the program types it names. No operator argument is wrapped any more:
 //! declared types are static and the kernel checks no argument.
 
 use super::set::ExprReturnCtx;
@@ -270,18 +270,6 @@ fn record_parse_shapes(
             Ok(SExpression::Array(out))
         },
     )
-}
-
-/// Whether a declared type is a list whose items may differ in kind: a list of a union, of `SExpr` or of `trait` nodes.
-pub(crate) fn needs_declaration(ty: &OirType) -> bool {
-    let peel = |t: &OirType| match t {
-        OirType::Optional { inner } => (**inner).clone(),
-        other => other.clone(),
-    };
-    match peel(ty) {
-        OirType::Array { inner } => matches!(peel(&inner), OirType::Union { .. } | OirType::SExpr | OirType::Trait),
-        _ => false,
-    }
 }
 
 #[cfg(test)]
