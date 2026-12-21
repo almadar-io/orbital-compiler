@@ -68,7 +68,7 @@ use orbital::{
 };
 pub use orbital::{OrbitalRefDiagnostic, UsesConfigSite};
 pub(crate) use orbital::{expected_entity_names, expected_entity_shape};
-use orbital_core_eval::link::overrides::{take_config_gated_os_uses, EffectKnobRead};
+use orbital_core_eval::link::overrides::{EffectKnobRead, GatedOsUses};
 use rewrite::{apply_inline_config_defaults, trait_ref_name};
 use service::inline_services;
 use splice::splice_lambda_trait_refs;
@@ -669,6 +669,7 @@ impl InlineSession {
 
 fn drain_knob_reads(ctx: &InlineContext, orbital: &str, sink: &mut ReferenceSink) {
     sink.knob_reads.extend(ctx.knob_reads.take().into_iter().map(|(name, read)| (orbital.to_string(), name, read)));
+    sink.gated_os_uses.absorb(ctx.gated_os_uses.take());
 }
 
 #[derive(Default)]
@@ -680,6 +681,8 @@ struct ReferenceSink {
     composed_names: Vec<(String, String, String)>,
     /// (orbital, trait, read) for each composed trait's effects that read a binding knob, this schema run.
     knob_reads: Vec<(String, String, EffectKnobRead)>,
+    /// The `os/` needs of knob-reading guards found since the orbital being inlined began.
+    gated_os_uses: GatedOsUses,
 }
 
 #[derive(Debug, Clone, Copy, serde::Serialize)]
@@ -1134,7 +1137,7 @@ fn inline_in_scope(
             .reference
             .as_ref()
             .map(|_| orbital.traits.iter().filter_map(trait_ref_name).map(str::to_string).collect());
-        take_config_gated_os_uses()?;
+        references.gated_os_uses = GatedOsUses::default();
         if let Err(e) = inline_orbital(
             orbital,
             loader,
@@ -1168,7 +1171,7 @@ fn inline_in_scope(
             }
             continue;
         }
-        let gated = take_config_gated_os_uses()?;
+        let gated = std::mem::take(&mut references.gated_os_uses).finish()?;
         if !gated.is_empty() {
             orbital.os_grants.get_or_insert_with(Default::default).union(&orbital_core_base::os_grants::OsGrants {
                 config_gated: gated,
@@ -2589,7 +2592,9 @@ fn inline_orbital(
                                 cfg.insert(key, field);
                             }
                         }
-                        apply_inline_config_defaults(trait_def, recorder);
+                        let outcome = apply_inline_config_defaults(trait_def);
+                        recorder.extend(outcome.provenance);
+                        references.gated_os_uses.absorb(outcome.gated_os_uses);
                         })?,
                         TraitReference::Reference { .. } => {}
                     }
@@ -5346,7 +5351,6 @@ mod tests {
             None,
             None,
             false,
-            &mut Vec::new(),
             None,
         ).expect("overrides apply");
         assert_eq!(
@@ -5371,7 +5375,6 @@ mod tests {
             None,
             None,
             false,
-            &mut Vec::new(),
             None,
         ).expect("overrides apply");
         assert_eq!(trait_def.name, "ModalRecordModal");
@@ -5390,7 +5393,6 @@ mod tests {
             None,
             None,
             false,
-            &mut Vec::new(),
             None,
         ).expect("overrides apply");
         assert_eq!(trait_def.name, "ModalRecordModal");
@@ -5435,7 +5437,6 @@ mod tests {
             None,
             None,
             false,
-            &mut Vec::new(),
             None,
         ).expect("overrides apply");
 
@@ -5492,7 +5493,6 @@ mod tests {
             None,
             None,
             false,
-            &mut Vec::new(),
             None,
         ).expect("overrides apply");
 
@@ -5522,7 +5522,6 @@ mod tests {
             None,
             None,
             false,
-            &mut Vec::new(),
             None,
         ).expect("overrides apply");
         assert_eq!(trait_def.linked_entity.as_deref(), Some("CartItem"));
@@ -7207,7 +7206,6 @@ mod tests {
             Some(&events_arg),
             None,
             false,
-            &mut Vec::new(),
             None,
         ).expect("overrides apply");
 
@@ -7498,7 +7496,6 @@ mod tests {
             None,
             None,
             false,
-            &mut Vec::new(),
             None,
         ).expect("overrides apply");
 

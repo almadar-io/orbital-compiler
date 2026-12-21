@@ -1088,7 +1088,9 @@ pub(crate) fn inline_traits(
                             cfg.insert(key, field);
                         }
                     }
-                    apply_inline_config_defaults(&mut td, recorder);
+                    let outcome = apply_inline_config_defaults(&mut td);
+                    recorder.extend(outcome.provenance);
+                    ctx.gated_os_uses.borrow_mut().absorb(outcome.gated_os_uses);
                 }
                 result.push(TraitReference::Inline(Arc::new(td)));
             }
@@ -1413,20 +1415,21 @@ pub(crate) fn inline_traits(
                                             local.trait_definition(trait_def);
                                         }
                                     };
-                                    let (linked_def, knob_reads) = instantiate_in(
+                                    let (linked_def, outcome) = instantiate_in(
                                         Arc::new(trait_def),
                                         &binding,
                                         &mut InstantiateContext {
                                             entity_ids,
                                             defer_config_subst: ctx.defer_config_subst,
                                             declared_types: Some(&declared_types),
-                                            recorder,
                                             after_overrides: &mut after_overrides,
                                         },
                                     )?;
                                     let mut trait_def = Arc::unwrap_or_clone(linked_def);
+                                    recorder.extend(outcome.provenance);
+                                    ctx.gated_os_uses.borrow_mut().absorb(outcome.gated_os_uses);
                                     ctx.knob_reads.borrow_mut().extend(
-                                        knob_reads.into_iter().map(|read| (trait_def.name.clone(), read)),
+                                        outcome.knob_reads.into_iter().map(|read| (trait_def.name.clone(), read)),
                                     );
                                     owner_subs
                                         .entry(trait_def.name.clone())
@@ -1773,7 +1776,7 @@ pub(crate) fn inline_traits(
                 ctx.get_bound_entity_for_trait_orbital(&alias, &sibling_name, None)
                     .map(Arc::new)
             });
-            let knob_reads = apply_overrides_to_trait(
+            let outcome = apply_overrides_to_trait(
                 &mut sibling_def,
                 sibling_rebind.as_ref(),
                 entity_ids,
@@ -1782,12 +1785,13 @@ pub(crate) fn inline_traits(
                 None,
                 None,
                 ctx.defer_config_subst,
-                recorder,
                 None,
             )?;
+            recorder.extend(outcome.provenance);
+            ctx.gated_os_uses.borrow_mut().absorb(outcome.gated_os_uses);
             ctx.knob_reads
                 .borrow_mut()
-                .extend(knob_reads.into_iter().map(|read| (final_name.clone(), read)));
+                .extend(outcome.knob_reads.into_iter().map(|read| (final_name.clone(), read)));
             if final_name != sibling_name {
                 // Per-owner disambiguation: rename the pulled copy and point
                 // the pulling parent's tokens at it. The copy's own body still
@@ -2412,7 +2416,6 @@ mod entity_id_reader_tests {
             "Cart".to_string(),
             "ent-9".to_string(),
         )]);
-        let mut recorder = Vec::new();
         apply_overrides_to_trait(
             &mut td,
             Some(&"Cart".to_string()),
@@ -2422,7 +2425,6 @@ mod entity_id_reader_tests {
             None,
             None,
             false,
-            &mut recorder,
             None,
         )
         .expect("overrides apply");
@@ -2473,7 +2475,6 @@ mod entity_id_reader_tests {
             "Cart".to_string(),
             "ent-9".to_string(),
         )]);
-        let mut recorder = Vec::new();
         apply_overrides_to_trait(
             &mut td,
             Some(&"Cart".to_string()),
@@ -2483,7 +2484,6 @@ mod entity_id_reader_tests {
             None,
             None,
             false,
-            &mut recorder,
             None,
         )
         .expect("overrides apply");
@@ -2520,7 +2520,6 @@ mod entity_id_reader_tests {
             "Item".to_string(),
             "ent-1".to_string(),
         )]);
-        let mut recorder = Vec::new();
         apply_overrides_to_trait(
             &mut td,
             Some(&"Item".to_string()),
@@ -2530,7 +2529,6 @@ mod entity_id_reader_tests {
             None,
             None,
             false,
-            &mut recorder,
             None,
         )
         .expect("overrides apply");
@@ -2555,7 +2553,6 @@ mod entity_id_reader_tests {
             None,
             None,
             false,
-            &mut recorder,
             None,
         )
         .expect("overrides apply");
@@ -2623,7 +2620,6 @@ mod entity_id_reader_tests {
             ("WikiPage".to_string(), "ent-page".to_string()),
             ("WikiRevision".to_string(), "ent-revision".to_string()),
         ]);
-        let mut recorder = Vec::new();
         apply_overrides_to_trait(
             &mut td,
             Some(&"WikiPage".to_string()), // no-op: already WikiPage
@@ -2633,7 +2629,6 @@ mod entity_id_reader_tests {
             None,
             None,
             false,
-            &mut recorder,
             None,
         )
         .expect("overrides apply");
@@ -2701,7 +2696,6 @@ mod entity_id_reader_tests {
             ),
             ("WikiPage".to_string(), "ent-consumer-page".to_string()),
         ]);
-        let mut recorder = Vec::new();
         apply_overrides_to_trait(
             &mut td,
             Some(&"WikiAttachment".to_string()), // no-op: already WikiAttachment
@@ -2711,7 +2705,6 @@ mod entity_id_reader_tests {
             None,
             None,
             false,
-            &mut recorder,
             None,
         )
         .expect("overrides apply");
@@ -2753,7 +2746,6 @@ mod entity_id_reader_tests {
             "Widget".to_string(),
             "ent-consumer-widget".to_string(),
         )]);
-        let mut recorder = Vec::new();
         apply_overrides_to_trait(
             &mut td,
             Some(&"Widget".to_string()),
@@ -2763,7 +2755,6 @@ mod entity_id_reader_tests {
             None,
             None,
             false,
-            &mut recorder,
             None,
         )
         .expect("overrides apply");
@@ -3148,7 +3139,6 @@ mod unbound_trait_knob_override_tests {
             <orbital_core_base::collections::IndexMap<_, _>>::from_iter([("who".to_string(), entity_knob("AtomRow", Some("ent_atom")))]),
         );
         let config = <orbital_core_base::collections::IndexMap<_, _>>::from_iter([("who".to_string(), over)]);
-        let mut recorder = Vec::new();
         apply_overrides_to_trait(
             &mut td,
             None,
@@ -3158,7 +3148,6 @@ mod unbound_trait_knob_override_tests {
             None,
             None,
             false,
-            &mut recorder,
             None,
         )
         .expect("overrides apply");
@@ -3203,7 +3192,6 @@ mod unbound_trait_knob_override_tests {
             ("MyEntity".to_string(), "ent-my".to_string()),
             ("Cursor".to_string(), "ent-cursor".to_string()),
         ]);
-        let mut recorder = Vec::new();
         apply_overrides_to_trait(
             &mut td,
             None,
@@ -3213,7 +3201,6 @@ mod unbound_trait_knob_override_tests {
             None,
             None,
             false,
-            &mut recorder,
             None,
         )
         .expect("overrides apply");
@@ -3238,7 +3225,6 @@ mod unbound_trait_knob_override_tests {
             "Cursor".to_string(),
             "ent-cursor".to_string(),
         )]);
-        let mut recorder = Vec::new();
         apply_overrides_to_trait(
             &mut td,
             None,
@@ -3248,7 +3234,6 @@ mod unbound_trait_knob_override_tests {
             None,
             None,
             false,
-            &mut recorder,
             None,
         )
         .expect("overrides apply");
@@ -3270,7 +3255,6 @@ mod unbound_trait_knob_override_tests {
             None,
             None,
             false,
-            &mut recorder,
             None,
         )
         .expect("overrides apply");
@@ -3299,7 +3283,6 @@ mod unbound_trait_knob_override_tests {
             "uiTrait".to_string(),
             config_field("unknown", serde_json::json!("none")),
         )]);
-        let mut recorder = Vec::new();
         apply_overrides_to_trait(
             &mut td,
             None,
@@ -3309,7 +3292,6 @@ mod unbound_trait_knob_override_tests {
             None,
             None,
             false,
-            &mut recorder,
             None,
         )
         .expect("overrides apply");
@@ -3340,7 +3322,6 @@ mod unbound_trait_knob_override_tests {
             "mode".to_string(),
             config_field("unknown", serde_json::json!("none")),
         )]);
-        let mut recorder = Vec::new();
         apply_overrides_to_trait(
             &mut td,
             None,
@@ -3350,7 +3331,6 @@ mod unbound_trait_knob_override_tests {
             None,
             None,
             false,
-            &mut recorder,
             None,
         )
         .expect("overrides apply");
@@ -3402,7 +3382,6 @@ mod unbound_trait_knob_override_tests {
             )]),
         );
         let overrides = wiring(wired, "@config.source");
-        let mut recorder = Vec::new();
         apply_overrides_to_trait(
             &mut td,
             None,
@@ -3412,7 +3391,6 @@ mod unbound_trait_knob_override_tests {
             None,
             None,
             false,
-            &mut recorder,
             types,
         )
         .map(|_| td)
@@ -3486,7 +3464,6 @@ mod unbound_trait_knob_override_tests {
             None,
             None,
             false,
-            &mut Vec::new(),
             None,
         )
         .expect("folds");
@@ -3609,7 +3586,6 @@ mod per_use_cached_work_tests {
             None,
             None,
             true,
-            &mut Vec::new(),
             None,
         )
         .expect("applies");

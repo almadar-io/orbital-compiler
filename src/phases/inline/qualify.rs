@@ -167,13 +167,127 @@ impl LocalTypes {
             .for_each(|field| self.field_definition(field));
     }
 
-    /// Conservative: every rewrite swaps a declared local name for its qualified form, so a trait whose serialized
-    /// text never contains one of those names is unchanged by `trait_definition`.
-    pub(crate) fn trait_needs_qualify(&self, definition: &TraitDefinition) -> bool {
-        match serde_json::to_string(definition) {
-            Ok(text) => self.names.iter().any(|name| text.contains(name.as_str())),
-            Err(_) => true,
+    fn text_changes(&self, text: &str) -> bool {
+        self.rename_text(text) != text
+    }
+
+    fn payload_field_changes(&self, field: &PayloadField) -> bool {
+        self.text_changes(&field.field_type)
+            || field
+                .projected_from
+                .as_deref()
+                .is_some_and(|p| self.text_changes(&p.type_name))
+            || field.properties.iter().flatten().any(|m| self.payload_field_changes(m))
+            || field.items.as_deref().is_some_and(|m| self.payload_field_changes(m))
+            || field
+                .additional_properties
+                .as_deref()
+                .is_some_and(|m| self.payload_field_changes(m))
+    }
+
+    fn field_definition_changes(&self, field: &FieldDefinition) -> bool {
+        field.by_name_reference().is_some_and(|name| self.qualify(name).is_some())
+            || field.record.as_deref().is_some_and(|t| self.text_changes(t))
+            || field
+                .projected_from
+                .as_deref()
+                .is_some_and(|p| self.text_changes(&p.type_name))
+            || field.items.as_deref().is_some_and(|m| self.field_definition_changes(m))
+            || field
+                .additional_properties
+                .as_deref()
+                .is_some_and(|m| self.field_definition_changes(m))
+            || field
+                .properties
+                .iter()
+                .flatten()
+                .any(|(_, m)| self.field_definition_changes(m))
+    }
+
+    fn config_field_changes(&self, field: &ConfigField) -> bool {
+        self.text_changes(&field.field_type)
+            || field.record.as_deref().is_some_and(|t| self.text_changes(t))
+            || field.default.as_ref().is_some_and(|d| self.shape_arguments_change(d))
+            || field.items.as_deref().is_some_and(|m| self.field_definition_changes(m))
+            || field
+                .additional_properties
+                .as_deref()
+                .is_some_and(|m| self.field_definition_changes(m))
+            || field
+                .properties
+                .iter()
+                .flatten()
+                .any(|(_, m)| self.field_definition_changes(m))
+    }
+
+    fn shape_arguments_change(&self, expr: &SExpression) -> bool {
+        let SExpression::Array(items) = expr else {
+            return match expr {
+                SExpression::Object(fields) => fields.values().any(|v| self.shape_arguments_change(v)),
+                _ => false,
+            };
+        };
+        if matches!(items.first().and_then(SExpression::as_str), Some("quote" | "quasiquote")) {
+            return false;
         }
+        if items.first().and_then(SExpression::as_str) == Some("let") {
+            if let Some(SExpression::Array(bindings)) = items.get(1) {
+                for binding in bindings {
+                    if let SExpression::Array(parts) = binding {
+                        if let [_, _, SExpression::String(declared)] = parts.as_slice() {
+                            if self.rename_declared(declared) != **declared {
+                                return true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let at = items
+            .first()
+            .and_then(SExpression::as_str)
+            .and_then(signature_of)
+            .and_then(|signature| signature.shape_position());
+        if let Some(SExpression::String(shape)) = at.and_then(|at| items.get(at + 1)) {
+            if self.rename_declared(shape) != **shape {
+                return true;
+            }
+        }
+        items.iter().any(|item| self.shape_arguments_change(item))
+    }
+
+    /// Read-only twin of `trait_definition`: true when it would change a position.
+    pub(crate) fn trait_needs_qualify(&self, definition: &TraitDefinition) -> bool {
+        definition
+            .source_entity_definition
+            .as_ref()
+            .is_some_and(|e| e.fields.iter().any(|f| self.field_definition_changes(f)))
+            || definition
+                .emits
+                .iter()
+                .flatten()
+                .any(|e| e.payload_schema.iter().flatten().any(|f| self.payload_field_changes(f)))
+            || definition.state_machine.events.iter().flatten().any(|event| {
+                event.payload_schema.iter().flatten().any(|f| self.payload_field_changes(f))
+            })
+            || definition
+                .config
+                .iter()
+                .flatten()
+                .any(|(_, f)| self.config_field_changes(f))
+            || definition
+                .type_params
+                .iter()
+                .flatten()
+                .any(|p| p.default.as_ref().is_some_and(|d| self.text_changes(d.as_str())))
+            || definition
+                .type_args
+                .iter()
+                .flatten()
+                .any(|(_, value)| self.text_changes(value))
+            || orbital_core_base::schema::instantiate::any_trait_expression(definition, |expr| {
+                self.shape_arguments_change(expr)
+            })
     }
 
     /// Every type-reference position of a trait cloned out of the behavior that declares the types.
@@ -326,6 +440,28 @@ mod sharing_tests {
             }))
             .expect("trait"),
         )
+    }
+
+    #[test]
+    fn a_type_named_only_in_an_effect_shape_argument_is_qualified() {
+        let types = BTreeMap::from([("Badge".to_string(), Vec::new())]);
+        let local = LocalTypes::declared_by("Atom", &types);
+        let definition: TraitDefinition = from_json_value(&json!({
+            "name": "T", "linkedEntity": "Row",
+            "stateMachine": {
+                "states": [{"name": "idle", "isInitial": true}],
+                "events": [{"key": "GO"}],
+                "transitions": [{
+                    "from": "idle", "to": "idle", "event": "GO",
+                    "effects": [["let", [["x", 1, "Badge"]], ["set", "@entity.id", "x"]]]
+                }]
+            }
+        }))
+        .expect("trait");
+        assert!(local.trait_needs_qualify(&definition));
+        let mut qualified = definition.clone();
+        local.trait_definition(&mut qualified);
+        assert_ne!(serde_json::to_value(&qualified).expect("serializes"), serde_json::to_value(&definition).expect("serializes"));
     }
 
     #[test]

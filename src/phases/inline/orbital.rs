@@ -744,7 +744,6 @@ pub(crate) fn resolve_orbital_reference(
     if let Some(overrides) = obj.traits.as_ref() {
         let mut names: Vec<&String> = overrides.keys().collect();
         names.sort();
-        let mut recorder = Vec::new();
         let mut overridden_knobs: Vec<(String, HashSet<String>)> = Vec::new();
         for name in names {
             let ov = &overrides[name].0;
@@ -775,7 +774,6 @@ pub(crate) fn resolve_orbital_reference(
                 events_plain.as_ref(),
                 fields_plain.as_ref(),
                 true,
-                &mut recorder,
                 upstream.types.as_ref(),
             )?;
             apply_post_subst_overrides(td, ov.listens.as_ref(), ov.emits_scope.as_ref())?;

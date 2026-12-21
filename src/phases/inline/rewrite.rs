@@ -3,7 +3,7 @@
 use super::InlineError;
 use orbital_core_eval::link::overrides::{
     bind_unset_optional_knobs, coerce_trait_knob_conditions, declared_list_types, mark_config_literal_lists,
-    record_config_provenance, rewrite_trait_config_bindings, without_callsite_captures, SECRET_KNOB_TYPE,
+    record_config_provenance, rewrite_trait_config_bindings, without_callsite_captures, OverrideOutcome, SECRET_KNOB_TYPE,
 };
 #[cfg(test)]
 use orbital_core_eval::link::overrides::{mark_literal_list_in_place, rewrite_config_bindings};
@@ -18,7 +18,7 @@ use orbital_core_eval::link::edit_linked;
 #[cfg(test)]
 use orbital_core_base::schema::instantiate::{rewrite_entity_field_paths, rewrite_identifiers, rewrite_payload_entity_refs};
 use orbital_core_base::schema::{
-    compose_nullability, ConfigField, ConfigProvenanceRecord, EntityDefinition, EntityRef,
+    compose_nullability, ConfigField, EntityDefinition, EntityRef,
     FieldDefinition, FieldType, Orbital, PayloadField, SExpression, TraitDefinition,
     TraitReference,
 };
@@ -26,10 +26,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 pub(crate) fn apply_inline_config_defaults(
     trait_def: &mut TraitDefinition,
-    recorder: &mut Vec<ConfigProvenanceRecord>,
-) {
+) -> OverrideOutcome {
     let Some(declared) = trait_def.config.as_ref() else {
-        return;
+        return OverrideOutcome::default();
     };
     let mut effective_config: orbital_core_base::schema::SObject =
         orbital_core_base::schema::SObject::new();
@@ -49,7 +48,7 @@ pub(crate) fn apply_inline_config_defaults(
     }
     bind_unset_optional_knobs(declared, &mut effective_config);
     if effective_config.is_empty() {
-        return;
+        return OverrideOutcome::default();
     }
     // A `trait`-typed knob's raw value (a `@trait.<Name>` embed token, or
     // `Null` for the unbound `none` sentinel) has no meaning as a runtime
@@ -61,13 +60,14 @@ pub(crate) fn apply_inline_config_defaults(
     coerce_trait_knob_conditions(trait_def, &trait_knobs, &effective_config);
     let declared_types = declared_list_types(trait_def.config.as_ref(), &effective_config);
     let cfg = &effective_config;
-    record_config_provenance(trait_def, cfg, recorder);
+    let mut outcome = OverrideOutcome { provenance: record_config_provenance(trait_def, cfg), ..Default::default() };
     if any_trait_expression(trait_def, |e| e.any_string(|t| t.contains("@config."))) {
-        rewrite_trait_config_bindings(trait_def, &without_callsite_captures(cfg, |_| true), &declared_types);
+        outcome.gated_os_uses = rewrite_trait_config_bindings(trait_def, &without_callsite_captures(cfg, |_| true), &declared_types);
     }
     // Standalone atom (no call site): `@config.<knob>` emit-name refs
     // resolve to the declared defaults collected above (Option B).
     orbital_core_eval::link::override_fold::resolve_config_ref_emit_names(trait_def, cfg);
+    outcome
 }
 
 /// Increment 3-I (`docs/Almadar_LOLO.md` ~line 315/1387): monomorphize the
@@ -1185,7 +1185,7 @@ mod literal_list_tests {
             "@entity.n",
             ["array/len", "@config.commands"]
         ]));
-        apply_inline_config_defaults(&mut t, &mut Vec::new());
+        apply_inline_config_defaults(&mut t);
         let effect = serde_json::to_value(first_effect(&t)).unwrap();
         let arg = &effect[2][1];
         assert_eq!(arg[0], "let", "{effect}");
@@ -1232,7 +1232,7 @@ mod literal_list_tests {
     #[test]
     fn a_trait_list_knob_read_by_an_operator_keeps_its_declared_type() {
         let mut t = slides_trait("trait");
-        apply_inline_config_defaults(&mut t, &mut Vec::new());
+        apply_inline_config_defaults(&mut t);
         let effect = serde_json::to_value(first_effect(&t)).unwrap();
         let arg = &effect[2][1];
         assert_eq!(arg[0], "let", "{effect}");
@@ -1262,7 +1262,7 @@ mod literal_list_tests {
     #[test]
     fn an_optional_record_knob_tested_against_null_keeps_its_declared_type() {
         let mut t = spring_trait(true);
-        apply_inline_config_defaults(&mut t, &mut Vec::new());
+        apply_inline_config_defaults(&mut t);
         let effect = serde_json::to_string(&first_effect(&t)).unwrap();
         assert!(effect.contains("knob_spring"), "{effect}");
     }
@@ -1270,7 +1270,7 @@ mod literal_list_tests {
     #[test]
     fn control_a_required_record_knob_tested_against_null_stays_the_literal() {
         let mut t = spring_trait(false);
-        apply_inline_config_defaults(&mut t, &mut Vec::new());
+        apply_inline_config_defaults(&mut t);
         let effect = serde_json::to_string(&first_effect(&t)).unwrap();
         assert!(!effect.contains("knob_spring"), "{effect}");
     }
@@ -1278,7 +1278,7 @@ mod literal_list_tests {
     #[test]
     fn control_a_plain_list_knob_read_by_an_operator_is_the_literal() {
         let mut t = slides_trait("string");
-        apply_inline_config_defaults(&mut t, &mut Vec::new());
+        apply_inline_config_defaults(&mut t);
         let effect = serde_json::to_value(first_effect(&t)).unwrap();
         assert_ne!(effect[2][1][0], "let", "{effect}");
     }
@@ -1311,7 +1311,7 @@ mod literal_list_tests {
             "name": "impact", "type": "string", "required": true,
             "values": ["critical", "serious", "minor"]
         }));
-        apply_inline_config_defaults(&mut t, &mut Vec::new());
+        apply_inline_config_defaults(&mut t);
         let effect = serde_json::to_value(first_effect(&t)).unwrap();
         assert_eq!(effect[2][1][0], "let", "{effect}");
     }
@@ -1335,7 +1335,7 @@ mod literal_list_tests {
     #[test]
     fn a_trait_list_knob_read_by_an_operator_carries_a_list_of_traits_as_its_declared_type() {
         let mut t = trait_list_knob(serde_json::json!(["set", "@entity.n", ["array/len", "@config.kpis"]]));
-        apply_inline_config_defaults(&mut t, &mut Vec::new());
+        apply_inline_config_defaults(&mut t);
         let effect = serde_json::to_value(first_effect(&t)).unwrap();
         assert_eq!(effect[2][1][0], "let", "{effect}");
         let binding = &effect[2][1][1][0];
@@ -1353,7 +1353,7 @@ mod literal_list_tests {
                 "kind": { "name": "kind", "type": "string", "required": true, "values": ["cell", "organ"] }
             } }
         }));
-        apply_inline_config_defaults(&mut t, &mut Vec::new());
+        apply_inline_config_defaults(&mut t);
         let effect = serde_json::to_value(first_effect(&t)).unwrap();
         assert_eq!(effect[2][1][0], "let", "{effect}");
     }
@@ -1361,7 +1361,7 @@ mod literal_list_tests {
     #[test]
     fn control_a_record_list_knob_with_only_plain_string_fields_read_by_find_is_the_literal() {
         let mut t = rules_trait(serde_json::json!({ "name": "impact", "type": "string", "required": true }));
-        apply_inline_config_defaults(&mut t, &mut Vec::new());
+        apply_inline_config_defaults(&mut t);
         let effect = serde_json::to_value(first_effect(&t)).unwrap();
         assert_ne!(effect[2][1][0], "let", "{effect}");
     }
@@ -1377,7 +1377,7 @@ mod literal_list_tests {
                 ["array/len", "@cmds"]
             ]
         ]));
-        apply_inline_config_defaults(&mut t, &mut Vec::new());
+        apply_inline_config_defaults(&mut t);
         let effect = serde_json::to_value(first_effect(&t)).unwrap();
         let binding = &effect[2][1][0];
         assert_eq!(binding.as_array().map(Vec::len), Some(3), "{effect}");
@@ -1393,7 +1393,7 @@ mod literal_list_tests {
             "@entity.n",
             ["let", [["cmds", ["list", "a"]]], ["array/len", "@cmds"]]
         ]));
-        apply_inline_config_defaults(&mut plain, &mut Vec::new());
+        apply_inline_config_defaults(&mut plain);
         let effect = serde_json::to_value(first_effect(&plain)).unwrap();
         assert_eq!(
             effect[2][1][0].as_array().map(Vec::len),
@@ -1407,7 +1407,7 @@ mod literal_list_tests {
         let mut t = mixed_commands_trait(serde_json::json!([
             "render-ui", "main", { "type": "data-list", "itemActions": ["if", true, "@config.commands", []] }
         ]));
-        apply_inline_config_defaults(&mut t, &mut Vec::new());
+        apply_inline_config_defaults(&mut t);
         let effect = serde_json::to_value(first_effect(&t)).unwrap();
         assert_eq!(effect[2]["itemActions"][2][0], "list", "{effect}");
         let mut counted = mixed_commands_trait(serde_json::json!([
@@ -1415,7 +1415,7 @@ mod literal_list_tests {
             "@entity.n",
             ["array/len", "@config.commands"]
         ]));
-        apply_inline_config_defaults(&mut counted, &mut Vec::new());
+        apply_inline_config_defaults(&mut counted);
         let effect = serde_json::to_value(first_effect(&counted)).unwrap();
         assert_eq!(
             effect[2][1][0], "let",
@@ -1459,7 +1459,7 @@ mod literal_list_tests {
             ["object/get", ["array/first", ["array/filter", "@config.cues", ["fn", "c", true]]], "a"]
         ]);
         let mut t = cue_list_trait(through, true);
-        apply_inline_config_defaults(&mut t, &mut Vec::new());
+        apply_inline_config_defaults(&mut t);
         let effect = serde_json::to_value(first_effect(&t)).unwrap();
         assert_eq!(declared_lets(&effect), 1, "{effect}");
 
@@ -1468,7 +1468,7 @@ mod literal_list_tests {
             ["let", [["hit", ["array/first", "@config.cues"]]], ["object/get", "@hit", "a"]]
         ]);
         let mut t = cue_list_trait(bound, true);
-        apply_inline_config_defaults(&mut t, &mut Vec::new());
+        apply_inline_config_defaults(&mut t);
         let effect = serde_json::to_value(first_effect(&t)).unwrap();
         assert_eq!(declared_lets(&effect), 1, "{effect}");
     }
@@ -1484,7 +1484,7 @@ mod literal_list_tests {
             { "type": "data-list", "entities": ["array/filter", "@config.cues", ["fn", "c", ["=", ["object/get", "@c", "a", 0], 1]]] }
         ]);
         let mut t = cue_list_trait(filtered, true);
-        apply_inline_config_defaults(&mut t, &mut Vec::new());
+        apply_inline_config_defaults(&mut t);
         let effect = serde_json::to_value(first_effect(&t)).unwrap();
         assert_eq!(prop_lets(&effect), 1, "the lambda reads the elements as the declared type: {effect}");
 
@@ -1492,7 +1492,7 @@ mod literal_list_tests {
             serde_json::json!(["render-ui", "main", { "type": "data-list", "entities": ["array/filter", "@config.cues", ["fn", "c", true]] }]),
             false,
         );
-        apply_inline_config_defaults(&mut exact, &mut Vec::new());
+        apply_inline_config_defaults(&mut exact);
         let effect = serde_json::to_value(first_effect(&exact)).unwrap();
         assert_eq!(prop_lets(&effect), 0, "control: records with no optional field read as written: {effect}");
 
@@ -1500,7 +1500,7 @@ mod literal_list_tests {
             serde_json::json!(["render-ui", "main", { "type": "data-list", "entities": ["array/concat", "@config.cues", []] }]),
             true,
         );
-        apply_inline_config_defaults(&mut handed, &mut Vec::new());
+        apply_inline_config_defaults(&mut handed);
         let effect = serde_json::to_value(first_effect(&handed)).unwrap();
         assert_eq!(prop_lets(&effect), 0, "control: no lambda, a result handed to a prop stays the literal: {effect}");
     }
@@ -1512,13 +1512,13 @@ mod literal_list_tests {
             ["array/concat", "@config.cues", ["array/concat", "@entity.extra", "@config.cues"]]
         ]);
         let mut t = cue_list_trait(written, true);
-        apply_inline_config_defaults(&mut t, &mut Vec::new());
+        apply_inline_config_defaults(&mut t);
         let effect = serde_json::to_value(first_effect(&t)).unwrap();
         assert_eq!(declared_lets(&effect), 2, "a written field is a typed sink: {effect}");
 
         let prop = serde_json::json!(["render-ui", "main", { "type": "data-list", "entities": ["array/concat", "@config.cues", []] }]);
         let mut t = cue_list_trait(prop, true);
-        apply_inline_config_defaults(&mut t, &mut Vec::new());
+        apply_inline_config_defaults(&mut t);
         let effect = serde_json::to_value(first_effect(&t)).unwrap();
         assert_eq!(declared_lets(&effect), 0, "control: a result handed to a prop is the literal: {effect}");
     }
@@ -1529,7 +1529,7 @@ mod literal_list_tests {
             serde_json::json!(["render-ui", "main", { "type": "data-list", "entities": ["array/first", "@config.cues"] }]),
             true,
         );
-        apply_inline_config_defaults(&mut prop, &mut Vec::new());
+        apply_inline_config_defaults(&mut prop);
         let effect = serde_json::to_value(first_effect(&prop)).unwrap();
         assert_eq!(declared_lets(&effect), 0, "control: a result handed to a prop is the literal: {effect}");
 
@@ -1537,7 +1537,7 @@ mod literal_list_tests {
             serde_json::json!(["set", "@entity.n", ["object/get", ["array/first", "@config.cues"], "a"]]),
             false,
         );
-        apply_inline_config_defaults(&mut exact, &mut Vec::new());
+        apply_inline_config_defaults(&mut exact);
         let effect = serde_json::to_value(first_effect(&exact)).unwrap();
         assert_eq!(declared_lets(&effect), 0, "control: records with no optional field read as written: {effect}");
     }
@@ -1568,14 +1568,14 @@ mod literal_list_tests {
             serde_json::json!({ "type": "[Edge]", "default": [{ "from": "a" }], "items": edge_items(false) }),
             read.clone(),
         );
-        apply_inline_config_defaults(&mut optional, &mut Vec::new());
+        apply_inline_config_defaults(&mut optional);
         let effect = serde_json::to_value(first_effect(&optional)).unwrap();
         assert_eq!(effect[2][1][0], "let", "{effect}");
         let mut required = knob_trait(
             serde_json::json!({ "type": "[Edge]", "default": [{ "from": "a", "color": "red" }], "items": edge_items(true) }),
             read,
         );
-        apply_inline_config_defaults(&mut required, &mut Vec::new());
+        apply_inline_config_defaults(&mut required);
         let effect = serde_json::to_value(first_effect(&required)).unwrap();
         assert_ne!(
             effect[2][1][0], "let",
@@ -1603,18 +1603,18 @@ mod literal_list_tests {
             "type": "[Edge]", "default": [{ "from": "a" }], "items": tagged_items(required)
         });
         let mut optional = knob_trait(knob(false), lambda_read_in_prop());
-        apply_inline_config_defaults(&mut optional, &mut Vec::new());
+        apply_inline_config_defaults(&mut optional);
         let effect = serde_json::to_value(first_effect(&optional)).unwrap();
         assert!(effect.to_string().contains("knob_knob"), "{effect}");
         let mut required = knob_trait(knob(true), lambda_read_in_prop());
-        apply_inline_config_defaults(&mut required, &mut Vec::new());
+        apply_inline_config_defaults(&mut required);
         let effect = serde_json::to_value(first_effect(&required)).unwrap();
         assert!(!effect.to_string().contains("knob_knob"), "control: a literal that fills every field reads as itself: {effect}");
         let mut plain = knob_trait(
             knob(false),
             serde_json::json!(["render-ui", "main", { "type": "data-list", "itemActions": ["if", true, "@config.knob", []] }]),
         );
-        apply_inline_config_defaults(&mut plain, &mut Vec::new());
+        apply_inline_config_defaults(&mut plain);
         let effect = serde_json::to_value(first_effect(&plain)).unwrap();
         assert!(!effect.to_string().contains("knob_knob"), "control: no lambda reads it, the prop gets the literal: {effect}");
     }
@@ -1626,11 +1626,11 @@ mod literal_list_tests {
             "type": "[Edge]", "default": [{ "from": ["str/concat", "@config.prefix", "/x"] }], "items": tagged_items(required)
         });
         let mut optional = knob_trait(knob(false), lambda_read_in_prop());
-        apply_inline_config_defaults(&mut optional, &mut Vec::new());
+        apply_inline_config_defaults(&mut optional);
         let effect = serde_json::to_value(first_effect(&optional)).unwrap();
         assert!(effect.to_string().contains("knob_knob"), "{effect}");
         let mut required = knob_trait(knob(true), lambda_read_in_prop());
-        apply_inline_config_defaults(&mut required, &mut Vec::new());
+        apply_inline_config_defaults(&mut required);
         let effect = serde_json::to_value(first_effect(&required)).unwrap();
         assert!(!effect.to_string().contains("knob_knob"), "control: a literal that fills every field reads as itself: {effect}");
     }
@@ -1641,21 +1641,21 @@ mod literal_list_tests {
         let knob: serde_json::Value = from_json_str(r#"{"nullable": false, "type": "[NavItem]", "default": "@pages", "items": {"nullable": false, "type": "object", "properties": {"label": {"nullable": false, "name": "label", "type": "string", "required": true}, "href": {"nullable": false, "name": "href", "type": "string", "required": true}, "icon": {"nullable": false, "name": "icon", "type": "string", "required": false}, "badge": {"nullable": false, "name": "badge", "type": "string", "required": false}, "children": {"nullable": false, "name": "children", "type": "array", "required": false, "items": {"nullable": false, "type": "union", "values": ["NavItem"], "projectedFrom": {"type": "NavItem"}}}, "roles": {"nullable": false, "name": "roles", "type": "array", "required": false, "items": {"nullable": false, "type": "string"}}}, "projectedFrom": {"type": "NavItem"}}}"#).unwrap();
         let read: serde_json::Value = from_json_str(r#"["render-ui", "main", {"data-theme": "@config.theme", "className": "min-h-screen w-full", "fullHeight": true, "type": "box", "children": [{"appName": "@config.appName", "logo": ["if", ["==", "@config.logoSrc", ""], null, {"type": "image", "src": "@config.logoSrc", "alt": "", "fit": "contain", "className": "h-8 w-8"}], "children": [{"children": ["@config.contentTrait"], "className": "@config.contentClassName", "direction": "vertical", "gap": "lg", "type": "stack"}], "currentPath": "@config.currentPath", "layoutMode": "@config.layoutMode", "fullBleed": "@config.fullBleed", "navItems": ["array/map", ["array/filter", "@config.knob", ["fn", "item", ["or", ["=", ["array/len", ["object/get", "@item", "roles", []]], 0], ["array/includes", ["object/get", "@item", "roles", []], "@config.viewerRole"]]]], ["fn", "item", ["if", ["object/has", "@item", "children"], ["object/merge", "@item", {"children": ["array/filter", ["object/get", "@item", "children", []], ["fn", "child", ["or", ["=", ["array/len", ["object/get", "@child", "roles", []]], 0], ["array/includes", ["object/get", "@child", "roles", []], "@config.viewerRole"]]]]}], "@item"]]], "notificationClickEvent": "@config.notificationClickEvent", "notifications": ["if", "@config.showNotifications", "@config.notifications", null], "searchEvent": ["if", "@config.showSearch", "@config.searchEvent", null], "showThemeToggle": "@config.showThemeToggle", "sidebarContent": "@config.sidebarTrait", "topBarActions": ["array/filter", "@config.topBarActions", ["fn", "action", ["or", ["=", ["array/len", ["object/get", "@action", "roles", []]], 0], ["array/includes", ["object/get", "@action", "roles", []], "@config.viewerRole"]]]], "userMenuItems": ["array/filter", "@config.userMenuItems", ["fn", "action", ["or", ["=", ["array/len", ["object/get", "@action", "roles", []]], 0], ["array/includes", ["object/get", "@action", "roles", []], "@config.viewerRole"]]]], "type": "@config.layoutPattern", "user": ["if", ["validate/required", "@config.viewerName"], {"avatar": "@config.viewerAvatar", "email": "@config.viewerEmail", "name": "@config.viewerName"}, null]}]}]"#).unwrap();
         let mut t = knob_trait(knob.clone(), read);
-        apply_inline_config_defaults(&mut t, &mut Vec::new());
+        apply_inline_config_defaults(&mut t);
         let effect = serde_json::to_value(first_effect(&t)).unwrap();
         assert!(effect.to_string().contains("knob_knob") && effect.to_string().contains("@pages"), "{effect}");
         let mut plain = knob_trait(
             knob,
             serde_json::json!(["render-ui", "main", { "type": "data-list", "itemActions": ["if", true, "@config.knob", []] }]),
         );
-        apply_inline_config_defaults(&mut plain, &mut Vec::new());
+        apply_inline_config_defaults(&mut plain);
         let effect = serde_json::to_value(first_effect(&plain)).unwrap();
         assert!(!effect.to_string().contains("knob_knob"), "control: no lambda reads it, the prop gets the binding: {effect}");
         let role = serde_json::json!({ "type": "string", "default": "@user.role" });
         let mut scalar = knob_trait(role, serde_json::json!(["render-ui", "main", { "type": "data-list", "itemActions": [
             "array/filter", ["str/split", "@config.knob", ","], ["fn", "r", ["!=", "@r", ""]]
         ] }]));
-        apply_inline_config_defaults(&mut scalar, &mut Vec::new());
+        apply_inline_config_defaults(&mut scalar);
         let effect = serde_json::to_value(first_effect(&scalar)).unwrap();
         assert!(!effect.to_string().contains("knob_knob") && effect.to_string().contains("@user.role"), "control: a scalar knob reads its binding as it is (std-studio viewerRole = @user.role): {effect}");
     }
@@ -1665,7 +1665,7 @@ mod literal_list_tests {
             knob,
             serde_json::json!(["set", "@entity.n", ["if", ["=", "@config.knob", null], 1, 2]]),
         );
-        apply_inline_config_defaults(&mut t, &mut Vec::new());
+        apply_inline_config_defaults(&mut t);
         serde_json::to_value(first_effect(&t)).unwrap()
     }
 
@@ -1703,7 +1703,7 @@ mod literal_list_tests {
             serde_json::json!({ "type": "Map<string,Edge>", "default": {}, "items": edge_items(true) }),
             serde_json::json!(["set", "@entity.n", ["object/keys", "@config.knob"]]),
         );
-        apply_inline_config_defaults(&mut t, &mut Vec::new());
+        apply_inline_config_defaults(&mut t);
         let effect = serde_json::to_value(first_effect(&t)).unwrap();
         assert_eq!(effect[2][1][0], "let", "{effect}");
         let declared: orbital_core_base::ir::OirType =
@@ -1720,7 +1720,7 @@ mod literal_list_tests {
         let mut t = mixed_commands_trait(
             serde_json::json!(["render-ui", "main", { "type": "list", "items": "@config.commands" }]),
         );
-        apply_inline_config_defaults(&mut t, &mut Vec::new());
+        apply_inline_config_defaults(&mut t);
         let effect = serde_json::to_value(first_effect(&t)).unwrap();
         assert_eq!(effect[2]["items"][0], "list", "{effect}");
     }
@@ -1767,7 +1767,7 @@ mod literal_list_tests {
             panic!("inline trait")
         };
         let t = Arc::make_mut(t);
-        apply_inline_config_defaults(t, &mut Vec::new());
+        apply_inline_config_defaults(t);
         crate::phases::validation::effect::record_declared_shapes(&mut schema).expect("the probe types have shapes");
         let TraitReference::Inline(t) = &schema.orbitals[0].traits[0] else {
             panic!("inline trait")
@@ -3102,10 +3102,9 @@ mod config_default_skip_tests {
 
     fn run(content: &str) -> (usize, usize, TraitDefinition) {
         let mut t = trait_with(content);
-        let mut recorder = Vec::new();
         orbital_core_base::schema::instantiate::reset_trait_rewrites();
-        apply_inline_config_defaults(&mut t, &mut recorder);
-        (orbital_core_base::schema::instantiate::trait_rewrites(), recorder.len(), t)
+        let outcome = apply_inline_config_defaults(&mut t);
+        (orbital_core_base::schema::instantiate::trait_rewrites(), outcome.provenance.len(), t)
     }
 
     #[test]
