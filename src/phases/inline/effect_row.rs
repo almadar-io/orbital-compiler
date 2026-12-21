@@ -18,14 +18,33 @@
 
 use super::InlineError;
 use orbital_core_base::effect_row::{EffectRowBuilder, EffectSite};
-use orbital_core_eval::link::edit_linked;
+use orbital_core_eval::link::{edit_linked, instantiate};
+use std::collections::HashMap;
 use orbital_core_base::schema::{Orbital, TraitDefinition, TraitReference};
 use std::sync::Arc;
 
 /// Re-derive the effect row of every linked trait on `orbital` from its
 /// post-inline effects. Call once per orbital, after `inline_orbital`.
+/// A shared body takes its row once, so its uses stay shared unless a use's own row differs.
 pub(crate) fn recompute_effect_rows(orbital: &mut Orbital) -> Result<(), InlineError> {
+    // The original body is held beside its rowed copy so its address is never reused while it keys the map.
+    let mut rowed: HashMap<*const TraitDefinition, (Arc<TraitDefinition>, Arc<TraitDefinition>)> = HashMap::new();
     for trait_ref in orbital.traits.iter_mut() {
+        if let TraitReference::Bound { body, binding } = trait_ref {
+            let key = Arc::as_ptr(body);
+            match rowed.get(&key) {
+                Some((_, rowed_body)) => *body = Arc::clone(rowed_body),
+                None => {
+                    let original = Arc::clone(body);
+                    set_effect_row(body);
+                    rowed.insert(key, (original, Arc::clone(body)));
+                }
+            }
+            let linked = instantiate(body, binding)?;
+            if linked.effect_row == effect_row_of(&linked) {
+                continue;
+            }
+        }
         match trait_ref {
             TraitReference::Inline(_) | TraitReference::Bound { .. } => edit_linked(trait_ref, set_effect_row)?,
             // A reference that survived inlining is an error other phases
@@ -37,6 +56,13 @@ pub(crate) fn recompute_effect_rows(orbital: &mut Orbital) -> Result<(), InlineE
 }
 
 fn set_effect_row(def: &mut Arc<TraitDefinition>) {
+    let row = effect_row_of(def);
+    if def.effect_row != row {
+        Arc::make_mut(def).effect_row = row;
+    }
+}
+
+fn effect_row_of(def: &TraitDefinition) -> Option<orbital_core_base::effect_row::EffectRow> {
     let mut builder = EffectRowBuilder::new();
     for transition in &def.state_machine.transitions {
         if let Some(effects) = &transition.effects {
@@ -51,8 +77,5 @@ fn set_effect_row(def: &mut Arc<TraitDefinition>) {
             builder.add_effects(EffectSite::Tick, &tick.effects);
         }
     }
-    let row = builder.finish();
-    if def.effect_row != row {
-        Arc::make_mut(def).effect_row = row;
-    }
+    builder.finish()
 }

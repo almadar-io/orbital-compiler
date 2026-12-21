@@ -171,6 +171,12 @@ pub(crate) fn rewrite_narrowed_number_display_writes(schema: &mut OrbitalSchema)
                 continue;
             }
             edit_linked(trait_ref, |trait_def| {
+            let conditional = |fields: &[orbital_core_base::schema::PayloadField]| fields.iter().any(|f| f.type_when.is_some());
+            let in_emits = trait_def.emits.as_deref().map(Vec::as_slice).unwrap_or(&[]).iter().any(|e| e.payload_schema.as_deref().is_some_and(|f| conditional(f)));
+            let in_events = trait_def.state_machine.events.iter().flatten().any(|e| e.payload_schema.as_deref().is_some_and(|f| conditional(f)));
+            if !in_emits && !in_events {
+                return;
+            }
             let trait_def = Arc::make_mut(trait_def);
             // Always finalize (clear) `type_when` — the wrap below is an
             // ADDITIONAL step gated on the return value, not a precondition
@@ -2019,6 +2025,12 @@ pub(crate) fn inline_traits(
             TraitReference::Reference { .. } => continue,
         }
         edit_linked(trait_ref, |trait_def| {
+            let trait_sourced_listen = trait_def.listens.as_deref().is_some_and(|listens| {
+                listens.iter().any(|listen| matches!(listen.source, Some(orbital_core_base::schema::ListenSource::Trait { .. })))
+            });
+            if !trait_sourced_listen && trait_def.config.as_ref().is_none_or(|config| config.is_empty()) {
+                return;
+            }
             let trait_def = Arc::make_mut(trait_def);
             // A pulled sibling resolves its listen sources against ITS OWNER's
             // map, not the orbital-wide `rename_map`: the map holds one entry per

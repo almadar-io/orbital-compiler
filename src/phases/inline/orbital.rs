@@ -644,6 +644,7 @@ pub(crate) fn resolve_orbital_reference(
     let omit_closed: HashSet<String> = obj.omit.as_ref().map(|v| omit_closure(&upstream, v, &|tr| ctx.use_facts(&alias, tr).map(|(_, facts)| facts.links.siblings.clone()).unwrap_or_default())).unwrap_or_default();
     let omit_set: HashSet<&str> = omit_closed.iter().map(String::as_str).collect();
     let mut kept: Vec<TraitDefinition> = Vec::new();
+    let mut bound_origin: HashMap<String, (Arc<TraitDefinition>, Arc<orbital_core_base::schema::TraitBinding>)> = HashMap::new();
     let mut removed_names: HashSet<String> = HashSet::new();
     for tr in &upstream.traits {
         // Upstream is fully inlined (see doc comment above) — every trait is
@@ -657,6 +658,9 @@ pub(crate) fn resolve_orbital_reference(
             None => !omit_set.contains(td.name.as_str()),
         };
         if keep {
+            if let TraitReference::Bound { body, binding } = tr {
+                bound_origin.insert(td.name.clone(), (Arc::clone(body), Arc::clone(binding)));
+            }
             kept.push(TraitDefinition::clone(&td));
         } else {
             removed_names.insert(td.name.clone());
@@ -957,6 +961,7 @@ pub(crate) fn resolve_orbital_reference(
     // `td.name` here (AFTER `subs` above was built off the OLD names) is
     // safe because nothing downstream re-derives `subs` from `kept`.
     let mut id_by_name: orbital_core_base::collections::IndexMap<String, String> = orbital_core_base::collections::IndexMap::default();
+    let mut bound_by_final: HashMap<String, (Arc<TraitDefinition>, Arc<orbital_core_base::schema::TraitBinding>)> = HashMap::new();
     for td in kept.iter_mut() {
         let final_name = subs
             .get(&td.name)
@@ -973,6 +978,9 @@ pub(crate) fn resolve_orbital_reference(
             if let Some(path) = ctx.current_source_path.as_ref() {
                 ctx.trait_origins.borrow_mut().insert((path.clone(), final_id.clone()), origin);
             }
+        }
+        if let Some(origin) = bound_origin.remove(&td.name) {
+            bound_by_final.insert(final_name.clone(), origin);
         }
         td.name = final_name.clone();
         td.id = Some(final_id.clone());
@@ -1421,6 +1429,17 @@ pub(crate) fn resolve_orbital_reference(
         Some(events) => resolve_event_scope_renames(kept.iter(), events)?,
         None => EventScopeRenames::default(),
     };
+    let rewrites = ImportRewrites {
+        subs: &subs,
+        entity_ids: &entity_ids,
+        field_subs: &field_subs,
+        roles: &roles,
+        role_fields: &role_fields,
+        page_paths: &nav_path_map,
+        events: obj.events.as_ref(),
+        event_scope: &event_scope,
+    };
+    let mut shared_uses: HashMap<String, TraitReference> = HashMap::new();
     for td in kept.iter_mut() {
         // Keys whose config-forward resolution reached all the way out to
         // `schema_config` (the CONSUMER's single app-level `config {}`,
@@ -1429,6 +1448,19 @@ pub(crate) fn resolve_orbital_reference(
         // these: that data isn't this trait's own, it's the consumer's
         // outer, possibly multi-orbital structure passing through.
         let mut schema_only_keys: HashSet<String> = HashSet::new();
+        if let Some(origin) = bound_by_final.get(&td.name) {
+            let listened = obj.listens.iter().flatten().any(|entry| subs.get(&entry.trait_name) == Some(&td.name));
+            let bindable = obj.config.is_none() && obj.traits.is_none() && !listened && expressible_by_binding(td, &rewrites);
+            if let Some(shared) = bindable.then(|| {
+                let retargets = listen_source_retargets(td, &subs, &id_by_name, &upstream.name, &local_name, &alias, listen_source_targets);
+                shared_use(td, origin, &retargets, &rewrites)
+            }).flatten() {
+                shared_uses.insert(td.name.clone(), shared);
+                if !cfg!(debug_assertions) {
+                    continue;
+                }
+            }
+        }
         rewrite_trait_embed_tokens(td, &subs);
         rename_entities_in_trait(td, &subs, &entity_ids);
         // Stage B: role literals in policies/guards/effects/listens/config
@@ -2073,7 +2105,14 @@ pub(crate) fn resolve_orbital_reference(
     }
     orbital.traits = kept
         .into_iter()
-        .map(|td| TraitReference::Inline(Arc::new(td)))
+        .map(|td| match shared_uses.remove(&td.name) {
+            Some(shared) => {
+                #[cfg(debug_assertions)]
+                assert_shared_use_matches(&td, &shared);
+                shared
+            }
+            None => TraitReference::Inline(Arc::new(td)),
+        })
         .chain(siblings)
         .collect();
     orbital.pages = if final_pages.is_empty() {
@@ -2606,6 +2645,108 @@ fn rename_entity_refs_in_entity(
     entity_ids: &orbital_core_base::collections::IndexMap<String, String>,
 ) {
     orbital_core_base::schema::instantiate::rename_relation_targets_in_fields(&mut entity.fields, entity_subs, entity_ids);
+}
+
+/// What one orbital import applied to every kept trait, as the maps the per-trait pipeline reads.
+struct ImportRewrites<'a> {
+    subs: &'a orbital_core_base::collections::IndexMap<String, String>,
+    entity_ids: &'a orbital_core_base::collections::IndexMap<String, String>,
+    field_subs: &'a orbital_core_base::collections::IndexMap<String, String>,
+    roles: &'a orbital_core_base::collections::IndexMap<String, Vec<String>>,
+    role_fields: &'a orbital_core_base::collections::IndexMap<String, Vec<String>>,
+    page_paths: &'a orbital_core_base::collections::IndexMap<String, String>,
+    events: Option<&'a orbital_core_base::collections::IndexMap<String, String>>,
+    event_scope: &'a EventScopeRenames,
+}
+
+fn text_renames(
+    map: &orbital_core_base::collections::IndexMap<String, String>,
+) -> Option<orbital_core_base::collections::IndexMap<orbital_core_base::schema::NonEmptyText, orbital_core_base::schema::NonEmptyText>> {
+    use orbital_core_base::schema::NonEmptyText;
+    map.iter()
+        .map(|(from, to)| Some((NonEmptyText::new(from.clone()).ok()?, NonEmptyText::new(to.clone()).ok()?)))
+        .collect()
+}
+
+/// Whether the per-trait pipeline's writes to `td` are all ones a binding carries. The writes with no binding field
+/// are the config-forward resolution (a knob whose default reads `@config.`, or carries a forward marker), the
+/// `field_subs` rewrite of config values, the entity-typed config knob rewrite, and the role-literal rewrite of config
+/// lists; a trait whose config none of them can touch is expressible. The callers exclude `listens {}` targets,
+/// per-trait `traits {}` overrides and the import's `config {}` overrides, which also write the trait.
+fn expressible_by_binding(td: &TraitDefinition, rewrites: &ImportRewrites<'_>) -> bool {
+    let Some(config) = td.config.as_ref().filter(|config| !config.is_empty()) else {
+        return true;
+    };
+    if !rewrites.field_subs.is_empty() || !rewrites.roles.is_empty() {
+        return false;
+    }
+    config.values().all(|field| {
+        field.forwarded_from.is_none()
+            && field.nested_forwarded_from.is_empty()
+            && field.forward_source.is_none()
+            && !field.default.as_ref().is_some_and(|default| default.any_string(|text| text.contains("@config.")))
+            && !(field.field_type == "entity"
+                && matches!(field.default.as_ref(), Some(SExpression::String(name)) if rewrites.subs.contains_key(name.as_str())))
+    })
+}
+
+/// The use an import leaves for one kept trait: the upstream's shared body under the upstream's binding composed with
+/// this import's rewrites. `None` when the composition cannot be exact, and the trait then materializes.
+fn shared_use(
+    td: &TraitDefinition,
+    origin: &(Arc<TraitDefinition>, Arc<orbital_core_base::schema::TraitBinding>),
+    retargets: &orbital_core_base::collections::IndexMap<String, orbital_core_base::schema::ListenSourceRetarget>,
+    rewrites: &ImportRewrites<'_>,
+) -> Option<TraitReference> {
+    {
+        let (body, inner) = origin;
+        let outer = orbital_core_base::schema::TraitBinding {
+            name: Some(td.name.clone()),
+            id: td.id.clone(),
+            entities: text_renames(rewrites.subs),
+            entity_ids: text_renames(rewrites.entity_ids),
+            fields: text_renames(rewrites.field_subs),
+            trait_refs: text_renames(rewrites.subs),
+            page_paths: text_renames(rewrites.page_paths),
+            trait_subs: text_renames(rewrites.subs),
+            roles: (!rewrites.roles.is_empty()).then(|| rewrites.roles.clone()),
+            role_fields: (!rewrites.roles.is_empty()).then(|| rewrites.role_fields.clone()),
+            events: rewrites.events.map(text_renames).unwrap_or_default(),
+            event_scope: rewrites.events.map(|_| rewrites.event_scope.clone()),
+            listen_sources: (!retargets.is_empty()).then(|| retargets.clone()),
+            ..Default::default()
+        };
+        let composed = orbital_core_eval::link::compose(inner, &outer)?;
+        Some(TraitReference::Bound { body: Arc::clone(body), binding: Arc::new(composed) })
+    }
+}
+
+#[cfg(debug_assertions)]
+fn first_difference(path: &str, left: &serde_json::Value, right: &serde_json::Value) -> Option<String> {
+    use serde_json::Value;
+    match (left, right) {
+        (Value::Object(l), Value::Object(r)) => l
+            .keys()
+            .chain(r.keys())
+            .find_map(|key| first_difference(&format!("{path}/{key}"), l.get(key).unwrap_or(&Value::Null), r.get(key).unwrap_or(&Value::Null))),
+        (Value::Array(l), Value::Array(r)) => (0..l.len().max(r.len()))
+            .find_map(|i| first_difference(&format!("{path}/{i}"), l.get(i).unwrap_or(&Value::Null), r.get(i).unwrap_or(&Value::Null))),
+        _ => (left != right).then(|| path.to_string()),
+    }
+}
+
+/// Debug check: the shared use links to exactly the trait the materializing pipeline produced.
+#[cfg(debug_assertions)]
+fn assert_shared_use_matches(materialized: &TraitDefinition, shared: &TraitReference) {
+    let Some(linked) = orbital_core_eval::link::linked(shared) else {
+        panic!("shared use of trait `{}` does not link", materialized.name);
+    };
+    let (left, right) = (serde_json::to_value(&*linked), serde_json::to_value(materialized));
+    if let (Ok(left), Ok(right)) = (left, right) {
+        if let Some(path) = first_difference("", &left, &right) {
+            panic!("shared use of trait `{}` differs from the materialized trait at `{path}`", materialized.name);
+        }
+    }
 }
 
 /// Point a materialized trait's `listens[].source` at its renamed name.

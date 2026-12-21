@@ -138,3 +138,33 @@ fn two_imports_of_one_atom_resolve_to_uses_of_one_shared_body() {
     assert_eq!(names.len(), 2);
     assert_ne!(names[0], names[1]);
 }
+
+/// P-086 R16: the trait form binds a deferred use at the uses site; `inline_schema` runs no `share_uses`, so a Bound here came from the direct path.
+#[test]
+fn an_imported_atom_used_twice_is_bound_at_the_uses_site_before_sharing() {
+    let dir = tempfile::TempDir::new().expect("temp dir");
+    std::fs::write(dir.path().join("upstream.orb"), UPSTREAM).unwrap();
+    let mid = r#"{ "name": "mid", "version": "1.0.0", "orbitals": [{ "name": "Mid", "uses": [{ "from": "./upstream.orb", "as": "Up" }],
+      "entity": { "name": "Note", "persistence": "runtime", "fields": [{ "name": "id", "type": "string", "required": true }] },
+      "traits": [{ "ref": "Up.traits.DocView", "name": "NoteView" }],
+      "pages": [{ "name": "NotePage", "path": "/notes", "traits": [{ "ref": "NoteView" }] }] }] }"#;
+    std::fs::write(dir.path().join("mid.orb"), mid).unwrap();
+    let path = dir.path().join("consumer.orb");
+    let consumer_import = |name: &str| {
+        format!(
+            r#"{{ "name": "{name}", "uses": [{{ "from": "./mid.orb", "as": "M" }}],
+              "entity": "M.orbitals.Mid.entity", "traits": [],
+              "reference": {{ "ref": "M.orbitals.Mid" }} }}"#
+        )
+    };
+    let orbitals = [consumer_import("First"), consumer_import("Second")].join(",");
+    std::fs::write(&path, format!(r#"{{ "name": "c", "version": "1.0.0", "orbitals": [{orbitals}] }}"#)).unwrap();
+    let mut schema = orbital_compiler::phases::parse::parse_file(&path).expect("parses");
+    orbital_compiler::phases::inline_schema(&mut schema, &orbital_compiler::phases::InlineConfig::default(), Some(&path)).expect("inlines");
+    let bound = schema.orbitals.iter().flat_map(|o| &o.traits).filter(|t| matches!(t, TraitReference::Bound { .. })).count();
+    assert!(bound >= 1, "{}", serde_json::to_string(&schema).unwrap());
+    let mut linked = schema.clone();
+    link(&mut linked).expect("links");
+    let names: Vec<_> = linked.orbitals.iter().flat_map(|o| &o.traits).filter_map(TraitReference::trait_name).collect();
+    assert!(names.iter().all(|n| n.contains("NoteView")), "{names:?}");
+}
