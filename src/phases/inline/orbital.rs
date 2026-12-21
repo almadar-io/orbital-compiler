@@ -525,8 +525,12 @@ pub(crate) fn materialized_trait_subs(
         let (name, id) = match tr {
             TraitReference::Inline(td) => (td.name.clone(), td.id.clone()),
             TraitReference::Reference {
-                name: Some(name),
-                id,
+                binding:
+                    orbital_core_base::schema::TraitBinding {
+                        name: Some(name),
+                        id,
+                        ..
+                    },
                 ..
             } => (name.clone(), id.clone()),
             _ => continue,
@@ -773,7 +777,7 @@ pub(crate) fn resolve_orbital_reference(
         let mut recorder = Vec::new();
         let mut overridden_knobs: Vec<(String, HashSet<String>)> = Vec::new();
         for name in names {
-            let ov = &overrides[name];
+            let ov = &overrides[name].0;
             let in_upstream = upstream
                 .traits
                 .iter()
@@ -786,6 +790,8 @@ pub(crate) fn resolve_orbital_reference(
             };
             pristine.remove(name);
             let no_ids = orbital_core_base::collections::IndexMap::default();
+            let events_plain = ov.events.as_ref().map(super::context::plain_text_map);
+            let fields_plain = ov.fields.as_ref().map(super::context::plain_text_map);
             apply_overrides_to_trait(
                 td,
                 ov.linked_entity.as_ref(),
@@ -796,8 +802,8 @@ pub(crate) fn resolve_orbital_reference(
                 },
                 ov.config.as_ref(),
                 None,
-                ov.events.as_ref(),
-                ov.fields.as_ref(),
+                events_plain.as_ref(),
+                fields_plain.as_ref(),
                 true,
                 &mut recorder,
                 upstream.types.as_ref(),
@@ -1685,9 +1691,12 @@ pub(crate) fn resolve_orbital_reference(
                     if let TraitReference::Reference {
                         reference,
                         ref_id,
-                        name,
-                        linked_entity,
-                        ..
+                        binding:
+                            orbital_core_base::schema::TraitBinding {
+                                name,
+                                linked_entity,
+                                ..
+                            },
                     } = tr
                     {
                         let key = reference.clone().or_else(|| name.clone());
@@ -1738,7 +1747,7 @@ pub(crate) fn resolve_orbital_reference(
                     .iter()
                     .filter_map(|t| match t {
                         TraitReference::Inline(td) => Some(td.name.as_str()),
-                        TraitReference::Reference { name, .. } => name.as_deref(),
+                        TraitReference::Reference { binding, .. } => binding.name.as_deref(),
                     })
                     .collect();
                 let traits = pd.traits.get_or_insert_with(Vec::new);
@@ -1755,10 +1764,10 @@ pub(crate) fn resolve_orbital_reference(
                     };
                     let already = traits.iter().any(|t| match t {
                         TraitReference::Reference {
-                            reference, name: n, ..
+                            reference, binding, ..
                         } => {
                             reference.as_deref() == Some(name.as_str())
-                                || n.as_deref() == Some(name.as_str())
+                                || binding.name.as_deref() == Some(name.as_str())
                         }
                         TraitReference::Inline(td) => td.name == name,
                     });
@@ -1766,20 +1775,9 @@ pub(crate) fn resolve_orbital_reference(
                         continue;
                     }
                     traits.push(TraitReference::Reference {
-                        dispatch: None,
                         reference: Some(name.clone()),
                         ref_id: None,
-                        id: None,
-                        name: None,
-                        linked_entity: None,
-                        linked_entity_id: None,
-                        config: None,
-                        events: None,
-                        event_ids: None,
-                        fields: None,
-                        listens: None,
-                        emits_scope: None,
-                        type_args: None,
+                        binding: orbital_core_base::schema::TraitBinding::default(),
                     });
                 }
             }
@@ -1953,7 +1951,7 @@ pub(crate) fn resolve_orbital_reference(
         .iter()
         .filter_map(|t| match t {
             TraitReference::Inline(td) => Some(td.name.clone()),
-            TraitReference::Reference { name, .. } => name.clone(),
+            TraitReference::Reference { binding, .. } => binding.name.clone(),
         })
         .collect();
     // A source may name a trait the imported orbital composed from a shell by the shell's own name; the pairs
@@ -2020,7 +2018,7 @@ pub(crate) fn resolve_orbital_reference(
         .iter()
         .filter_map(|t| match t {
             TraitReference::Inline(td) => Some(td.name.clone()),
-            TraitReference::Reference { name, .. } => name.clone(),
+            TraitReference::Reference { binding, .. } => binding.name.clone(),
         })
         .collect();
     let embed_subs: orbital_core_base::collections::IndexMap<String, String> = subs
@@ -2031,8 +2029,8 @@ pub(crate) fn resolve_orbital_reference(
     for sibling in siblings.iter_mut() {
         match sibling {
             TraitReference::Inline(td) => rewrite_trait_embed_tokens(Arc::make_mut(td), &embed_subs),
-            TraitReference::Reference { config, .. } => {
-                if let Some(config) = config.as_mut() {
+            TraitReference::Reference { binding, .. } => {
+                if let Some(config) = binding.config.as_mut() {
                     rewrite_config_embed_tokens(config, &embed_subs);
                 }
             }
@@ -2069,8 +2067,8 @@ pub(crate) fn resolve_orbital_reference(
                     }
                 }
             }
-            TraitReference::Reference { listens, .. } => {
-                if let Some(listens) = listens.as_mut() {
+            TraitReference::Reference { binding, .. } => {
+                if let Some(listens) = binding.listens.as_mut() {
                     rewrite(listens);
                 }
             }
@@ -2082,7 +2080,7 @@ pub(crate) fn resolve_orbital_reference(
         for sibling in &siblings {
             let listens: Option<&[orbital_core_base::schema::ListenDefinition]> = match sibling {
                 TraitReference::Inline(td) => td.listens.as_deref().map(Vec::as_slice),
-                TraitReference::Reference { listens, .. } => listens.as_deref(),
+                TraitReference::Reference { binding, .. } => binding.listens.as_deref(),
             };
             for listen in listens.into_iter().flatten() {
                 if let Some(orbital_core_base::schema::ListenSource::Trait { trait_name, .. }) = listen.source.as_ref() {
@@ -3582,10 +3580,10 @@ mod tests {
                     .map(|(name, mode)| {
                         (
                             name.to_string(),
-                            orbital_core_base::schema::OrbitalRefTraitOverride {
+                            orbital_core_base::schema::OrbitalRefTraitOverride(orbital_core_base::schema::TraitBinding {
                                 dispatch: Some(*mode),
                                 ..Default::default()
-                            },
+                            }),
                         )
                     })
                     .collect(),
@@ -3714,7 +3712,7 @@ mod tests {
             reference: "Up.orbitals.HeaderOrbital".to_string(),
             traits: Some(<orbital_core_base::collections::IndexMap<_, _>>::from_iter([(
                 "Page".to_string(),
-                orbital_core_base::schema::OrbitalRefTraitOverride { config: Some(config), ..Default::default() },
+                orbital_core_base::schema::OrbitalRefTraitOverride(orbital_core_base::schema::TraitBinding { config: Some(config), ..Default::default() }),
             )])),
             ..Default::default()
         };

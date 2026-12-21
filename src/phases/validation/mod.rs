@@ -107,8 +107,9 @@ pub(crate) fn trait_path(
     let name = match trait_ref {
         TraitReference::Inline(td) => td.name.as_str(),
         TraitReference::Reference {
-            name, reference, ..
-        } => name
+            binding, reference, ..
+        } => binding
+            .name
             .as_deref()
             .or(reference.as_deref())
             .unwrap_or("<anonymous>"),
@@ -613,9 +614,9 @@ fn collect_page_init_payload(
             let trait_def = match trait_ref {
                 TraitReference::Inline(def) => Some(&**def),
                 TraitReference::Reference {
-                    reference, name, ..
+                    reference, binding, ..
                 } => {
-                    let trait_name = reference.as_ref().or(name.as_ref());
+                    let trait_name = reference.as_ref().or(binding.name.as_ref());
                     trait_name.and_then(|n| trait_map.get(n).copied())
                 }
             };

@@ -549,8 +549,8 @@ fn page_trait_refs(schema: &OrbitalSchema) -> Vec<String> {
         .flat_map(|pd| pd.traits.iter().flatten())
         .filter_map(|t| match t {
             TraitReference::Reference {
-                reference, name, ..
-            } => reference.clone().or_else(|| name.clone()),
+                reference, binding, ..
+            } => reference.clone().or_else(|| binding.name.clone()),
             TraitReference::Inline(td) => Some(td.name.clone()),
         })
         .collect()

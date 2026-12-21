@@ -155,9 +155,7 @@ fn resolve_trait_ref_edges(
     let TraitReference::Reference {
         reference,
         ref_id,
-        linked_entity,
-        linked_entity_id,
-        ..
+        binding,
     } = tr
     else {
         return 0;
@@ -167,8 +165,9 @@ fn resolve_trait_ref_edges(
         ref_id,
         reference.as_ref().and_then(|r| resolve_ref_id(r, aliases)),
     ) + settle(
-        linked_entity_id,
-        linked_entity
+        &mut binding.linked_entity_id,
+        binding
+            .linked_entity
             .as_ref()
             .and_then(|n| resolve_ref_id(n, aliases)),
     )
@@ -365,13 +364,12 @@ fn resolve_trait_in_import_uncached(
             let TraitReference::Reference {
                 reference,
                 ref_id,
-                name: tr_name,
-                ..
+                binding,
             } = tr
             else {
                 continue;
             };
-            if tr_name.as_deref() != Some(name) {
+            if binding.name.as_deref() != Some(name) {
                 continue;
             }
             if let Some(id) = ref_id {
@@ -444,7 +442,7 @@ fn load_imports(
                 .iter()
                 .flat_map(|o| o.traits.iter())
                 .filter_map(|tr| match tr {
-                    TraitReference::Reference { name: Some(n), .. } => Some(n.clone()),
+                    TraitReference::Reference { binding, .. } => binding.name.clone(),
                     _ => None,
                 })
                 .collect();
@@ -530,20 +528,9 @@ mod tests {
 
     fn reference_trait(reference: &str) -> TraitReference {
         TraitReference::Reference {
-            dispatch: None,
-            type_args: None,
-            id: None,
             reference: Some(reference.to_string()),
             ref_id: None,
-            name: None,
-            linked_entity: None,
-            linked_entity_id: None,
-            config: None,
-            events: None,
-            event_ids: None,
-            fields: None,
-            listens: None,
-            emits_scope: None,
+            binding: orbital_core_base::schema::TraitBinding::default(),
         }
     }
 

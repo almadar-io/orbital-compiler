@@ -55,12 +55,19 @@ impl EmbedGraph {
                     (td.name.as_str(), td.config.clone().unwrap_or_default())
                 }
                 TraitReference::Reference {
-                    name: Some(name),
-                    config,
+                    binding:
+                        orbital_core_base::schema::TraitBinding {
+                            name: Some(name),
+                            config,
+                            ..
+                        },
                     ..
                 } => (name.as_str(), config.clone().unwrap_or_default()),
                 // No pre-resolution identity — see module doc.
-                TraitReference::Reference { name: None, .. } => continue,
+                TraitReference::Reference {
+                    binding: orbital_core_base::schema::TraitBinding { name: None, .. },
+                    ..
+                } => continue,
             };
 
             let children = match trait_ref {

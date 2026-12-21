@@ -3,7 +3,7 @@
 use super::InlineError;
 use orbital_core_base::schema::{
     ConfigField, EntityDefinition, EntityRef, ExpectDeclaration, Orbital, PageRef, PayloadField,
-    ServiceRef, ThemeRef, TraitReference,
+    ServiceRef, ThemeRef, TraitBinding, TraitReference,
 };
 use std::collections::{BTreeMap, HashMap};
 
@@ -402,7 +402,7 @@ impl InlineContext {
         for orbital in entry.orbitals.iter() {
             let has_trait = orbital.traits.iter().any(|tr| match tr {
                 TraitReference::Inline(def) => def.name == trait_name,
-                TraitReference::Reference { name: Some(n), .. } => n == trait_name,
+                TraitReference::Reference { binding: TraitBinding { name: Some(n), .. }, .. } => n == trait_name,
                 TraitReference::Reference {
                     reference: Some(r), ..
                 } => r.ends_with(&format!(".{}", trait_name)),
@@ -460,7 +460,7 @@ impl InlineContext {
         for orbital in entry.orbitals.iter() {
             let has_trait = orbital.traits.iter().any(|tr| match tr {
                 TraitReference::Inline(def) => def.name == trait_name,
-                TraitReference::Reference { name: Some(n), .. } => n == trait_name,
+                TraitReference::Reference { binding: TraitBinding { name: Some(n), .. }, .. } => n == trait_name,
                 TraitReference::Reference {
                     reference: Some(r), ..
                 } => r.ends_with(&format!(".{}", trait_name)),
@@ -552,7 +552,7 @@ impl InlineContext {
         let (orbital, matched) = Self::find_orbital_for_trait(entry, trait_name, trait_ref_id)?;
         let bound = match matched {
             TraitReference::Inline(def) => def.linked_entity.as_deref(),
-            TraitReference::Reference { linked_entity, .. } => linked_entity.as_deref(),
+            TraitReference::Reference { binding, .. } => binding.linked_entity.as_deref(),
         };
         if let Some(name) = bound {
             if let EntityRef::Inline(e) = &orbital.entity {
@@ -615,7 +615,7 @@ impl InlineContext {
         for orbital in entry.orbitals.iter() {
             let matched = orbital.traits.iter().find(|tr| match tr {
                 TraitReference::Inline(def) => def.name == trait_name,
-                TraitReference::Reference { name: Some(n), .. } => n == trait_name,
+                TraitReference::Reference { binding: TraitBinding { name: Some(n), .. }, .. } => n == trait_name,
                 TraitReference::Reference {
                     reference: Some(r), ..
                 } => r.ends_with(&format!(".{}", trait_name)),
@@ -644,7 +644,9 @@ impl InlineContext {
                         }
                     }
                     TraitReference::Reference {
-                        ref_id: rid, id, ..
+                        ref_id: rid,
+                        binding: TraitBinding { id, .. },
+                        ..
                     } => {
                         // Match the entry's TARGET id (transitive re-export
                         // semantics) OR its LOCAL declaration id (the
@@ -840,7 +842,7 @@ impl InlineContext {
                     }
                     TraitReference::Reference {
                         reference,
-                        name: trait_name,
+                        binding: TraitBinding { name: trait_name, .. },
                         ..
                     } => {
                         // Check if the reference matches or name matches

@@ -80,7 +80,7 @@ use crate::loader::{ExternalOrbitalLoader, ImportChain, LoaderConfig, LoaderErro
 use orbital_core_base::schema::{
     ConfigField, ConfigProvenanceRecord, EntityDefinition, EntityRef, ExpectDeclaration,
     ListenSource, Orbital, OrbitalSchema, PageRef, PayloadField, SchemaMetadata, ThemeRef,
-    TraitDefinition, TraitReference,
+    TraitBinding, TraitDefinition, TraitReference,
 };
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -1627,7 +1627,7 @@ fn retarget_dropped_entity_ids(schema: &mut OrbitalSchema, dropped_ids: &HashMap
                 }
             }
         }
-        TraitReference::Reference { config: Some(config), .. } => retarget(config),
+        TraitReference::Reference { binding: TraitBinding { config: Some(config), .. }, .. } => retarget(config),
         TraitReference::Reference { .. } => {}
     };
     for orbital in schema.orbitals.iter_mut() {
@@ -2226,7 +2226,8 @@ fn flattened_traits(
         .filter_map(|t| match t {
             TraitReference::Inline(td) => Some((td.name.clone(), td.id.clone())),
             TraitReference::Reference {
-                name: Some(n), id, ..
+                binding: TraitBinding { name: Some(n), id, .. },
+                ..
             } => Some((n.clone(), id.clone())),
             TraitReference::Reference { .. } => None,
         })
@@ -2978,10 +2979,13 @@ fn inline_orbital(
         for trait_ref in &orbital.traits {
             if let TraitReference::Reference {
                 reference: Some(ref ref_str),
-                linked_entity,
                 ref_id,
-                fields: field_renames,
-                ..
+                binding:
+                    TraitBinding {
+                        linked_entity,
+                        fields: field_renames,
+                        ..
+                    },
             } = trait_ref
             {
                 if let Ok(ParsedReference::Trait { alias, name }) = parse_reference(ref_str) {
@@ -3233,9 +3237,12 @@ fn inline_orbital(
         for trait_ref in &orbital.traits {
             let TraitReference::Reference {
                 reference: Some(ref_str),
-                linked_entity: Some(to),
                 ref_id,
-                ..
+                binding:
+                    TraitBinding {
+                        linked_entity: Some(to),
+                        ..
+                    },
             } = trait_ref
             else {
                 continue;
@@ -3262,10 +3269,13 @@ fn inline_orbital(
         for trait_ref in &orbital.traits {
             if let TraitReference::Reference {
                 reference: Some(ref ref_str),
-                linked_entity,
                 ref_id,
-                fields: field_renames,
-                ..
+                binding:
+                    TraitBinding {
+                        linked_entity,
+                        fields: field_renames,
+                        ..
+                    },
             } = trait_ref
             {
                 if let Ok(ParsedReference::Trait { alias, name }) = parse_reference(ref_str) {
@@ -3483,11 +3493,14 @@ fn inline_orbital(
             if let TraitReference::Reference {
                 reference: Some(ref ref_str),
                 ref_id,
-                name: local_name,
-                linked_entity,
-                events,
-                fields,
-                ..
+                binding:
+                    TraitBinding {
+                        name: local_name,
+                        linked_entity,
+                        events,
+                        fields,
+                        ..
+                    },
             } = trait_ref
             {
                 if let Ok(ParsedReference::Trait { alias, name }) = parse_reference(ref_str) {
@@ -3608,8 +3621,7 @@ fn inline_orbital(
             if let TraitReference::Reference {
                 reference: Some(ref ref_str),
                 ref_id,
-                type_args,
-                ..
+                binding: TraitBinding { type_args, .. },
             } = trait_ref
             {
                 if let Ok(ParsedReference::Trait { alias, name }) = parse_reference(ref_str) {
@@ -3917,20 +3929,9 @@ fn mount_pulled_receivers(orbital: &mut Orbital, receiver_mounts: &[(String, Str
             });
             if mounts_owner && !mounts_receiver {
                 mounted.push(TraitReference::Reference {
-                    dispatch: None,
-                    id: None,
                     reference: Some(receiver.clone()),
-                    name: None,
-                    linked_entity: None,
-                    config: None,
-                    events: None,
-                    fields: None,
-                    listens: None,
-                    emits_scope: None,
-                    event_ids: None,
-                    linked_entity_id: None,
                     ref_id: receiver_id.cloned(),
-                    type_args: None,
+                    binding: TraitBinding::default(),
                 });
             }
         }
@@ -4377,13 +4378,9 @@ fn collect_referenced_ids(schema: &OrbitalSchema) -> HashSet<String> {
                 }
             }
         }
-        TraitReference::Reference {
-            ref_id,
-            linked_entity_id,
-            ..
-        } => {
+        TraitReference::Reference { ref_id, binding, .. } => {
             add(ref_id, out);
-            add(linked_entity_id, out);
+            add(&binding.linked_entity_id, out);
         }
     };
 
@@ -5666,20 +5663,13 @@ mod tests {
     /// `Modal.traits.ModalRecordModal` with optional overrides.
     fn modal_ref(name_override: Option<&str>, linked_entity: Option<&str>) -> TraitReference {
         TraitReference::Reference {
-            dispatch: None,
-            type_args: None,
-            id: None,
             reference: Some("Modal.traits.ModalRecordModal".to_string()),
-            name: name_override.map(|s| s.to_string()),
-            linked_entity: linked_entity.map(|s| s.to_string()),
-            config: None,
-            events: None,
-            fields: None,
-            listens: None,
-            emits_scope: None,
-            event_ids: None,
-            linked_entity_id: None,
             ref_id: None,
+            binding: TraitBinding {
+                name: name_override.map(|s| s.to_string()),
+                linked_entity: linked_entity.map(|s| s.to_string()),
+                ..Default::default()
+            },
         }
     }
 
@@ -5689,8 +5679,8 @@ mod tests {
     fn a_call_site_client_rebind_resolves_client() {
         let ctx = make_modal_ctx();
         let mut local_ref = modal_ref(Some("LocalModal"), Some("CartItem"));
-        if let TraitReference::Reference { dispatch, .. } = &mut local_ref {
-            *dispatch = Some(orbital_core_base::schema::DispatchMode::Client);
+        if let TraitReference::Reference { binding, .. } = &mut local_ref {
+            binding.dispatch = Some(orbital_core_base::schema::DispatchMode::Client);
         }
         let traits = vec![local_ref, modal_ref(Some("PlainModal"), Some("CartItem"))];
         let result = inline_traits(
@@ -5727,8 +5717,8 @@ mod tests {
         let mut ctx = InlineContext::new();
         ctx.add_alias("Modal", &make_orbital_with_trait("Modal", atom));
         let mut server_ref = modal_ref(Some("ServerModal"), Some("CartItem"));
-        if let TraitReference::Reference { dispatch, .. } = &mut server_ref {
-            *dispatch = Some(DispatchMode::Server);
+        if let TraitReference::Reference { binding, .. } = &mut server_ref {
+            binding.dispatch = Some(DispatchMode::Server);
         }
         let traits = vec![server_ref, modal_ref(Some("PlainModal"), Some("CartItem"))];
         let result = inline_traits(
@@ -8821,20 +8811,13 @@ mod tests {
             indexes: None,
         };
         let trait_ref = TraitReference::Reference {
-            dispatch: None,
-            type_args: None,
-            id: None,
             reference: Some("Pickup.traits.Pickup".to_string()),
             ref_id: None,
-            name: None,
-            linked_entity: Some("HostEntity".to_string()),
-            linked_entity_id: None,
-            config: None,
-            events: None,
-            event_ids: None,
-            fields: field_rename,
-            listens: None,
-            emits_scope: None,
+            binding: TraitBinding {
+                linked_entity: Some("HostEntity".to_string()),
+                fields: field_rename,
+                ..Default::default()
+            },
         };
         let consumer_orbital = Orbital {
             spec: false,
@@ -9577,20 +9560,12 @@ mod tests {
     /// `linked_entity` when given (`None` composes without a rebind).
     fn toolkit_trait_ref(name: &str, linked_entity: Option<&str>) -> TraitReference {
         TraitReference::Reference {
-            dispatch: None,
-            type_args: None,
-            id: None,
             reference: Some(format!("Toolkit.traits.{name}")),
             ref_id: None,
-            name: None,
-            linked_entity: linked_entity.map(|s| s.to_string()),
-            linked_entity_id: None,
-            config: None,
-            events: None,
-            event_ids: None,
-            fields: None,
-            listens: None,
-            emits_scope: None,
+            binding: TraitBinding {
+                linked_entity: linked_entity.map(|s| s.to_string()),
+                ..Default::default()
+            },
         }
     }
 
@@ -10201,20 +10176,12 @@ mod tests {
 
     fn refs_trait_ref(name: &str, linked_entity: Option<&str>) -> TraitReference {
         TraitReference::Reference {
-            dispatch: None,
-            type_args: None,
-            id: None,
             reference: Some(format!("Refs.traits.{name}")),
             ref_id: None,
-            name: None,
-            linked_entity: linked_entity.map(|s| s.to_string()),
-            linked_entity_id: None,
-            config: None,
-            events: None,
-            event_ids: None,
-            fields: None,
-            listens: None,
-            emits_scope: None,
+            binding: TraitBinding {
+                linked_entity: linked_entity.map(|s| s.to_string()),
+                ..Default::default()
+            },
         }
     }
 
@@ -10582,20 +10549,12 @@ mod tests {
 
     fn board_trait_ref(name: &str, local_name: &str) -> TraitReference {
         TraitReference::Reference {
-            dispatch: None,
-            type_args: None,
-            id: None,
             reference: Some(format!("Board.traits.{name}")),
             ref_id: None,
-            name: Some(local_name.to_string()),
-            linked_entity: None,
-            linked_entity_id: None,
-            config: None,
-            events: None,
-            event_ids: None,
-            fields: None,
-            listens: None,
-            emits_scope: None,
+            binding: TraitBinding {
+                name: Some(local_name.to_string()),
+                ..Default::default()
+            },
         }
     }
 
@@ -11184,7 +11143,7 @@ fn repoint_entity_ids(orbitals: &mut [Orbital], map: &HashMap<String, String>) {
         }
     }
     fn fix_trait(tr: &mut TraitReference, map: &HashMap<String, String>) {
-        if let TraitReference::Reference { config: Some(config), .. } = tr {
+        if let TraitReference::Reference { binding: TraitBinding { config: Some(config), .. }, .. } = tr {
             for field in config.values_mut() {
                 fix(&mut field.ref_id, map);
             }

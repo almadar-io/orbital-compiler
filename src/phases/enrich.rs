@@ -105,15 +105,14 @@ fn build_cross_references(schema: &OrbitalSchema, ctx: &mut EnrichmentContext) {
                     }
                 }
                 TraitReference::Reference {
-                    linked_entity,
                     reference,
-                    name,
+                    binding,
                     ..
                 } => {
-                    if let Some(linked) = linked_entity {
+                    if let Some(linked) = &binding.linked_entity {
                         let trait_name = reference
                             .as_ref()
-                            .or(name.as_ref())
+                            .or(binding.name.as_ref())
                             .cloned()
                             .unwrap_or_default();
                         ctx.entity_used_by_traits

@@ -736,7 +736,11 @@ pub fn validate_all_config_types(schema: &OrbitalSchema, ctx: &mut ValidationCon
                     }
                 }
                 TraitReference::Reference {
-                    config: Some(config),
+                    binding:
+                        orbital_core_base::schema::TraitBinding {
+                            config: Some(config),
+                            ..
+                        },
                     ..
                 } => {
                     for (field_name, cf) in config.iter() {

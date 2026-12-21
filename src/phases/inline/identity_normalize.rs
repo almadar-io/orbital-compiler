@@ -130,8 +130,12 @@ fn collect_trait_id_names(orbital: &Orbital) -> orbital_core_base::collections::
                 }
             }
             TraitReference::Reference {
-                id: Some(id),
-                name,
+                binding:
+                    orbital_core_base::schema::TraitBinding {
+                        id: Some(id),
+                        name,
+                        ..
+                    },
                 reference,
                 ..
             } => {
@@ -192,12 +196,11 @@ fn normalize_trait_reference(
         TraitReference::Reference {
             reference,
             ref_id,
-            config,
-            ..
+            binding,
         } => {
             normalize_trait_ref(reference, ref_id.as_deref(), trait_id_to_name);
             normalize_config_ref_tokens(
-                config.as_mut(),
+                binding.config.as_mut(),
                 entity_id_to_name,
                 trait_id_to_name,
                 event_id_to_name,

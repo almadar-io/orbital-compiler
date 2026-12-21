@@ -7,7 +7,7 @@ use orbital_core_base::ir::{
     OirBindingRoot, OirConfigFieldType, OirEffect, OirEmit,
     OirEntity, OirEvent, OirEventScope, OirExpr, OirField, OirInterval, OirListener, OirMetadata,
     OirModule, OirPage, OirPattern, OirPayloadField, OirPersistence, OirSection,
-    OirState, OirTick, OirTrait, OirTraitBinding, OirTraitSource, OirTransition, OirTransitionFrom,
+    OirState, OirTick, OirPageTraitBinding, OirTrait, OirTraitSource, OirTransition, OirTransitionFrom,
     OirType, OirValue,
 };
 use orbital_core_base::schema::{
@@ -1044,7 +1044,7 @@ impl<'a> Resolver<'a> {
                     .and_then(|id| self.trait_name_by_id(id))
                     .or_else(|| trait_ref.trait_name());
                 if let Some(name) = current_name {
-                    let mut binding = OirTraitBinding::new(name.to_string());
+                    let mut binding = OirPageTraitBinding::new(name.to_string());
                     binding.trait_id = trait_id.map(str::to_string);
                     oir_page.traits.push(binding);
                 }

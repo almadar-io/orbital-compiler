@@ -299,19 +299,18 @@ fn validate_trait_reference(trait_ref: &TraitReference, path: &str, ctx: &mut Va
         }
         TraitReference::Reference {
             reference,
-            name,
-            linked_entity,
+            binding,
             ..
         } => {
             // Check if the referenced trait exists
-            let trait_name = reference.as_ref().or(name.as_ref());
+            let trait_name = reference.as_ref().or(binding.name.as_ref());
             if let Some(trait_name) = trait_name {
                 if !ctx.trait_names.contains(trait_name) {
                     ctx.add_error(ValidationError::invalid_reference(path, trait_name));
                 }
             }
             // Validate linked entity if specified
-            if let Some(linked) = linked_entity {
+            if let Some(linked) = &binding.linked_entity {
                 if !ctx.entity_names.contains(linked) {
                     ctx.add_error(ValidationError::invalid_reference(
                         format!("{}.linkedEntity", path),

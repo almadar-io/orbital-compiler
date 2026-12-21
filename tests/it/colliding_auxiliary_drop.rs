@@ -190,7 +190,7 @@ fn view_ref_id(schema: &OrbitalSchema) -> Option<String> {
     let orbital = schema.orbitals.iter().find(|o| o.name == "ViewOrbital")?;
     orbital.traits.iter().find_map(|t| match t {
         TraitReference::Inline(td) => td.config.as_ref()?.get("relatedEntity")?.ref_id.clone(),
-        TraitReference::Reference { config, .. } => config.as_ref()?.get("relatedEntity")?.ref_id.clone(),
+        TraitReference::Reference { binding, .. } => binding.config.as_ref()?.get("relatedEntity")?.ref_id.clone(),
     })
 }
 

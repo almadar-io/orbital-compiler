@@ -14,7 +14,7 @@ use super::InlineError;
 use crate::phases::validation::config_type::config_declared_kind;
 use orbital_core_base::schema::{
     ConfigField, ConfigProvenanceRecord, EntityDefinition, EntityRef, FieldType, OrbitalSchema,
-    PayloadField, SExpression, SourceBehaviorMetadata, TraitDefinition, TraitReference,
+    PayloadField, SExpression, SourceBehaviorMetadata, TraitBinding, TraitDefinition, TraitReference,
 };
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -1741,9 +1741,8 @@ pub(crate) fn alias_kept_entities(
     for trait_ref in traits {
         let TraitReference::Reference {
             reference: Some(ref_str),
-            linked_entity,
             ref_id,
-            ..
+            binding: TraitBinding { linked_entity, .. },
         } = trait_ref
         else {
             continue;
@@ -1840,7 +1839,7 @@ pub(crate) fn inline_traits(
                     .as_deref()
                     .map(Vec::as_slice)
                     .unwrap_or_default(),
-                TraitReference::Reference { listens, .. } => listens.as_deref().unwrap_or_default(),
+                TraitReference::Reference { binding, .. } => binding.listens.as_deref().unwrap_or_default(),
             };
             listens.iter().filter_map(|listen| match &listen.source {
                 Some(orbital_core_base::schema::ListenSource::Trait { trait_name, .. }) => {
@@ -1911,7 +1910,11 @@ pub(crate) fn inline_traits(
     for trait_ref in traits {
         let TraitReference::Reference {
             reference: Some(ref_str),
-            linked_entity: Some(new_entity),
+            binding:
+                TraitBinding {
+                    linked_entity: Some(new_entity),
+                    ..
+                },
             ..
         } = trait_ref
         else {
@@ -2009,17 +2012,20 @@ pub(crate) fn inline_traits(
             TraitReference::Reference {
                 reference,
                 ref_id,
-                id: decl_id,
-                name: name_override,
-                linked_entity,
-                config,
-                events: events_override,
-                fields: fields_override,
-                listens: listens_override,
-                emits_scope: emits_scope_override,
-                type_args: type_args_override,
-                dispatch: call_site_dispatch,
-                ..
+                binding:
+                    TraitBinding {
+                        id: decl_id,
+                        name: name_override,
+                        linked_entity,
+                        config,
+                        events: events_override,
+                        fields: fields_override,
+                        listens: listens_override,
+                        emits_scope: emits_scope_override,
+                        type_args: type_args_override,
+                        dispatch: call_site_dispatch,
+                        ..
+                    },
             } => {
                 if let Some(ref_str) = reference {
                     let parsed = parse_reference(ref_str)?;
@@ -4865,20 +4871,12 @@ mod per_use_cached_work_tests {
 
     fn reference(name: &str, source: &str) -> TraitReference {
         TraitReference::Reference {
-            dispatch: None,
-            type_args: None,
-            id: None,
             reference: Some(format!("Up.traits.{source}")),
-            name: Some(name.to_string()),
-            linked_entity: None,
-            config: None,
-            events: None,
-            fields: None,
-            listens: None,
-            emits_scope: None,
-            event_ids: None,
-            linked_entity_id: None,
             ref_id: None,
+            binding: TraitBinding {
+                name: Some(name.to_string()),
+                ..Default::default()
+            },
         }
     }
 

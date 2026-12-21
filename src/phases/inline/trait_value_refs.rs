@@ -102,16 +102,16 @@ pub(crate) fn resolve_trait_value_refs(
                     }
                 }
                 TraitReference::Reference {
-                    config,
-                    name,
+                    binding,
                     reference,
                     ..
                 } => {
-                    let label = name
+                    let label = binding
+                        .name
                         .clone()
                         .or_else(|| reference.clone())
                         .unwrap_or_default();
-                    for (k, cf) in config.iter_mut().flatten() {
+                    for (k, cf) in binding.config.iter_mut().flatten() {
                         if let Some(d) = cf.default.as_mut() {
                             pass.expr(d, &format!("{base}.traits[{label}].config.{k}.default"))?;
                         }
@@ -246,8 +246,8 @@ impl Pass<'_> {
             Member::Trait(trait_name) => loaded.schema.orbitals.iter().any(|o| {
                 o.traits.iter().any(|t| match t {
                     TraitReference::Inline(td) => &td.name == trait_name,
-                    TraitReference::Reference { name, .. } => {
-                        name.as_deref() == Some(trait_name.as_str())
+                    TraitReference::Reference { binding, .. } => {
+                        binding.name.as_deref() == Some(trait_name.as_str())
                     }
                 })
             }),
