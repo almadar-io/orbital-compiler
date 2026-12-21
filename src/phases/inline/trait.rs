@@ -1834,20 +1834,24 @@ pub(crate) fn inline_traits(
     let host_routes: HashSet<(String, String)> = traits
         .iter()
         .flat_map(|entry| {
+            let linked = entry.linked();
             let listens = match entry {
-                TraitReference::Inline(def) => def
-                    .listens
-                    .as_deref()
+                TraitReference::Inline(_) | TraitReference::Bound { .. } => linked
+                    .as_ref()
+                    .and_then(|def| def.listens.as_deref())
                     .map(Vec::as_slice)
                     .unwrap_or_default(),
                 TraitReference::Reference { binding, .. } => binding.listens.as_deref().unwrap_or_default(),
             };
-            listens.iter().filter_map(|listen| match &listen.source {
-                Some(orbital_core_base::schema::ListenSource::Trait { trait_name, .. }) => {
-                    Some((trait_name.clone(), listen.event.to_string()))
-                }
-                _ => None,
-            })
+            listens
+                .iter()
+                .filter_map(|listen| match &listen.source {
+                    Some(orbital_core_base::schema::ListenSource::Trait { trait_name, .. }) => {
+                        Some((trait_name.clone(), listen.event.to_string()))
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
         })
         .collect();
     // (owner final name, receiver final name): a pulled event receiver is mounted
@@ -2532,6 +2536,17 @@ pub(crate) fn inline_traits(
                     }
                     result.push(trait_ref.clone());
                 }
+            }
+            TraitReference::Bound { .. } => {
+                if let Some(name) = trait_ref.trait_name() {
+                    if !seen_names.insert(name.to_string()) {
+                        return Err(InlineError::DuplicateTraitName {
+                            name: name.to_string(),
+                            path: trait_path.clone(),
+                        });
+                    }
+                }
+                result.push(trait_ref.clone());
             }
         }
     }

@@ -85,7 +85,7 @@ fn follow(orbital: &mut Orbital, renamed: &orbital_core_base::collections::Index
                 *ref_id = Some(fresh.clone());
             }
         }
-        TraitReference::Reference { .. } => {}
+        TraitReference::Reference { .. } | TraitReference::Bound { .. } => {}
     });
     for page in orbital.pages.iter_mut().flatten() {
         if let PageRef::Object(po) = page {
@@ -94,6 +94,7 @@ fn follow(orbital: &mut Orbital, renamed: &orbital_core_base::collections::Index
                     let name = match tr {
                         TraitReference::Inline(td) => Some(td.name.as_str()),
                         TraitReference::Reference { reference, .. } => reference.as_deref(),
+                        TraitReference::Bound { binding, body } => Some(binding.name.as_deref().unwrap_or(&body.name)),
                     };
                     if let Some(fresh) = name.and_then(|n| renamed.get(n)) {
                         *id = fresh.clone();

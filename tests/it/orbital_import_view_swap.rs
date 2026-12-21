@@ -552,6 +552,7 @@ fn page_trait_refs(schema: &OrbitalSchema) -> Vec<String> {
                 reference, binding, ..
             } => reference.clone().or_else(|| binding.name.clone()),
             TraitReference::Inline(td) => Some(td.name.clone()),
+            bound @ TraitReference::Bound { .. } => bound.trait_name().map(str::to_string),
         })
         .collect()
 }

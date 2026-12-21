@@ -141,6 +141,7 @@ fn trait_ref_id_of(
         } => ref_id
             .clone()
             .or_else(|| reference.as_ref().and_then(|r| resolve_ref_id(r, aliases))),
+        TraitReference::Bound { .. } => tr.trait_decl_id().map(str::to_string),
     }
 }
 
@@ -618,7 +619,7 @@ mod tests {
     fn ref_id_of(schema: &OrbitalSchema) -> Option<String> {
         match &schema.orbitals[0].traits[0] {
             TraitReference::Reference { ref_id, .. } => ref_id.clone(),
-            TraitReference::Inline(_) => panic!("expected Reference variant"),
+            TraitReference::Inline(_) | TraitReference::Bound { .. } => panic!("expected Reference variant"),
         }
     }
 

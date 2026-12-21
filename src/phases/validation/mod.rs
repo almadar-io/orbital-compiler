@@ -112,6 +112,7 @@ pub(crate) fn trait_path(
             .as_deref()
             .or(reference.as_deref())
             .unwrap_or("<anonymous>"),
+        TraitReference::Bound { .. } => trait_ref.trait_name().unwrap_or("<anonymous>"),
     };
     format!(
         "orbitals[{} ({})].traits[{} ({})]",
@@ -284,6 +285,7 @@ pub fn inline_traits(
                 TraitReference::Inline(trait_def) => {
                     Some((&**trait_def, trait_path(i, &orbital.name, j, trait_ref)))
                 }
+                TraitReference::Bound { body, .. } => Some((&**body, trait_path(i, &orbital.name, j, trait_ref))),
                 TraitReference::Reference { .. } => None,
             })
     })
@@ -618,6 +620,7 @@ fn collect_page_init_payload(
                     let trait_name = reference.as_ref().or(binding.name.as_ref());
                     trait_name.and_then(|n| trait_map.get(n).copied())
                 }
+                TraitReference::Bound { .. } => trait_ref.trait_name().and_then(|n| trait_map.get(n).copied()),
             };
 
             if let Some(trait_def) = trait_def {

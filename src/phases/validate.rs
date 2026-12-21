@@ -319,6 +319,11 @@ fn validate_trait_reference(trait_ref: &TraitReference, path: &str, ctx: &mut Va
                 }
             }
         }
+        TraitReference::Bound { .. } => {
+            if let Some(trait_def) = trait_ref.linked() {
+                validate_trait(&trait_def, path, ctx);
+            }
+        }
     }
 }
 

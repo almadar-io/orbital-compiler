@@ -1747,6 +1747,7 @@ pub(crate) fn resolve_orbital_reference(
                     .filter_map(|t| match t {
                         TraitReference::Inline(td) => Some(td.name.as_str()),
                         TraitReference::Reference { binding, .. } => binding.name.as_deref(),
+                        TraitReference::Bound { .. } => t.trait_name(),
                     })
                     .collect();
                 let traits = pd.traits.get_or_insert_with(Vec::new);
@@ -1769,6 +1770,7 @@ pub(crate) fn resolve_orbital_reference(
                                 || binding.name.as_deref() == Some(name.as_str())
                         }
                         TraitReference::Inline(td) => td.name == name,
+                        TraitReference::Bound { .. } => t.trait_name() == Some(name.as_str()),
                     });
                     if already {
                         continue;
@@ -1951,6 +1953,7 @@ pub(crate) fn resolve_orbital_reference(
         .filter_map(|t| match t {
             TraitReference::Inline(td) => Some(td.name.clone()),
             TraitReference::Reference { binding, .. } => binding.name.clone(),
+            TraitReference::Bound { .. } => t.trait_name().map(str::to_string),
         })
         .collect();
     // A source may name a trait the imported orbital composed from a shell by the shell's own name; the pairs
@@ -2023,6 +2026,7 @@ pub(crate) fn resolve_orbital_reference(
     let embed_subs: orbital_core_base::collections::IndexMap<String, String> = subs
         .iter()
         .filter(|(from, to)| imported.contains(to.as_str()) && !sibling_names.contains(*from))
+            TraitReference::Bound { .. } => t.trait_name().map(str::to_string),
         .map(|(from, to)| (from.clone(), to.clone()))
         .collect();
     for sibling in siblings.iter_mut() {
@@ -2038,6 +2042,7 @@ pub(crate) fn resolve_orbital_reference(
     for sibling in siblings.iter_mut() {
         let renamed = |listen: &orbital_core_base::schema::ListenDefinition| match &listen.source {
             Some(orbital_core_base::schema::ListenSource::Trait { trait_name, .. }) => subs
+            TraitReference::Bound { .. } => {}
                 .get(trait_name.as_str())
                 .or_else(|| composed_sources.get(trait_name.as_str()).filter(|_| !sibling_names.contains(trait_name)))
                 .filter(|to| imported.contains(to.as_str()))
@@ -2076,12 +2081,14 @@ pub(crate) fn resolve_orbital_reference(
     {
         let mut final_names: Vec<&str> = kept.iter().map(|td| td.name.as_str()).collect();
         final_names.extend(sibling_names.iter().map(String::as_str));
+            TraitReference::Bound { .. } => {}
         for sibling in &siblings {
             let listens: Option<&[orbital_core_base::schema::ListenDefinition]> = match sibling {
-                TraitReference::Inline(td) => td.listens.as_deref().map(Vec::as_slice),
+                TraitReference::Inline(_) | TraitReference::Bound { .. } => linked.as_ref().and_then(|td| td.listens.as_deref()).map(Vec::as_slice),
                 TraitReference::Reference { binding, .. } => binding.listens.as_deref(),
             };
             for listen in listens.into_iter().flatten() {
+            let linked = sibling.linked();
                 if let Some(orbital_core_base::schema::ListenSource::Trait { trait_name, .. }) = listen.source.as_ref() {
                     if !final_names.contains(&trait_name.as_str()) {
                         let mut candidates = final_names.clone();

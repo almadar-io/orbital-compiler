@@ -121,6 +121,11 @@ fn build_cross_references(schema: &OrbitalSchema, ctx: &mut EnrichmentContext) {
                             .push(trait_name);
                     }
                 }
+                TraitReference::Bound { .. } => {
+                    if let (Some(linked), Some(name)) = (trait_ref.linked().and_then(|td| td.linked_entity.clone()), trait_ref.trait_name()) {
+                        ctx.entity_used_by_traits.entry(linked).or_default().push(name.to_string());
+                    }
+                }
             }
         }
 

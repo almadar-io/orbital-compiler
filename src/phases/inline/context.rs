@@ -550,8 +550,9 @@ impl InlineContext {
     ) -> Option<EntityDefinition> {
         let entry = self.aliases.get(alias)?;
         let (orbital, matched) = Self::find_orbital_for_trait(entry, trait_name, trait_ref_id)?;
+        let linked = matched.linked();
         let bound = match matched {
-            TraitReference::Inline(def) => def.linked_entity.as_deref(),
+            TraitReference::Inline(_) | TraitReference::Bound { .. } => linked.as_ref().and_then(|def| def.linked_entity.as_deref()),
             TraitReference::Reference { binding, .. } => binding.linked_entity.as_deref(),
         };
         if let Some(name) = bound {
@@ -641,6 +642,11 @@ impl InlineContext {
                     TraitReference::Inline(trait_def) => {
                         if trait_def.id.as_deref() == Some(ref_id) {
                             return Some(TraitReference::Inline(trait_def.clone()));
+                        }
+                    }
+                    TraitReference::Bound { binding, body } => {
+                        if binding.id.as_deref().or(body.id.as_deref()) == Some(ref_id) {
+                            return Some(trait_ref.clone());
                         }
                     }
                     TraitReference::Reference {
@@ -838,6 +844,11 @@ impl InlineContext {
                     TraitReference::Inline(trait_def) => {
                         if trait_def.name == name {
                             return Ok(TraitReference::Inline(trait_def.clone()));
+                        }
+                    }
+                    TraitReference::Bound { .. } => {
+                        if trait_ref.trait_name() == Some(name) {
+                            return Ok(trait_ref.clone());
                         }
                     }
                     TraitReference::Reference {

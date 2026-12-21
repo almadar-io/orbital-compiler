@@ -297,6 +297,7 @@ fn uniquify_orbital(
         TraitReference::Reference { binding, .. } => {
             reresolve_config(binding.config.as_mut(), &colliding, &key_to_id);
         }
+        TraitReference::Bound { .. } => {}
     });
 }
 

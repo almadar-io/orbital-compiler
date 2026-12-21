@@ -20,7 +20,7 @@
 //! rename is byte-identical through this pass.
 
 use orbital_core_base::schema::instantiate::{
-    rename_entities_in_trait, rewrite_identifiers, rewrite_payload_entity_refs, rewrite_trait_embed_tokens,
+    rewrite_identifiers, rewrite_payload_entity_refs, rewrite_trait_embed_tokens,
 };
 use std::sync::Arc;
 use orbital_core_base::schema::{
@@ -151,6 +151,11 @@ fn collect_trait_id_names(orbital: &Orbital) -> orbital_core_base::collections::
                 }
             }
             TraitReference::Reference { .. } => {}
+            TraitReference::Bound { .. } => {
+                if let (Some(id), Some(name)) = (tr.trait_decl_id(), tr.trait_name()) {
+                    insert_unambiguous(&mut out, &mut poisoned, id, name);
+                }
+            }
         }
     }
     out
@@ -208,6 +213,7 @@ fn normalize_trait_reference(
                 event_id_to_name,
             );
         }
+        TraitReference::Bound { .. } => {}
     }
 }
 
@@ -357,6 +363,7 @@ fn normalize_trait_ref(
 mod tests {
     use orbital_core_base::json_value::{from_json_value};
     use super::*;
+    use orbital_core_base::schema::instantiate::rename_entities_in_trait;
     use serde_json::json;
 
     fn plain_trait() -> TraitDefinition {

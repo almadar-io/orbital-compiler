@@ -117,6 +117,7 @@ pub(crate) fn resolve_trait_value_refs(
                         }
                     }
                 }
+                TraitReference::Bound { .. } => {}
             }
         }
     }
@@ -249,6 +250,7 @@ impl Pass<'_> {
                     TraitReference::Reference { binding, .. } => {
                         binding.name.as_deref() == Some(trait_name.as_str())
                     }
+                    TraitReference::Bound { .. } => t.trait_name() == Some(trait_name.as_str()),
                 })
             }),
             Member::Orbital(orbital) => loaded.schema.orbitals.iter().any(|o| &o.name == orbital),

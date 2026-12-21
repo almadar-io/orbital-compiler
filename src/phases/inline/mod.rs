@@ -1638,7 +1638,7 @@ fn retarget_dropped_entity_ids(schema: &mut OrbitalSchema, dropped_ids: &HashMap
             }
         }
         TraitReference::Reference { binding: TraitBinding { config: Some(config), .. }, .. } => retarget(config),
-        TraitReference::Reference { .. } => {}
+        TraitReference::Reference { .. } | TraitReference::Bound { .. } => {}
     };
     for orbital in schema.orbitals.iter_mut() {
         orbital.traits.iter_mut().for_each(retarget_trait);
@@ -2240,6 +2240,7 @@ fn flattened_traits(
                 ..
             } => Some((n.clone(), id.clone())),
             TraitReference::Reference { .. } => None,
+            TraitReference::Bound { .. } => t.trait_name().map(|n| (n.to_string(), t.trait_decl_id().map(str::to_string))),
         })
         .collect();
     let own_id = orbital.id.clone();
@@ -4392,6 +4393,7 @@ fn collect_referenced_ids(schema: &OrbitalSchema) -> HashSet<String> {
             add(ref_id, out);
             add(&binding.linked_entity_id, out);
         }
+        TraitReference::Bound { binding, .. } => add(&binding.linked_entity_id, out),
     };
 
     for orbital in &schema.orbitals {
@@ -7094,7 +7096,7 @@ mod tests {
         orbital_core_base::stamp::ensure_stamped(&mut schema);
         match schema.orbitals.remove(0).traits.remove(0) {
             TraitReference::Inline(td) => Arc::unwrap_or_clone(td),
-            TraitReference::Reference { .. } => unreachable!("fixture trait is inline"),
+            TraitReference::Reference { .. } | TraitReference::Bound { .. } => unreachable!("fixture trait is inline"),
         }
     }
 

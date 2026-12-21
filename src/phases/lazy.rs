@@ -259,6 +259,11 @@ fn referenced_entities(orbital: &Orbital) -> Vec<String> {
     let traits = orbital.traits.iter().flat_map(|t| match t {
         TraitReference::Inline(def) => def.linked_entity.iter().cloned().chain(def.entity_ref_ids.iter().flat_map(|m| m.keys().cloned())).collect::<Vec<_>>(),
         TraitReference::Reference { binding, .. } => binding.linked_entity.iter().cloned().collect(),
+        TraitReference::Bound { .. } => t
+            .linked()
+            .iter()
+            .flat_map(|def| def.linked_entity.iter().cloned().chain(def.entity_ref_ids.iter().flat_map(|m| m.keys().cloned())).collect::<Vec<_>>())
+            .collect(),
     });
     let relations = std::iter::once(&orbital.entity)
         .chain(orbital.auxiliary_entities.iter().flatten())

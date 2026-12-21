@@ -68,10 +68,15 @@ impl EmbedGraph {
                     binding: orbital_core_base::schema::TraitBinding { name: None, .. },
                     ..
                 } => continue,
+                TraitReference::Bound { .. } => match (trait_ref.trait_name(), trait_ref.linked()) {
+                    (Some(name), Some(td)) => (name, td.config.clone().unwrap_or_default()),
+                    _ => continue,
+                },
             };
 
             let children = match trait_ref {
                 TraitReference::Inline(td) => TraitUse::shared(td).trait_refs.clone(),
+                TraitReference::Bound { .. } => trait_ref.linked().map(|td| TraitUse::shared(&td).trait_refs.clone()).unwrap_or_default(),
                 TraitReference::Reference { .. } => {
                     let mut view = TraitUse::empty();
                     for default in config.values().filter_map(|field| field.default.as_ref()) {
