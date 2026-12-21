@@ -628,7 +628,7 @@ fn core_parts(
     errors.extend(secret_findings);
     let knob_notes = effect_knob_notes(&schema, knob_reads);
 
-    for path in orbital_core_base::messages::render_only_violations(&schema) {
+    for path in orbital_core_base::messages::render_only_violations(&orbital_core_eval::link::linked_program(&schema)) {
         errors.push(Finding::new(
             "ORB_I18N_RENDER_ONLY".to_string(),
             path,

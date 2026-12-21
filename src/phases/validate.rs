@@ -110,6 +110,11 @@ pub fn validate_schema(schema: &OrbitalSchema) -> Result<(), ValidationError> {
 
 /// Validate a lazy child that joins a running program whose traits are `joined`: its pages may place them.
 pub fn validate_schema_joining(schema: &OrbitalSchema, joined: HashSet<String>) -> Result<(), ValidationError> {
+    let mut linked = schema.clone();
+    if let Err(refused) = orbital_core_eval::link::link(&mut linked) {
+        return Err(ValidationError::schema_error("orbitals", format!("ORB_LOAD_LINK_REFUSED: {refused}")));
+    }
+    let schema = &linked;
     let mut ctx = ValidationContext::new(joined);
 
     // Validate schema-level fields

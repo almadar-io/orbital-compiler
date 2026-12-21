@@ -372,6 +372,13 @@ pub fn validate_comprehensive_full(
     ctx.service_registry = service_registry;
     ctx.packages = packages;
 
+    let mut linked = schema.clone();
+    if let Err(refused) = orbital_core_eval::link::link(&mut linked) {
+        ctx.add_error(ValidationError::error(ErrorCode::LinkRefused, "orbitals", refused.to_string()));
+        return ctx.into_result();
+    }
+    let schema = &linked;
+
     // Phase 1: Collect names for cross-reference validation
     collect_names(schema, &mut ctx);
 

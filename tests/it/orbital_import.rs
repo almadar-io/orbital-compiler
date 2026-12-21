@@ -2312,6 +2312,28 @@ mod os_grants_follow_the_importing_orbital {
         assert_host_covered_sibling_not(&schema);
     }
 
+    fn host_by_trait(name: &str) -> String {
+        format!(
+            r#"{{ "name": "{name}", "uses": [ {{ "from": "./atom.orb", "as": "Net" }} ], "entity": {}, "traits": [ {{ "ref": "Net.traits.NetCall", "linkedEntity": "{name}Row" }} ], "pages": [] }}"#,
+            entity(&format!("{name}Row"))
+        )
+    }
+
+    #[test]
+    fn an_imported_trait_used_twice_carries_the_same_grants_as_its_flat_twin() {
+        let atom_text = atom(&format!(r#""osGrants": {NET},"#), "");
+        let flat = inlined(&atom_text, &app("", &[host_by_trait("Billing")]));
+        let shared = inlined(&atom_text, &app("", &[host_by_trait("Billing"), host_by_trait("Ledger")]));
+        let grants_of = |schema: &OrbitalSchema, name: &str| {
+            schema.orbitals.iter().find(|o| o.name == name).unwrap_or_else(|| panic!("{name}")).os_grants.clone()
+        };
+        assert!(grants_of(&flat, "Billing").is_some(), "the flat host carries the atom's grant");
+        let json = |g: Option<orbital_core_base::os_grants::OsGrants>| serde_json::to_value(g).expect("serializes");
+        assert_eq!(json(grants_of(&shared, "Billing")), json(grants_of(&flat, "Billing")));
+        assert_eq!(json(grants_of(&shared, "Ledger")), json(grants_of(&flat, "Billing")));
+        assert!(missing_in(&shared).is_empty(), "{:?}", missing_in(&shared));
+    }
+
     #[test]
     fn control_an_atom_without_grants_leaves_its_host_missing() {
         let schema = inlined(&atom("", ""), &app("", &[billing_by_trait(), sibling()]));

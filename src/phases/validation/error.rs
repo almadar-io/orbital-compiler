@@ -153,6 +153,8 @@ pub enum ErrorCode {
     EffectSlotConflict,
     /// A call head no installed operator or effect answers, or an operator that is no effect in effect position (the kernel's load check reports the same defect under the same code)
     HeadUnknown,
+    /// A shared trait use whose binding its body refuses; the kernel's registration refuses the same program with `LinkFailed`
+    LinkRefused,
     /// `notify` is sugar for `render-ui toast { type: alert, … }`, desugared
     /// at `.lolo` lowering (owner ruling 2026-09-11) — the `.orb` IR never
     /// carries a `notify` effect kind. A `notify` tuple reaching L2 means a
@@ -429,6 +431,7 @@ impl ErrorCode {
             ErrorCode::LanguageDataFault => "ORB_LANGUAGE_DATA_FAULT",
             ErrorCode::EffectSlotConflict => "ORB_EFF_SLOT_CONFLICT",
             ErrorCode::HeadUnknown => "ORB_LOAD_HEAD_UNKNOWN",
+            ErrorCode::LinkRefused => "ORB_LOAD_LINK_REFUSED",
             ErrorCode::EffectNotifyRetired => "ORB_EFF_NOTIFY_RETIRED",
             ErrorCode::EmitDeclaredButUnfired => "ORB_EMIT_DECLARED_BUT_UNFIRED",
             ErrorCode::EmitControlUnhandled => "ORB_EMIT_CONTROL_UNHANDLED",
@@ -562,6 +565,7 @@ impl ErrorCode {
             | ErrorCode::LanguageDataFault
             | ErrorCode::EffectSlotConflict
             | ErrorCode::HeadUnknown
+            | ErrorCode::LinkRefused
             | ErrorCode::EffectEmitKeyInvalid
             | ErrorCode::EffectEmitInvalidName
             | ErrorCode::EffectEmitUndeclaredEvent
