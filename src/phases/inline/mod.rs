@@ -38,7 +38,7 @@ mod trait_value_refs;
 // name-based inliner + validators (compiled-path twin of the runtime's
 // `resolveEntityTokensById`). Called from `phases::resolve_schema_with_path`.
 pub use identity_normalize::normalize_identity_tokens;
-use orbital_core_base::schema::instantiate::rewrite_trait_embed_tokens;
+use orbital_core_base::schema::instantiate::{edit_bodies, edit_linked, rewrite_trait_embed_tokens};
 use std::sync::Arc;
 
 /// Rename records carry no wall-clock time: a resolve is a pure function of its input.
@@ -916,7 +916,7 @@ pub fn inline_schema_with_orbital_diagnostics(
         if !config.skip_inline {
             entity::drop_unreferenced_merged_fields(&mut schema.orbitals);
         }
-        share_orbitals(&mut schema.orbitals);
+        edit_bodies(schema, |td| share_trait(Arc::make_mut(td)));
         Ok(())
     })
 }
@@ -935,15 +935,24 @@ fn share_orbitals(orbitals: &mut [Orbital]) {
     SHARE_CALLS.with(|c| c.set(c.get() + 1));
     for orbital in orbitals.iter_mut() {
         for tref in orbital.traits.iter_mut() {
-            if let TraitReference::Inline(td) = tref {
-                let td = std::sync::Arc::make_mut(td);
-                share_trait_expressions(td);
-                for field in td.config.iter_mut().flat_map(|config| config.values_mut()) {
-                    if let Some(default) = field.default.as_mut() {
-                        orbital_core_base::intern::share(default);
+            match tref {
+                TraitReference::Inline(td) => share_trait(std::sync::Arc::make_mut(td)),
+                TraitReference::Bound { body, .. } => {
+                    if let Some(body) = std::sync::Arc::get_mut(body) {
+                        share_trait(body);
                     }
                 }
+                TraitReference::Reference { .. } => {}
             }
+        }
+    }
+}
+
+fn share_trait(td: &mut TraitDefinition) {
+    share_trait_expressions(td);
+    for field in td.config.iter_mut().flat_map(|config| config.values_mut()) {
+        if let Some(default) = field.default.as_mut() {
+            orbital_core_base::intern::share(default);
         }
     }
 }
@@ -1008,7 +1017,7 @@ fn inline_in_scope(
     // carry their own rebind path). Additive: no side-map / no rename →
     // byte-identical passthrough. This is what lets the factory stop rewriting
     // tokens (`rebindInlineTraitEntity` / `applyTraitRenames`).
-    normalize_identity_tokens(schema);
+    normalize_identity_tokens(schema)?;
 
     let session = config.session.clone().unwrap_or_default();
     let mut session_state = session.0.borrow_mut();
@@ -1186,13 +1195,18 @@ fn inline_in_scope(
         // The trait bodies are final here — call-site config merged and
         // substituted, every ref materialized — so the effect row L1 stamped
         // from single-file knowledge is now re-derivable with real resources.
-        effect_row::recompute_effect_rows(orbital);
+        if let Err(e) = effect_row::recompute_effect_rows(orbital) {
+            if first_error.is_none() {
+                first_error = Some(e);
+            }
+            continue;
+        }
 
         // An import carries its upstream's atom-internal children under their source names; two imports can
         // carry the same one, so they are uniquified like pulled siblings.
         if let Some(authored) = authored {
             for tr in &orbital.traits {
-                if let TraitReference::Inline(td) = tr {
+                if let Some(td) = tr.linked() {
                     if !authored.contains(&td.name) && !pulled.contains(&td.name) {
                         pulled.push(td.name.clone());
                     }
@@ -1228,7 +1242,7 @@ fn inline_in_scope(
         return Err(e);
     }
     reject_ambiguous_type_names(schema, loader)?;
-    address_imported_traits(&mut schema.orbitals, &imported_trait_names);
+    address_imported_traits(&mut schema.orbitals, &imported_trait_names)?;
 
     // An entity another orbital owns as its primary is that entity: a copy pulled in as an
     // auxiliary (a sibling trait still bound to its source behavior's same-named entity) would
@@ -1251,7 +1265,7 @@ fn inline_in_scope(
 
     drop_spliced_wrapper_ledger_rows(schema, &spliced_wrapper_ids);
 
-    uniquify_cross_orbital_pulled_siblings(&mut schema.orbitals, schema.ledger.as_mut(), &pulled_by_orbital);
+    uniquify_cross_orbital_pulled_siblings(&mut schema.orbitals, schema.ledger.as_mut(), &pulled_by_orbital)?;
 
     // Preserve cross-file identity: copy the ledger rows of any source id that a
     // cloned node still references but the consumer arena/ledger doesn't carry.
@@ -1265,19 +1279,19 @@ fn inline_in_scope(
     // dispatch). Re-derive per instance (deterministic, `derive_id`) and
     // reconcile the ledger; runs after the source-ledger merge so retired rows'
     // metadata is copyable onto the derived rows. No shared ids → no-op.
-    trait_id_hygiene::uniquify_instance_trait_ids(schema);
-    event_id_hygiene::uniquify_instance_event_ids(schema);
+    trait_id_hygiene::uniquify_instance_trait_ids(schema)?;
+    event_id_hygiene::uniquify_instance_event_ids(schema)?;
 
     // A rename (`events { OLD: NEW }`, trait scope or orbital scope) changes an
     // event KEY and keeps its id, so one id can name several things (G-ORB-550,
     // G5 §82). Re-derive per instance where the id is shared; rename the ledger
     // row in place where it is not.
-    reconcile_event_id_renames(schema);
+    reconcile_event_id_renames(schema)?;
 
     // An imported auxiliary entity never displaces a consumer's own entity.
-    drop_unreferenced_colliding_auxiliaries(schema);
+    drop_unreferenced_colliding_auxiliaries(schema)?;
 
-    orbital::bind_inherited_entity_expectations(schema, orbital_ref_diagnostics.as_mut_slice());
+    orbital::bind_inherited_entity_expectations(schema, orbital_ref_diagnostics.as_mut_slice())?;
 
     // Before sigil types, so `@entity <knob>` sees the binding.
     host_entity::bind_unlinked_traits_to_host_entity(schema);
@@ -1290,7 +1304,7 @@ fn inline_in_scope(
     // Anything it cannot resolve is left as a sentinel and reported by the
     // Phase-5f sweep — resolution mutates, reporting validates, same split the
     // type-parameter sentinels already use.
-    sigil_types::resolve_sigil_types(schema);
+    sigil_types::resolve_sigil_types(schema)?;
 
     // §61 OPEN 1, FIX 2: once every trait has inlined (so FIX 1's own
     // narrowing above has already run per-trait), rewrite the ui-input
@@ -1298,7 +1312,7 @@ fn inline_in_scope(
     // wire value back into its string-typed entity field. Whole-schema for
     // the same reason `resolve_sigil_types` is: a rebind target entity can
     // live on a sibling orbital.
-    r#trait::rewrite_narrowed_number_display_writes(schema);
+    r#trait::rewrite_narrowed_number_display_writes(schema)?;
 
     // EXEC-GRANTS-2: composition stamps an import's grants onto every orbital it brings, but a grant belongs on the
     // orbital whose `os/` call uses it. With every trait inlined and every knob folded, drop the stamped entries no
@@ -1545,7 +1559,7 @@ fn rename_type_token(
 /// imported trait DOES use the name, the collision stays a hard error, which is
 /// correct: two different shapes under one name, both live, is a real conflict
 /// only the consumer can resolve.
-fn drop_unreferenced_colliding_auxiliaries(schema: &mut OrbitalSchema) {
+fn drop_unreferenced_colliding_auxiliaries(schema: &mut OrbitalSchema) -> Result<(), InlineError> {
     let primary_ids: HashMap<String, Option<String>> = schema
         .orbitals
         .iter()
@@ -1555,7 +1569,7 @@ fn drop_unreferenced_colliding_auxiliaries(schema: &mut OrbitalSchema) {
         })
         .collect();
     if primary_ids.is_empty() {
-        return;
+        return Ok(());
     }
     let primary_names: HashSet<&String> = primary_ids.keys().collect();
     let mut dropped_ids: HashMap<String, String> = HashMap::new();
@@ -1596,7 +1610,7 @@ fn drop_unreferenced_colliding_auxiliaries(schema: &mut OrbitalSchema) {
             kept
         });
     }
-    retarget_dropped_entity_ids(schema, &dropped_ids);
+    retarget_dropped_entity_ids(schema, &dropped_ids)
 }
 
 /// A spliced-away wrapper trait is carried by no node any more, so its ledger row and its events' rows (carried by
@@ -1621,10 +1635,10 @@ fn drop_spliced_wrapper_ledger_rows(schema: &mut OrbitalSchema, removed_trait_id
 
 /// A dropped auxiliary's id names the same-named primary from now on: every entity-typed config value that carried
 /// the dropped id re-points at the primary, and the dropped declaration's ledger row (now carried by no node) goes.
-fn retarget_dropped_entity_ids(schema: &mut OrbitalSchema, dropped_ids: &HashMap<String, String>) {
+fn retarget_dropped_entity_ids(schema: &mut OrbitalSchema, dropped_ids: &HashMap<String, String>) -> Result<(), InlineError> {
     use orbital_core_base::schema::{PageRef, TraitReference};
     if dropped_ids.is_empty() {
-        return;
+        return Ok(());
     }
     let retarget = |config: &mut orbital_core_base::collections::IndexMap<String, orbital_core_base::schema::ConfigField>| {
         for field in config.values_mut() {
@@ -1633,26 +1647,33 @@ fn retarget_dropped_entity_ids(schema: &mut OrbitalSchema, dropped_ids: &HashMap
             }
         }
     };
-    let retarget_trait = |tr: &mut TraitReference| match tr {
-        TraitReference::Inline(td) => {
-            if td.config.as_ref().is_some_and(|c| c.values().any(|f| f.ref_id.as_ref().is_some_and(|id| dropped_ids.contains_key(id)))) {
-                if let Some(config) = Arc::make_mut(td).config.as_mut() {
-                    retarget(config);
+    let retarget_trait = |tr: &mut TraitReference| -> Result<(), InlineError> {
+        match tr {
+            TraitReference::Inline(_) | TraitReference::Bound { .. } => edit_linked(tr, |td| {
+                if td.config.as_ref().is_some_and(|c| c.values().any(|f| f.ref_id.as_ref().is_some_and(|id| dropped_ids.contains_key(id)))) {
+                    if let Some(config) = Arc::make_mut(td).config.as_mut() {
+                        retarget(config);
+                    }
                 }
-            }
+            })?,
+            TraitReference::Reference { binding: TraitBinding { config: Some(config), .. }, .. } => retarget(config),
+            TraitReference::Reference { .. } => {}
         }
-        TraitReference::Reference { binding: TraitBinding { config: Some(config), .. }, .. } => retarget(config),
-        TraitReference::Reference { .. } | TraitReference::Bound { .. } => {}
+        Ok(())
     };
     for orbital in schema.orbitals.iter_mut() {
-        orbital.traits.iter_mut().for_each(retarget_trait);
+        for tr in orbital.traits.iter_mut() {
+            retarget_trait(tr)?;
+        }
         for page in orbital.pages.iter_mut().flatten() {
             let traits = match page {
                 PageRef::Inline(pd) => pd.traits.as_mut(),
                 PageRef::Object(po) => po.traits.as_mut(),
                 PageRef::Reference(_) => None,
             };
-            traits.into_iter().flatten().for_each(retarget_trait);
+            for tr in traits.into_iter().flatten() {
+                retarget_trait(tr)?;
+            }
         }
     }
     if let Some(ledger) = schema.ledger.as_mut() {
@@ -1660,6 +1681,7 @@ fn retarget_dropped_entity_ids(schema: &mut OrbitalSchema, dropped_ids: &HashMap
             ledger.entries.remove(id);
         }
     }
+    Ok(())
 }
 
 /// Whether a resolved trait carries a typed reference to this entity: its bound entity, an entity operand or binding
@@ -1671,7 +1693,7 @@ fn trait_references_entity(tr: &TraitReference, entity: &str) -> bool {
             || text.strip_prefix('@').unwrap_or(text).strip_prefix(entity).is_some_and(|rest| rest.starts_with('.'))
     };
     let in_expr = |e: &orbital_core_base::schema::SExpression| e.any_string(names);
-    let TraitReference::Inline(td) = tr else {
+    let Some(td) = tr.linked() else {
         return true;
     };
     td.linked_entity.as_deref() == Some(entity)
@@ -1717,9 +1739,9 @@ fn uniquify_cross_orbital_pulled_siblings(
     orbitals: &mut [Orbital],
     mut ledger: Option<&mut orbital_core_base::identity::IdentityLedger>,
     pulled_by_orbital: &[(usize, Vec<String>)],
-) {
+) -> Result<(), InlineError> {
     if pulled_by_orbital.is_empty() {
-        return;
+        return Ok(());
     }
     // Count how many orbitals declare each trait name (any kind).
     let mut name_orbital_count: HashMap<String, usize> = HashMap::new();
@@ -1760,12 +1782,12 @@ fn uniquify_cross_orbital_pulled_siblings(
                 (old.clone(), new_name)
             })
             .collect();
-        let renames = prefix_orbital_traits(orbitals, ledger.as_deref_mut(), &mut id_claimed, *orbital_idx, &colliding);
+        let renames = prefix_orbital_traits(orbitals, ledger.as_deref_mut(), &mut id_claimed, *orbital_idx, &colliding)?;
         if !renames.is_empty() {
             qualified_renames.push((orbital_name, renames));
         }
     }
-    follow_qualified_listens(orbitals, &qualified_renames);
+    follow_qualified_listens(orbitals, &qualified_renames)
 }
 
 /// Renames each `(old, new)` of `names` declared inline in `orbitals[orbital_idx]`, with its ledger row, its sibling
@@ -1776,7 +1798,7 @@ fn prefix_orbital_traits(
     id_claimed: &mut HashSet<String>,
     orbital_idx: usize,
     names: &[(String, String)],
-) -> orbital_core_base::collections::IndexMap<String, String> {
+) -> Result<orbital_core_base::collections::IndexMap<String, String>, InlineError> {
     let orbital_idx = &orbital_idx;
     let orbital_name = orbitals[*orbital_idx].name.clone();
     let mut renames: orbital_core_base::collections::IndexMap<String, String> = orbital_core_base::collections::IndexMap::default();
@@ -1789,39 +1811,49 @@ fn prefix_orbital_traits(
             let new_name = new_name.clone();
             let orbital = &mut orbitals[*orbital_idx];
             for tr in orbital.traits.iter_mut() {
-                if let TraitReference::Inline(td) = tr {
-                    let td = Arc::make_mut(td);
-                    if td.name == *old_name {
-                        td.name = new_name.clone();
-                        if let Some(source_id) = td.id.clone() {
-                            if id_claimed.insert(source_id.clone()) {
-                                ledger_ops.push((source_id, new_name.clone(), None));
-                            } else {
-                                let copy_id =
-                                    orbital_core_base::identity::derive_id(&source_id, &orbital_name);
-                                td.id = Some(copy_id.clone());
-                                id_renames.insert(source_id.clone(), copy_id.clone());
-                                ledger_ops.push((source_id, new_name.clone(), Some(copy_id)));
-                            }
+                match tr {
+                    TraitReference::Inline(_) | TraitReference::Bound { .. } => edit_linked(tr, |td| {
+                        let renames_self = td.name == *old_name;
+                        let follows_listen = td.listens.iter().flatten().any(|l| {
+                            matches!(&l.source, Some(orbital_core_base::schema::ListenSource::Trait { trait_name, .. }) if trait_name == old_name)
+                        });
+                        if !(renames_self || follows_listen) {
+                            return;
                         }
-                    }
-                    // A sibling-listening parent in the same orbital points its
-                    // `listens` source at the old sibling name; track the rename.
-                    if let Some(listens) = td.listens.as_mut() {
-                        listens.edit(|listens| {
-                            for listen in listens.iter_mut() {
-                                if let Some(orbital_core_base::schema::ListenSource::Trait {
-                                    trait_name,
-                                    ..
-                                }) = listen.source.as_mut()
-                                {
-                                    if trait_name == old_name {
-                                        *trait_name = new_name.clone();
-                                    }
+                        let td = Arc::make_mut(td);
+                        if td.name == *old_name {
+                            td.name = new_name.clone();
+                            if let Some(source_id) = td.id.clone() {
+                                if id_claimed.insert(source_id.clone()) {
+                                    ledger_ops.push((source_id, new_name.clone(), None));
+                                } else {
+                                    let copy_id =
+                                        orbital_core_base::identity::derive_id(&source_id, &orbital_name);
+                                    td.id = Some(copy_id.clone());
+                                    id_renames.insert(source_id.clone(), copy_id.clone());
+                                    ledger_ops.push((source_id, new_name.clone(), Some(copy_id)));
                                 }
                             }
-                        });
-                    }
+                        }
+                        // A sibling-listening parent in the same orbital points its
+                        // `listens` source at the old sibling name; track the rename.
+                        if let Some(listens) = td.listens.as_mut() {
+                            listens.edit(|listens| {
+                                for listen in listens.iter_mut() {
+                                    if let Some(orbital_core_base::schema::ListenSource::Trait {
+                                        trait_name,
+                                        ..
+                                    }) = listen.source.as_mut()
+                                    {
+                                        if trait_name == old_name {
+                                            *trait_name = new_name.clone();
+                                        }
+                                    }
+                                }
+                            });
+                        }
+                    })?,
+                    TraitReference::Reference { .. } => {}
                 }
             }
             renames.insert(old_name.clone(), new_name);
@@ -1867,21 +1899,26 @@ fn prefix_orbital_traits(
         // validator + runtime resolve by.
         if !renames.is_empty() {
             for tr in orbitals[*orbital_idx].traits.iter_mut() {
-                if let TraitReference::Inline(td) = tr {
-                    let td = Arc::make_mut(td);
-                    rewrite_trait_embed_tokens(td, &renames);
+                match tr {
+                    TraitReference::Inline(_) | TraitReference::Bound { .. } => edit_linked(tr, |td| {
+                        rewrite_trait_embed_tokens(Arc::make_mut(td), &renames);
+                    })?,
+                    TraitReference::Reference { .. } => {}
                 }
             }
             for page in orbitals[*orbital_idx].pages.iter_mut().flatten() {
                 let orbital_core_base::schema::PageRef::Inline(pd) = page else { continue };
                 for tr in pd.traits.iter_mut().flatten() {
-                    if let TraitReference::Reference { reference, ref_id, .. } = tr {
-                        if let Some(to) = reference.as_deref().and_then(|name| renames.get(name)) {
-                            *reference = Some(to.clone());
+                    match tr {
+                        TraitReference::Reference { reference, ref_id, .. } => {
+                            if let Some(to) = reference.as_deref().and_then(|name| renames.get(name)) {
+                                *reference = Some(to.clone());
+                            }
+                            if let Some(to) = ref_id.as_deref().and_then(|id| id_renames.get(id)) {
+                                *ref_id = Some(to.clone());
+                            }
                         }
-                        if let Some(to) = ref_id.as_deref().and_then(|id| id_renames.get(id)) {
-                            *ref_id = Some(to.clone());
-                        }
+                        TraitReference::Inline(_) | TraitReference::Bound { .. } => {}
                     }
                 }
             }
@@ -1908,37 +1945,51 @@ fn prefix_orbital_traits(
             }
         }
     }
-    renames
+    Ok(renames)
 }
 
 /// A listen in any orbital that names a renamed trait by its orbital (`PostOrbital.LoadingSpinner`) follows it.
 fn follow_qualified_listens(
     orbitals: &mut [Orbital],
     qualified_renames: &[(String, orbital_core_base::collections::IndexMap<String, String>)],
-) {
+) -> Result<(), InlineError> {
+    let renamed_to = |source: &str, trait_name: &str| {
+        qualified_renames
+            .iter()
+            .find(|(name, _)| name == source)
+            .and_then(|(_, renames)| renames.get(trait_name))
+            .cloned()
+    };
     for orbital in orbitals.iter_mut() {
         for tr in orbital.traits.iter_mut() {
-            let TraitReference::Inline(td) = tr else { continue };
-            let td = Arc::make_mut(td);
-            if let Some(listens) = td.listens.as_mut() {
-                listens.edit(|listens| {
-                    for listen in listens.iter_mut() {
-                        if let Some(orbital_core_base::schema::ListenSource::Orbital { orbital: source, trait_name, .. }) =
-                            listen.source.as_mut()
-                        {
-                            if let Some(to) = qualified_renames
-                                .iter()
-                                .find(|(name, _)| name == source)
-                                .and_then(|(_, renames)| renames.get(trait_name.as_str()))
-                            {
-                                *trait_name = to.clone();
-                            }
-                        }
+            match tr {
+                TraitReference::Inline(_) | TraitReference::Bound { .. } => edit_linked(tr, |td| {
+                    let follows = td.listens.iter().flatten().any(|l| {
+                        matches!(&l.source, Some(orbital_core_base::schema::ListenSource::Orbital { orbital: source, trait_name, .. })
+                            if renamed_to(source, trait_name).is_some())
+                    });
+                    if !follows {
+                        return;
                     }
-                });
+                    if let Some(listens) = Arc::make_mut(td).listens.as_mut() {
+                        listens.edit(|listens| {
+                            for listen in listens.iter_mut() {
+                                if let Some(orbital_core_base::schema::ListenSource::Orbital { orbital: source, trait_name, .. }) =
+                                    listen.source.as_mut()
+                                {
+                                    if let Some(to) = renamed_to(source, trait_name) {
+                                        *trait_name = to;
+                                    }
+                                }
+                            }
+                        });
+                    }
+                })?,
+                TraitReference::Reference { .. } => {}
             }
         }
     }
+    Ok(())
 }
 
 /// (B) fix: the materialized primary name → derived id of every
@@ -2333,9 +2384,9 @@ type ImportedTraitNames = HashMap<String, HashMap<String, (String, String)>>;
 /// `ThingPersistor.SAVED` from a sibling authored in the import body); land
 /// every such `listens` source and event-typed config value on the
 /// materialized `<Local><Upstream>` trait. Runs once the orbitals are inlined.
-fn address_imported_traits(orbitals: &mut [Orbital], imported: &ImportedTraitNames) {
+fn address_imported_traits(orbitals: &mut [Orbital], imported: &ImportedTraitNames) -> Result<(), InlineError> {
     if imported.is_empty() {
-        return;
+        return Ok(());
     }
     // A trait present under the exact name (one the consumer authored in the
     // import body) is what that name means; only absent names map.
@@ -2343,8 +2394,8 @@ fn address_imported_traits(orbitals: &mut [Orbital], imported: &ImportedTraitNam
         .iter()
         .flat_map(|o| {
             o.traits.iter().filter_map(|t| match t {
-                TraitReference::Inline(td) => Some((o.name.clone(), td.name.clone())),
-                _ => None,
+                TraitReference::Inline(_) | TraitReference::Bound { .. } => t.trait_name().map(|n| (o.name.clone(), n.to_string())),
+                TraitReference::Reference { .. } => None,
             })
         })
         .collect();
@@ -2376,26 +2427,29 @@ fn address_imported_traits(orbitals: &mut [Orbital], imported: &ImportedTraitNam
             }
         };
         for tr in orbital.traits.iter_mut() {
-            let TraitReference::Inline(td) = tr else {
-                continue;
-            };
-            let td = Arc::make_mut(td);
-            if let Some(listens) = td.listens.as_mut() {
-                listens.edit(|listens| {
-                    for listen in listens.iter_mut() {
-                        if let Some(source) = listen.source.as_mut() {
-                            resolve(source);
-                        }
+            match tr {
+                TraitReference::Inline(_) | TraitReference::Bound { .. } => edit_linked(tr, |td| {
+                    let td = Arc::make_mut(td);
+                    if let Some(listens) = td.listens.as_mut() {
+                        listens.edit(|listens| {
+                            for listen in listens.iter_mut() {
+                                if let Some(source) = listen.source.as_mut() {
+                                    resolve(source);
+                                }
+                            }
+                        });
                     }
-                });
+                    orbital_core_base::schema::instantiate::map_config_event_addresses(td, &mut |event, source| {
+                        let mut moved = source.clone();
+                        resolve(&mut moved);
+                        (moved != *source).then(|| (event.to_string(), moved))
+                    });
+                })?,
+                TraitReference::Reference { .. } => {}
             }
-            orbital_core_base::schema::instantiate::map_config_event_addresses(td, &mut |event, source| {
-                let mut moved = source.clone();
-                resolve(&mut moved);
-                (moved != *source).then(|| (event.to_string(), moved))
-            });
         }
     }
+    Ok(())
 }
 
 /// A §52 rebind-merge whose target didn't resolve within its own orbital —
@@ -2508,9 +2562,12 @@ fn inline_orbital(
     spliced_wrapper_ids: &mut Vec<String>,
 ) -> Result<(), InlineError> {
     for reference in &mut orbital.traits {
-        if let TraitReference::Inline(definition) = reference {
-            orbital_core_base::schema::capture_trait_source_declaration(Arc::make_mut(definition))
-                .expect("a trait definition serializes to JSON");
+        match reference {
+            TraitReference::Inline(_) | TraitReference::Bound { .. } => edit_linked(reference, |definition| {
+                orbital_core_base::schema::capture_trait_source_declaration(Arc::make_mut(definition))
+                    .expect("a trait definition serializes to JSON");
+            })?,
+            TraitReference::Reference { .. } => {}
         }
     }
     // Skip the import-loading + reference-substitution machinery when
@@ -2537,7 +2594,8 @@ fn inline_orbital(
         _ => {
             if is_top_level {
                 for trait_ref in orbital.traits.iter_mut() {
-                    if let TraitReference::Inline(trait_def) = trait_ref {
+                    match trait_ref {
+                        TraitReference::Inline(_) | TraitReference::Bound { .. } => edit_linked(trait_ref, |trait_def| {
                         let trait_def = Arc::make_mut(trait_def);
                         // §157 `config-knobs`, §12 three-level chain: an
                         // uncomposed orbital (no `uses[]`) still has traits
@@ -2562,6 +2620,8 @@ fn inline_orbital(
                             }
                         }
                         apply_inline_config_defaults(trait_def, recorder);
+                        })?,
+                        TraitReference::Reference { .. } => {}
                     }
                 }
                 // Lambda-scope splice runs on the top-level target only —
@@ -2819,8 +2879,8 @@ fn inline_orbital(
                     }
                     // As at the top level: siblings two of the alias's orbitals pull under one
                     // name are made app-unique, so an import of them carries distinct traits.
-                    uniquify_cross_orbital_pulled_siblings(&mut inlined_orbitals, None, &nested_pulled);
-                    address_imported_traits(&mut inlined_orbitals, &nested_imported_trait_names);
+                    uniquify_cross_orbital_pulled_siblings(&mut inlined_orbitals, None, &nested_pulled)?;
+                    address_imported_traits(&mut inlined_orbitals, &nested_imported_trait_names)?;
                     Ok(())
                 })();
                 let loaded_files = loader.end_recording();
@@ -3046,10 +3106,7 @@ fn inline_orbital(
                                 .as_deref()
                                 .and_then(|rid| ctx.get_trait_by_ref_id(&alias, rid))
                                 .or_else(|| ctx.get_trait(&alias, &name).ok())
-                                .and_then(|tr| match tr {
-                                    TraitReference::Inline(td) => Some(td),
-                                    _ => None,
-                                });
+                                .and_then(|tr| tr.linked());
                             let required_data = resolved_trait_def
                                 .as_ref()
                                 .and_then(|td| td.entity_contract.as_ref())
@@ -3332,10 +3389,7 @@ fn inline_orbital(
                         .as_deref()
                         .and_then(|rid| ctx.get_trait_by_ref_id(&alias, rid))
                         .or_else(|| ctx.get_trait(&alias, &name).ok())
-                        .and_then(|tr| match tr {
-                            TraitReference::Inline(td) => Some(td),
-                            _ => None,
-                        });
+                        .and_then(|tr| tr.linked());
 
                     let mut union_reference =
                         |mut entity: EntityDefinition, mut referenced: HashSet<String>| {
@@ -3646,10 +3700,7 @@ fn inline_orbital(
                         .as_deref()
                         .and_then(|rid| ctx.get_trait_by_ref_id(&alias, rid))
                         .or_else(|| ctx.get_trait(&alias, &name).ok());
-                    let source_def = match &source_trait {
-                        Some(TraitReference::Inline(def)) => Some(def),
-                        _ => None,
-                    };
+                    let source_def = source_trait.as_ref().and_then(|tr| tr.linked());
 
                     // Inherit forward: fill only the params THIS reference
                     // left unset, from the source's own still-unconsumed
@@ -3658,7 +3709,7 @@ fn inline_orbital(
                         type_args.as_ref().map(context::plain_text_map).unwrap_or_default();
                     let call_site_values: HashSet<String> = effective_args.values().cloned().collect();
                     let source_scope = ctx.local_types_for_trait_orbital(&alias, &name, ref_id.as_deref());
-                    if let Some(source_def) = source_def {
+                    if let Some(source_def) = &source_def {
                         if let Some(inherited) = &source_def.type_args {
                             for (k, v) in inherited {
                                 effective_args.entry(k.clone()).or_insert_with(|| match &source_scope {
@@ -3682,7 +3733,7 @@ fn inline_orbital(
                     // found in `source_types` and is skipped below).
                     let mut candidates: HashSet<String> =
                         effective_args.values().cloned().collect();
-                    if let Some(source_def) = source_def {
+                    if let Some(source_def) = &source_def {
                         if let Some(params) = &source_def.type_params {
                             candidates.extend(params.iter().filter_map(|p| p.default.as_ref()).map(|d| match &source_scope {
                                 Some(local) => local.rename_text(d.as_str()),
@@ -3761,11 +3812,12 @@ fn inline_orbital(
                 Ok(ParsedReference::Trait { alias, name }) => Some((alias, name, ref_id.clone())),
                 _ => None,
             },
-            TraitReference::Inline(td) => td
-                .source_behavior
-                .as_ref()
-                .map(|sb| (sb.alias.to_string(), sb.original_name.to_string(), None)),
-            _ => None,
+            TraitReference::Inline(_) | TraitReference::Bound { .. } => tr.linked().and_then(|td| {
+                td.source_behavior
+                    .as_ref()
+                    .map(|sb| (sb.alias.to_string(), sb.original_name.to_string(), None))
+            }),
+            TraitReference::Reference { .. } => None,
         };
         if let Some((alias, name, ref_id)) = source {
             if let Some(home) = ctx.get_trait_orbital(&alias, &name, ref_id.as_deref()) {
@@ -3808,30 +3860,34 @@ fn inline_orbital(
     orbital.traits = inlined_traits;
     if !alias_type_renames.is_empty() {
         for entry in orbital.traits.iter_mut() {
-            let TraitReference::Inline(td) = entry else { continue };
-            let Some(renames) = td
-                .source_behavior
-                .as_ref()
-                .and_then(|source| alias_type_renames.get(source.alias.as_str()))
-            else {
-                continue;
-            };
-            let td = Arc::make_mut(td);
-            td.state_machine.edit(|machine| {
-                for event in machine.events.iter_mut().flatten() {
-                    if let Some(payload) = event.payload_schema.as_mut() {
-                        payload.edit(|fields| rename_imported_types_in_payload_fields(fields, renames));
-                    }
-                }
-            });
-            if let Some(emits) = td.emits.as_mut() {
-                emits.edit(|emits| {
-                    for emit in emits.iter_mut() {
-                        if let Some(payload) = emit.payload_schema.as_mut() {
-                            payload.edit(|fields| rename_imported_types_in_payload_fields(fields, renames));
+            match entry {
+                TraitReference::Inline(_) | TraitReference::Bound { .. } => edit_linked(entry, |td| {
+                    let Some(renames) = td
+                        .source_behavior
+                        .as_ref()
+                        .and_then(|source| alias_type_renames.get(source.alias.as_str()))
+                    else {
+                        return;
+                    };
+                    let td = Arc::make_mut(td);
+                    td.state_machine.edit(|machine| {
+                        for event in machine.events.iter_mut().flatten() {
+                            if let Some(payload) = event.payload_schema.as_mut() {
+                                payload.edit(|fields| rename_imported_types_in_payload_fields(fields, renames));
+                            }
                         }
+                    });
+                    if let Some(emits) = td.emits.as_mut() {
+                        emits.edit(|emits| {
+                            for emit in emits.iter_mut() {
+                                if let Some(payload) = emit.payload_schema.as_mut() {
+                                    payload.edit(|fields| rename_imported_types_in_payload_fields(fields, renames));
+                                }
+                            }
+                        });
                     }
-                });
+                })?,
+                TraitReference::Reference { .. } => {}
             }
         }
     }
@@ -3870,7 +3926,7 @@ fn inline_orbital(
             orbital.auxiliary_entities = Some(combined);
         }
     }
-    drop_ids_of_expected_entities(orbital);
+    drop_ids_of_expected_entities(orbital)?;
 
     // Inline pages. V4 intrinsic stamping: a `pages[].traits[]` ref that still
     // carries a trait's ORIGINAL name after an `inline_traits` rename is
@@ -3919,10 +3975,7 @@ fn mount_pulled_receivers(orbital: &mut Orbital, receiver_mounts: &[(String, Str
     let ids: orbital_core_base::collections::IndexMap<String, String> = orbital
         .traits
         .iter()
-        .filter_map(|t| match t {
-            TraitReference::Inline(def) => def.id.clone().map(|id| (def.name.clone(), id)),
-            _ => None,
-        })
+        .filter_map(|t| t.linked().and_then(|def| def.id.clone().map(|id| (def.name.clone(), id))))
         .collect();
     for page in orbital.pages.iter_mut().flatten() {
         let orbital_core_base::schema::types::PageRef::Inline(page) = page else {
@@ -4031,15 +4084,15 @@ fn declared_event_keys(td: &TraitDefinition) -> Vec<(&str, &str)> {
 /// instance swaps together, other traits' listens on the old id follow by the
 /// renamed key, and the derived id gets its own ledger row. The old row stays
 /// while any declaration or reference still holds it.
-fn reconcile_event_id_renames(schema: &mut OrbitalSchema) {
+fn reconcile_event_id_renames(schema: &mut OrbitalSchema) -> Result<(), InlineError> {
     let Some(ledger) = schema.ledger.as_ref() else {
-        return;
+        return Ok(());
     };
 
     let mut sites: Vec<EventIdRenameSite> = Vec::new();
     let mut declarers: HashMap<String, HashSet<(String, String)>> = HashMap::new();
     for orbital in &schema.orbitals {
-        event_id_hygiene::for_each_inline_trait(orbital, &mut |td| {
+        event_id_hygiene::for_each_linked_trait(orbital, &mut |td| {
             let owner = (orbital.name.clone(), td.name.clone());
             for (id, key) in declared_event_keys(td) {
                 declarers
@@ -4064,7 +4117,7 @@ fn reconcile_event_id_renames(schema: &mut OrbitalSchema) {
         });
     }
     if sites.is_empty() {
-        return;
+        return Ok(());
     }
 
     let mut in_place: Vec<(String, String)> = Vec::new();
@@ -4083,29 +4136,38 @@ fn reconcile_event_id_renames(schema: &mut OrbitalSchema) {
 
     for orbital in schema.orbitals.iter_mut() {
         let orbital_name = orbital.name.clone();
-        event_id_hygiene::for_each_trait_ref_mut(orbital, &mut |tr| {
-            let TraitReference::Inline(td) = tr else {
-                return;
-            };
-            let owner = (orbital_name.clone(), td.name.clone());
-            let subs: HashMap<&str, &str> = derived
-                .iter()
-                .filter(|(site, _)| site.owner == owner)
-                .map(|(site, new_id)| (site.old_id.as_str(), new_id.as_str()))
-                .collect();
-            if !subs.is_empty() {
-                swap_instance_event_ids(Arc::make_mut(td), &subs);
-            }
-        });
+        event_id_hygiene::for_each_trait_ref_mut(orbital, &mut |tr| match tr {
+            TraitReference::Inline(_) | TraitReference::Bound { .. } => edit_linked(tr, |td| {
+                let owner = (orbital_name.clone(), td.name.clone());
+                let subs: HashMap<&str, &str> = derived
+                    .iter()
+                    .filter(|(site, _)| site.owner == owner)
+                    .map(|(site, new_id)| (site.old_id.as_str(), new_id.as_str()))
+                    .collect();
+                if !subs.is_empty() {
+                    swap_instance_event_ids(Arc::make_mut(td), &subs);
+                }
+            })
+            .map_err(InlineError::from),
+            TraitReference::Reference { .. } => Ok(()),
+        })?;
     }
 
     for orbital in schema.orbitals.iter_mut() {
         let orbital_name = orbital.name.clone();
-        event_id_hygiene::for_each_trait_ref_mut(orbital, &mut |tr| {
-            let TraitReference::Inline(td) = tr else {
-                return;
-            };
+        event_id_hygiene::for_each_trait_ref_mut(orbital, &mut |tr| match tr {
+            TraitReference::Inline(_) | TraitReference::Bound { .. } => edit_linked(tr, |td| {
             let owner = (orbital_name.clone(), td.name.clone());
+            if !td.listens.iter().flatten().any(|l| {
+                [(&l.event_id, Some(l.event.as_str())), (&l.triggers_id, l.triggers.as_deref())].into_iter().any(|(slot, name)| {
+                    let (Some(id), Some(name)) = (slot.as_ref(), name) else {
+                        return false;
+                    };
+                    derived.iter().any(|(site, _)| site.owner != owner && site.old_id == id.as_str() && site.new_key == name)
+                })
+            }) {
+                return;
+            }
             if let Some(listens) = Arc::make_mut(td).listens.as_mut() {
                 listens.edit(|listens| {
                     for l in listens.iter_mut() {
@@ -4128,13 +4190,16 @@ fn reconcile_event_id_renames(schema: &mut OrbitalSchema) {
                     }
                 });
             }
-        });
+            })
+            .map_err(InlineError::from),
+            TraitReference::Reference { .. } => Ok(()),
+        })?;
     }
 
     let kept = {
         let mut ids = collect_declared_ids(schema);
         for orbital in &schema.orbitals {
-            event_id_hygiene::for_each_inline_trait(orbital, &mut |td| {
+            event_id_hygiene::for_each_linked_trait(orbital, &mut |td| {
                 ids.extend(declared_event_keys(td).into_iter().map(|(id, _)| id.to_string()));
             });
         }
@@ -4176,6 +4241,7 @@ fn reconcile_event_id_renames(schema: &mut OrbitalSchema) {
     for id in retired {
         ledger.entries.remove(&id);
     }
+    Ok(())
 }
 
 fn swap_instance_event_ids(td: &mut TraitDefinition, subs: &HashMap<&str, &str>) {
@@ -4251,7 +4317,7 @@ fn merge_source_ledgers(
     // consumer trait that declares the id; the source atom's trait id no longer exists here.
     let mut event_declarers: HashMap<String, String> = HashMap::new();
     for orbital in &schema.orbitals {
-        event_id_hygiene::for_each_inline_trait(orbital, &mut |td| {
+        event_id_hygiene::for_each_linked_trait(orbital, &mut |td| {
             let Some(trait_id) = td.id.as_ref() else {
                 return;
             };
@@ -4300,7 +4366,7 @@ fn collect_declared_ids(schema: &OrbitalSchema) -> HashSet<String> {
         }
     }
     fn decl_trait(tr: &TraitReference, out: &mut HashSet<String>) {
-        if let TraitReference::Inline(td) = tr {
+        if let Some(td) = tr.linked() {
             if let Some(id) = &td.id {
                 out.insert(id.clone());
             }
@@ -4368,36 +4434,43 @@ fn collect_referenced_ids(schema: &OrbitalSchema) -> HashSet<String> {
         }
     }
 
-    let walk_trait_ref = |tr: &TraitReference, out: &mut HashSet<String>| match tr {
-        TraitReference::Inline(td) => {
-            add(&td.linked_entity_id, out);
-            for listen in td.listens.iter().flatten() {
-                add(&listen.event_id, out);
-                add(&listen.triggers_id, out);
-                match &listen.source {
-                    Some(ListenSource::Trait { trait_id, .. }) => add(trait_id, out),
-                    Some(ListenSource::Orbital {
-                        orbital_id,
-                        trait_id,
-                        ..
-                    }) => {
-                        add(orbital_id, out);
-                        add(trait_id, out);
-                    }
-                    Some(ListenSource::Any) | None => {}
+    fn walk_trait_definition(td: &orbital_core_base::schema::TraitDefinition, out: &mut HashSet<String>) {
+        add(&td.linked_entity_id, out);
+        for listen in td.listens.iter().flatten() {
+            add(&listen.event_id, out);
+            add(&listen.triggers_id, out);
+            match &listen.source {
+                Some(ListenSource::Trait { trait_id, .. }) => add(trait_id, out),
+                Some(ListenSource::Orbital {
+                    orbital_id,
+                    trait_id,
+                    ..
+                }) => {
+                    add(orbital_id, out);
+                    add(trait_id, out);
                 }
-            }
-            for de in td.data_entities.iter().flatten() {
-                for f in &de.fields {
-                    field_relations(f, out);
-                }
+                Some(ListenSource::Any) | None => {}
             }
         }
+        for de in td.data_entities.iter().flatten() {
+            for f in &de.fields {
+                field_relations(f, out);
+            }
+        }
+    }
+
+    let walk_trait_ref = |tr: &TraitReference, out: &mut HashSet<String>| match tr {
+        TraitReference::Inline(td) => walk_trait_definition(td, out),
         TraitReference::Reference { ref_id, binding, .. } => {
             add(ref_id, out);
             add(&binding.linked_entity_id, out);
         }
-        TraitReference::Bound { binding, .. } => add(&binding.linked_entity_id, out),
+        TraitReference::Bound { binding, .. } => {
+            add(&binding.linked_entity_id, out);
+            if let Some(td) = tr.linked() {
+                walk_trait_definition(&td, out);
+            }
+        }
     };
 
     for orbital in &schema.orbitals {
@@ -4488,10 +4561,11 @@ struct ObligationRenames<'a> {
 /// that declares the page: a trait reference imports none of these.
 fn carry_obligation(decl: ExpectDeclaration, r: &ObligationRenames<'_>) -> Option<ExpectDeclaration> {
     let own_trait = |t: &str| r.source.traits.iter().any(|tr| tr.trait_name() == Some(t));
-    let linked = r.source.traits.iter().find_map(|tr| match tr {
-        TraitReference::Inline(td) if td.name == r.trait_name => td.linked_entity.clone(),
-        _ => None,
-    });
+    let linked = r
+        .source
+        .traits
+        .iter()
+        .find_map(|tr| tr.linked().filter(|td| td.name == r.trait_name).and_then(|td| td.linked_entity.clone()));
     let event = |e: String| r.events.and_then(|m| m.get(&e).cloned()).unwrap_or(e);
     let fields = |e: &mut orbital_core_base::schema::SExpression| {
         if let Some(subs) = r.fields {
@@ -4598,28 +4672,32 @@ fn deferred_entity_names(orbital: &Orbital) -> HashSet<String> {
 }
 
 /// An entity the orbital only expects has no id here (its composer's provider carries one), so no trait keeps one for it.
-fn drop_ids_of_expected_entities(orbital: &mut Orbital) {
+fn drop_ids_of_expected_entities(orbital: &mut Orbital) -> Result<(), InlineError> {
     let expected: HashSet<String> = expected_entity_names(orbital)
         .into_iter()
         .filter(|name| !owned_entity(orbital, name))
         .map(str::to_string)
         .collect();
     if expected.is_empty() {
-        return;
+        return Ok(());
     }
     for trait_ref in orbital.traits.iter_mut() {
-        if let TraitReference::Inline(td) = trait_ref {
-            if td.entity_ref_ids.as_ref().is_some_and(|refs| refs.keys().any(|k| expected.contains(k))) {
-                let td = Arc::make_mut(td);
-                if let Some(refs) = td.entity_ref_ids.as_mut() {
-                    refs.retain(|name, _| !expected.contains(name));
+        match trait_ref {
+            TraitReference::Inline(_) | TraitReference::Bound { .. } => edit_linked(trait_ref, |td| {
+                if td.entity_ref_ids.as_ref().is_some_and(|refs| refs.keys().any(|k| expected.contains(k))) {
+                    let td = Arc::make_mut(td);
+                    if let Some(refs) = td.entity_ref_ids.as_mut() {
+                        refs.retain(|name, _| !expected.contains(name));
+                    }
+                    if td.entity_ref_ids.as_ref().is_some_and(|refs| refs.is_empty()) {
+                        td.entity_ref_ids = None;
+                    }
                 }
-                if td.entity_ref_ids.as_ref().is_some_and(|refs| refs.is_empty()) {
-                    td.entity_ref_ids = None;
-                }
-            }
+            })?,
+            TraitReference::Reference { .. } => {}
         }
     }
+    Ok(())
 }
 
 fn owned_entity(orbital: &Orbital, name: &str) -> bool {
@@ -5093,7 +5171,7 @@ mod tests {
                 (0, vec!["DataGrid1".to_string()]),
                 (1, vec!["DataGrid1".to_string()]),
             ],
-        );
+        ).unwrap();
 
         let serialized = serde_json::to_string(&schema).unwrap();
         assert!(
@@ -5179,7 +5257,7 @@ mod tests {
                 (0, vec!["CloseButton".to_string()]),
                 (1, vec!["CloseButton".to_string()]),
             ],
-        );
+        ).unwrap();
 
         let ledger = schema.ledger.as_ref().expect("ledger kept");
         assert_eq!(
@@ -11598,7 +11676,7 @@ mod event_rename_reid_tests {
             orbital_json("A", "ent_a", vec![trait_json("OriginatorLlm", "trt_a", "ORIGINATOR_EXTRACT", "evt_x")]),
             orbital_json("B", "ent_b", vec![trait_json("ReviewerLlm", "trt_b", "REVIEWER_EXTRACT", "evt_x")]),
         ]);
-        reconcile_event_id_renames(&mut s);
+        reconcile_event_id_renames(&mut s).unwrap();
         let (a, b) = (inline(&s, 0, 0), inline(&s, 1, 0));
         let (a_id, b_id) = (event_id(a), event_id(b));
         assert_ne!(a_id, b_id);
@@ -11622,7 +11700,7 @@ mod event_rename_reid_tests {
                 orbital_json("A", "ent_a", vec![trait_json("OriginatorLlm", "trt_a", "ORIGINATOR_EXTRACT", "evt_x")]),
                 orbital_json("B", "ent_b", vec![trait_json("ReviewerLlm", "trt_b", "REVIEWER_EXTRACT", "evt_x")]),
             ]);
-            reconcile_event_id_renames(&mut s);
+            reconcile_event_id_renames(&mut s).unwrap();
             serde_json::to_value(&s).unwrap()
         };
         assert_eq!(build(), build());
@@ -11635,7 +11713,7 @@ mod event_rename_reid_tests {
             "ent_a",
             vec![trait_json("OriginatorLlm", "trt_a", "ORIGINATOR_EXTRACT", "evt_x")],
         )]);
-        reconcile_event_id_renames(&mut s);
+        reconcile_event_id_renames(&mut s).unwrap();
         assert_eq!(event_id(inline(&s, 0, 0)), "evt_x");
         assert_eq!(s.ledger.as_ref().unwrap().entries["evt_x"].cur_name, "ORIGINATOR_EXTRACT");
     }
@@ -11646,7 +11724,7 @@ mod event_rename_reid_tests {
             orbital_json("A", "ent_a", vec![trait_json("OriginatorLlm", "trt_a", "ORIGINATOR_EXTRACT", "evt_x")]),
             orbital_json("B", "ent_b", vec![trait_json("PlainLlm", "trt_b", "EXTRACT", "evt_x")]),
         ]);
-        reconcile_event_id_renames(&mut s);
+        reconcile_event_id_renames(&mut s).unwrap();
         assert_ne!(event_id(inline(&s, 0, 0)), "evt_x");
         assert_eq!(event_id(inline(&s, 1, 0)), "evt_x");
         let entries = &s.ledger.as_ref().unwrap().entries;
@@ -11666,7 +11744,7 @@ mod event_rename_reid_tests {
             "evt_w".into(),
             from_json_value(&json!({ "id": "evt_w", "kind": "event", "bakedName": "WATCH", "curName": "WATCH", "renames": [], "owner": "std", "parent": "trt_w" })).unwrap(),
         );
-        reconcile_event_id_renames(&mut s);
+        reconcile_event_id_renames(&mut s).unwrap();
         let a_id = event_id(inline(&s, 0, 0));
         let listen = &inline(&s, 0, 1).listens.as_ref().unwrap()[0];
         assert_eq!(listen.event_id.as_deref(), Some(a_id.as_str()));

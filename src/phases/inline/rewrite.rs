@@ -8,7 +8,7 @@ use orbital_core_base::schema::instantiate::{
     RecordedShapeMemo,
 };
 #[cfg(test)]
-use orbital_core_base::schema::instantiate::{rewrite_entity_field_paths, rewrite_identifiers, rewrite_payload_entity_refs};
+use orbital_core_base::schema::instantiate::{edit_linked, rewrite_entity_field_paths, rewrite_identifiers, rewrite_payload_entity_refs};
 use orbital_core_base::schema::{
     compose_nullability, ConfigField, ConfigProvenanceRecord, EntityDefinition, EntityRef,
     FieldDefinition, FieldType, Orbital, PayloadField, SExpression, TraitDefinition,
@@ -1915,13 +1915,20 @@ pub(crate) fn resolve_orbital_type_param_sentinels(orbital: &mut Orbital) -> Res
     let types_by_name: BTreeMap<String, Vec<PayloadField>> =
         orbital.types.clone().unwrap_or_default();
     for tr in orbital.traits.iter_mut() {
-        if let TraitReference::Inline(trait_def) = tr {
-            let trait_def = Arc::make_mut(trait_def);
-            let entity_def = trait_def
-                .linked_entity
-                .as_deref()
-                .and_then(|name| entities.get(name));
-            try_resolve_type_param_sentinels(trait_def, entity_def, &entities, &types_by_name)?;
+        match tr {
+            TraitReference::Inline(_) | TraitReference::Bound { .. } => {
+                let mut outcome = Ok(());
+                edit_linked(tr, |trait_def| {
+                    let trait_def = Arc::make_mut(trait_def);
+                    let entity_def = trait_def
+                        .linked_entity
+                        .as_deref()
+                        .and_then(|name| entities.get(name));
+                    outcome = try_resolve_type_param_sentinels(trait_def, entity_def, &entities, &types_by_name);
+                })?;
+                outcome?;
+            }
+            TraitReference::Reference { .. } => {}
         }
     }
     Ok(())
@@ -1950,13 +1957,20 @@ pub(crate) fn resolve_schema_type_param_sentinels(orbitals: &mut [Orbital]) -> R
             .collect();
         let types_by_name: BTreeMap<String, Vec<PayloadField>> = orbital.types.clone().unwrap_or_default();
         for tr in orbital.traits.iter_mut() {
-            if let TraitReference::Inline(trait_def) = tr {
-                let Some(name) = trait_def.linked_entity.clone() else { continue };
-                if own.contains(&name) {
-                    continue;
+            match tr {
+                TraitReference::Inline(_) | TraitReference::Bound { .. } => {
+                    let mut outcome = Ok(());
+                    edit_linked(tr, |trait_def| {
+                        let Some(name) = trait_def.linked_entity.clone() else { return };
+                        if own.contains(&name) {
+                            return;
+                        }
+                        let Some(entity_def) = all.get(&name) else { return };
+                        outcome = try_resolve_type_param_sentinels(Arc::make_mut(trait_def), Some(entity_def), &all, &types_by_name);
+                    })?;
+                    outcome?;
                 }
-                let Some(entity_def) = all.get(&name) else { continue };
-                try_resolve_type_param_sentinels(Arc::make_mut(trait_def), Some(entity_def), &all, &types_by_name)?;
+                TraitReference::Reference { .. } => {}
             }
         }
     }
@@ -1965,10 +1979,7 @@ pub(crate) fn resolve_schema_type_param_sentinels(orbitals: &mut [Orbital]) -> R
 
 /// Name of a trait reference regardless of kind (inline name or ref target).
 pub(crate) fn trait_ref_name(tr: &TraitReference) -> Option<&str> {
-    match tr {
-        TraitReference::Inline(td) => Some(&td.name),
-        other => other.trait_name(),
-    }
+    tr.trait_name()
 }
 
 #[cfg(test)]

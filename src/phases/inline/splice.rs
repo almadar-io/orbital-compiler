@@ -23,6 +23,7 @@
 use std::sync::Arc;
 use super::rewrite::trait_ref_name;
 use super::InlineError;
+use orbital_core_base::schema::instantiate::edit_linked;
 use crate::phases::validation::render_ui::is_render_ui_effect;
 use orbital_core_base::schema::{
     ConfigField, EmitDefinition, Orbital, PageRef, SExpression, StringOrArray, TraitDefinition, TraitReference, TraitUse,
@@ -51,7 +52,8 @@ pub(crate) fn splice_lambda_trait_refs(
     let mut id_to_name: orbital_core_base::collections::IndexMap<String, String> = orbital_core_base::collections::IndexMap::default();
     let mut embed_ids_by_name: HashMap<String, Option<orbital_core_base::collections::IndexMap<String, String>>> = HashMap::new();
     for tr in &orbital.traits {
-        if let TraitReference::Inline(td) = tr {
+        if let Some(td) = tr.linked() {
+            let td = &*td;
             templates.insert(
                 td.name.clone(),
                 render_only_template(td).map(|t| (t, td.emits.as_deref().cloned().unwrap_or_default())),
@@ -68,9 +70,12 @@ pub(crate) fn splice_lambda_trait_refs(
 
     let mut spliced: HashSet<String> = HashSet::new();
     for tr in orbital.traits.iter_mut() {
-        let TraitReference::Inline(td) = tr else {
-            continue;
-        };
+        match tr {
+            TraitReference::Reference { .. } => continue,
+            TraitReference::Inline(_) | TraitReference::Bound { .. } => {}
+        }
+        let mut host_outcome: Result<(), InlineError> = Ok(());
+        edit_linked(tr, |td| host_outcome = (|| -> Result<(), InlineError> {
         let td = Arc::make_mut(td);
         let path = format!("{}.traits[name={}]", orbital_path, td.name);
         // The host's own embed side-map drives id-primary resolution for the
@@ -129,6 +134,9 @@ pub(crate) fn splice_lambda_trait_refs(
         if !merged.is_empty() {
             merge_wrapper_emits(td, merged, &path)?;
         }
+        Ok(())
+        })())?;
+        host_outcome?;
     }
 
     if spliced.is_empty() {
@@ -497,8 +505,8 @@ fn remove_consumed_wrappers(orbital: &mut Orbital, spliced: &HashSet<String>) ->
     loop {
         let mut still_referenced: HashSet<String> = HashSet::new();
         for tr in &orbital.traits {
-            if let TraitReference::Inline(td) = tr {
-                still_referenced.extend(TraitUse::of(td).trait_refs);
+            if let Some(td) = tr.linked() {
+                still_referenced.extend(TraitUse::of(&td).trait_refs);
             }
         }
 
@@ -540,7 +548,7 @@ fn remove_consumed_wrappers(orbital: &mut Orbital, spliced: &HashSet<String>) ->
         }
         let removable: HashSet<String> = removable.into_iter().map(String::from).collect();
         for tr in &orbital.traits {
-            if let TraitReference::Inline(td) = tr {
+            if let Some(td) = tr.linked() {
                 if removable.contains(&td.name) {
                     removed_ids.extend(td.id.clone());
                 }

@@ -333,7 +333,7 @@ pub(crate) fn trait_ptrs(orbitals: &[Orbital]) -> Vec<*const TraitDefinition> {
         .flat_map(|orbital| &orbital.traits)
         .filter_map(|tref| match tref {
             TraitReference::Inline(td) => Some(Arc::as_ptr(td)),
-            _ => None,
+            TraitReference::Bound { .. } | TraitReference::Reference { .. } => None,
         })
         .collect()
 }

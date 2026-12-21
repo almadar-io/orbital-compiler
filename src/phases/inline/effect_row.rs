@@ -16,35 +16,43 @@
 //! Re-derivation runs through the same `EffectRowBuilder` the lowerer uses, so the
 //! two layers cannot disagree about what an effect row contains.
 
+use super::InlineError;
 use orbital_core_base::effect_row::{EffectRowBuilder, EffectSite};
+use orbital_core_base::schema::instantiate::edit_linked;
+use orbital_core_base::schema::{Orbital, TraitDefinition, TraitReference};
 use std::sync::Arc;
-use orbital_core_base::schema::{Orbital, TraitReference};
 
-/// Re-derive the effect row of every inline trait on `orbital` from its
+/// Re-derive the effect row of every linked trait on `orbital` from its
 /// post-inline effects. Call once per orbital, after `inline_orbital`.
-pub(crate) fn recompute_effect_rows(orbital: &mut Orbital) {
+pub(crate) fn recompute_effect_rows(orbital: &mut Orbital) -> Result<(), InlineError> {
     for trait_ref in orbital.traits.iter_mut() {
-        let TraitReference::Inline(def) = trait_ref else {
+        match trait_ref {
+            TraitReference::Inline(_) | TraitReference::Bound { .. } => edit_linked(trait_ref, set_effect_row)?,
             // A reference that survived inlining is an error other phases
             // report; deriving a row from a stub would invent a surface.
-            continue;
-        };
-        let def = Arc::make_mut(def);
+            TraitReference::Reference { .. } => {}
+        }
+    }
+    Ok(())
+}
 
-        let mut builder = EffectRowBuilder::new();
-        for transition in &def.state_machine.transitions {
-            if let Some(effects) = &transition.effects {
-                builder.add_effects(EffectSite::Transition, effects);
-            }
+fn set_effect_row(def: &mut Arc<TraitDefinition>) {
+    let mut builder = EffectRowBuilder::new();
+    for transition in &def.state_machine.transitions {
+        if let Some(effects) = &transition.effects {
+            builder.add_effects(EffectSite::Transition, effects);
         }
-        if let Some(ticks) = &def.ticks {
-            if !ticks.is_empty() {
-                builder.declare_ticks();
-            }
-            for tick in ticks {
-                builder.add_effects(EffectSite::Tick, &tick.effects);
-            }
+    }
+    if let Some(ticks) = &def.ticks {
+        if !ticks.is_empty() {
+            builder.declare_ticks();
         }
-        def.effect_row = builder.finish();
+        for tick in ticks {
+            builder.add_effects(EffectSite::Tick, &tick.effects);
+        }
+    }
+    let row = builder.finish();
+    if def.effect_row != row {
+        Arc::make_mut(def).effect_row = row;
     }
 }

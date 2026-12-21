@@ -17,7 +17,7 @@ use std::collections::HashMap;
 
 use orbital_core_base::schema::{
     EntityDefinition, EventScope, ListenSource, Orbital, OrbitalSchema, PayloadField, SExpression,
-    TraitDefinition, TraitReference,
+    TraitDefinition,
 };
 
 use super::effect::{
@@ -47,7 +47,8 @@ pub fn validate_all_emit_payloads(schema: &OrbitalSchema, ctx: &mut ValidationCo
 
     for (oi, orbital) in schema.orbitals.iter().enumerate() {
         for (ti, trait_ref) in orbital.traits.iter().enumerate() {
-            let TraitReference::Inline(trait_def) = trait_ref else {
+            let linked_trait = trait_ref.linked();
+            let Some(trait_def) = &linked_trait else {
                 continue;
             };
             // Build a lookup of event -> declared payload fields for this trait.
@@ -220,7 +221,8 @@ fn validate_listen_payload_types(schema: &OrbitalSchema, ctx: &mut ValidationCon
     };
     for (li, listener_orbital) in schema.orbitals.iter().enumerate() {
         for (lti, listener_ref) in listener_orbital.traits.iter().enumerate() {
-            let TraitReference::Inline(listener) = listener_ref else {
+            let linked_listener = listener_ref.linked();
+            let Some(listener) = &linked_listener else {
                 continue;
             };
             let listener_path = super::trait_path(li, &listener_orbital.name, lti, listener_ref);
@@ -241,7 +243,8 @@ fn validate_listen_payload_types(schema: &OrbitalSchema, ctx: &mut ValidationCon
                 };
                 for (ei, emitter_orbital) in schema.orbitals.iter().enumerate() {
                     for emitter_ref in &emitter_orbital.traits {
-                        let TraitReference::Inline(emitter) = emitter_ref else {
+                        let linked_emitter = emitter_ref.linked();
+                        let Some(emitter) = &linked_emitter else {
                             continue;
                         };
                         if !route_names_emitter(route, li == ei, emitter_orbital, emitter) {

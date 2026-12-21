@@ -19,6 +19,8 @@
 //! shape. That is what lets a generated atom validate standalone, where the
 //! knob still holds its own default and nothing has declared that event.
 
+use super::InlineError;
+use orbital_core_base::schema::instantiate::edit_linked;
 use orbital_core_base::json_value::{from_json_value};
 use orbital_core_base::schema::{
     ConfigField, EntityRef, ExpectDeclaration, FieldDefinition, FieldType, NonEmptyText, OrbitalSchema,
@@ -67,7 +69,7 @@ pub(crate) fn build_payload_index(schema: &OrbitalSchema) -> HashMap<String, orb
     let mut idx: HashMap<String, orbital_core_base::value::Shared<Vec<PayloadField>>> = HashMap::new();
     for orbital in &schema.orbitals {
         for trait_ref in &orbital.traits {
-            let TraitReference::Inline(td) = trait_ref else {
+            let Some(td) = trait_ref.linked() else {
                 continue;
             };
             for emit in td.emits.as_deref().map(Vec::as_slice).unwrap_or(&[]) {
@@ -203,7 +205,7 @@ pub(crate) fn name_knob_records(def: &mut FieldDefinition, named: &dyn Fn(&Optio
     }
 }
 
-pub(crate) fn resolve_sigil_types(schema: &mut OrbitalSchema) {
+pub(crate) fn resolve_sigil_types(schema: &mut OrbitalSchema) -> Result<(), InlineError> {
     let payloads = build_payload_index(schema);
 
     let mut entities: HashMap<String, orbital_core_base::value::Shared<Vec<FieldDefinition>>> = HashMap::new();
@@ -265,16 +267,18 @@ pub(crate) fn resolve_sigil_types(schema: &mut OrbitalSchema) {
     // carries the sentinel.
     for orbital in &mut schema.orbitals {
         for trait_ref in &mut orbital.traits {
-            let TraitReference::Inline(td) = trait_ref else {
-                continue;
-            };
-            let td = Arc::make_mut(td);
+            match trait_ref {
+                TraitReference::Reference { .. } => continue,
+                TraitReference::Inline(_) | TraitReference::Bound { .. } => {}
+            }
+            edit_linked(trait_ref, |td| {
             let Some(bound) = td.linked_entity.clone() else {
-                continue;
+                return;
             };
             let Some(fields) = entities.get(&bound) else {
-                continue;
+                return;
             };
+            let td = Arc::make_mut(td);
             let row: Vec<PayloadField> = fields.iter().map(payload_field_of).collect();
             if let Some(emits) = td.emits.as_mut() {
                 emits.edit(|emits| {
@@ -292,6 +296,7 @@ pub(crate) fn resolve_sigil_types(schema: &mut OrbitalSchema) {
                     }
                 }
             });
+            })?;
         }
     }
 
@@ -299,9 +304,11 @@ pub(crate) fn resolve_sigil_types(schema: &mut OrbitalSchema) {
     // default carries the call site's override).
     for orbital in &mut schema.orbitals {
         for trait_ref in &mut orbital.traits {
-            let TraitReference::Inline(td) = trait_ref else {
-                continue;
-            };
+            match trait_ref {
+                TraitReference::Reference { .. } => continue,
+                TraitReference::Inline(_) | TraitReference::Bound { .. } => {}
+            }
+            edit_linked(trait_ref, |td| {
             let td = Arc::make_mut(td);
             let declared = td.config.clone();
             let resolve = |knob: &str| {
@@ -328,6 +335,7 @@ pub(crate) fn resolve_sigil_types(schema: &mut OrbitalSchema) {
                     }
                 }
             });
+            })?;
         }
     }
 
@@ -336,13 +344,15 @@ pub(crate) fn resolve_sigil_types(schema: &mut OrbitalSchema) {
     // resolved above) name the same entity.
     for orbital in &mut schema.orbitals {
         for trait_ref in &mut orbital.traits {
-            let TraitReference::Inline(td) = trait_ref else {
-                continue;
-            };
+            match trait_ref {
+                TraitReference::Reference { .. } => continue,
+                TraitReference::Inline(_) | TraitReference::Bound { .. } => {}
+            }
+            edit_linked(trait_ref, |td| {
             let td = Arc::make_mut(td);
             let declared = td.config.clone();
             let Some(config) = td.config.as_mut() else {
-                continue;
+                return;
             };
             let named = |record: &Option<String>| -> Option<String> {
                 let knob = record.as_deref()?.strip_prefix("@entity(")?.strip_suffix(')')?;
@@ -360,19 +370,22 @@ pub(crate) fn resolve_sigil_types(schema: &mut OrbitalSchema) {
                     name_knob_records(member, &named);
                 }
             }
+            })?;
         }
     }
 
     for orbital in &mut schema.orbitals {
         for trait_ref in &mut orbital.traits {
-            let TraitReference::Inline(td) = trait_ref else {
-                continue;
-            };
+            match trait_ref {
+                TraitReference::Reference { .. } => continue,
+                TraitReference::Inline(_) | TraitReference::Bound { .. } => {}
+            }
+            edit_linked(trait_ref, |td| {
             let td = Arc::make_mut(td);
             let declared = td.config.clone();
             let linked = td.linked_entity.clone();
             let Some(config) = td.config.as_mut() else {
-                continue;
+                return;
             };
             for field in config.values_mut() {
                 let Some(sigil) = parse_sigil(&field.field_type) else {
@@ -431,8 +444,10 @@ pub(crate) fn resolve_sigil_types(schema: &mut OrbitalSchema) {
                     }
                 }
             }
+            })?;
         }
     }
+    Ok(())
 }
 
 /// A `FieldDefinition` rendered as the `PayloadField` a resolved row carries.

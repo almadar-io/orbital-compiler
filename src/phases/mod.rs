@@ -346,33 +346,28 @@ fn prelower_imports(schema: &OrbitalSchema, inline: &inline::InlineConfig, sourc
 /// path does.
 fn raw_callbacks_as_lambdas(schema: &mut OrbitalSchema) {
     use orbital_core_eval::lower::raw_callbacks_as_lambdas as wrap;
-    for orbital in &mut schema.orbitals {
-        for t in &mut orbital.traits {
-            let orbital_core_base::schema::TraitReference::Inline(td) = t else {
-                continue;
-            };
-            let td = std::sync::Arc::make_mut(td);
-            td.state_machine.edit(|machine| {
-                for transition in &mut machine.transitions {
-                    transition.guard.iter_mut().for_each(wrap);
-                    transition.effects.iter_mut().flatten().for_each(wrap);
-                    transition.ensures.iter_mut().flatten().for_each(wrap);
+    orbital_core_base::schema::instantiate::edit_bodies(schema, |td| {
+        let td = std::sync::Arc::make_mut(td);
+        td.state_machine.edit(|machine| {
+            for transition in &mut machine.transitions {
+                transition.guard.iter_mut().for_each(wrap);
+                transition.effects.iter_mut().flatten().for_each(wrap);
+                transition.ensures.iter_mut().flatten().for_each(wrap);
+            }
+        });
+        for tick in td.ticks.iter_mut().flatten() {
+            tick.guard.iter_mut().for_each(wrap);
+            tick.effects.iter_mut().for_each(wrap);
+        }
+        if let Some(listens) = td.listens.as_mut() {
+            listens.edit(|listens| {
+                for listen in listens.iter_mut() {
+                    listen.guard.iter_mut().for_each(wrap);
+                    listen.key.iter_mut().for_each(wrap);
                 }
             });
-            for tick in td.ticks.iter_mut().flatten() {
-                tick.guard.iter_mut().for_each(wrap);
-                tick.effects.iter_mut().for_each(wrap);
-            }
-            if let Some(listens) = td.listens.as_mut() {
-                listens.edit(|listens| {
-                    for listen in listens.iter_mut() {
-                        listen.guard.iter_mut().for_each(wrap);
-                        listen.key.iter_mut().for_each(wrap);
-                    }
-                });
-            }
         }
-    }
+    });
 }
 
 /// The program exactly as the compiled path compiles it: lazy behaviors compiled in

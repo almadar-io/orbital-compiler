@@ -21,8 +21,7 @@ use crate::composition::{
 use std::sync::Arc;
 use crate::phases::sexpr_json::sexpr_to_json;
 use orbital_core_base::schema::{
-    Orbital, OrbitalSchema, SExpression, StateMachine, TickDefinition, TraitDefinition,
-    TraitReference, TransitionDefinition,
+    OrbitalSchema, SExpression, StateMachine, TickDefinition, TraitDefinition, TransitionDefinition,
 };
 
 // ============================================================================
@@ -50,27 +49,18 @@ pub fn compose_schema(
         return Ok(());
     }
 
-    // Walk every effect location in the schema.
-    for orbital in schema.orbitals.iter_mut() {
-        compose_orbital(orbital)?;
-    }
-
-    Ok(())
+    let mut composed = Ok(());
+    orbital_core_base::schema::instantiate::edit_bodies(schema, |trait_def| {
+        if composed.is_ok() {
+            composed = compose_trait(Arc::make_mut(trait_def));
+        }
+    });
+    composed
 }
 
 // ============================================================================
 // Walkers
 // ============================================================================
-
-fn compose_orbital(orbital: &mut Orbital) -> Result<(), ComposeError> {
-    for trait_ref in orbital.traits.iter_mut() {
-        if let TraitReference::Inline(trait_def) = trait_ref {
-            let trait_def = Arc::make_mut(trait_def);
-            compose_trait(trait_def)?;
-        }
-    }
-    Ok(())
-}
 
 fn compose_trait(trait_def: &mut TraitDefinition) -> Result<(), ComposeError> {
     let mut composed = Ok(());

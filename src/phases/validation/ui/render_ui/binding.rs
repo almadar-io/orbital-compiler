@@ -49,13 +49,14 @@ pub(super) fn validate_all_render_ui_bindings(schema: &OrbitalSchema, ctx: &mut 
             .traits
             .iter()
             .filter_map(|tr| match tr {
-                TraitReference::Inline(td) => Some(td.name.clone()),
-                _ => None,
+                TraitReference::Inline(_) | TraitReference::Bound { .. } => tr.trait_name().map(str::to_string),
+                TraitReference::Reference { .. } => None,
             })
             .collect();
 
         for (ti, trait_ref) in orbital.traits.iter().enumerate() {
-            let TraitReference::Inline(trait_def) = trait_ref else {
+            let linked_trait = trait_ref.linked();
+            let Some(trait_def) = &linked_trait else {
                 continue;
             };
 

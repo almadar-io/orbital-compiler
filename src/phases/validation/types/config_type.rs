@@ -122,8 +122,8 @@ pub fn orbital_event_names(orbital: &Orbital) -> HashSet<String> {
         .traits
         .iter()
         .filter_map(|tr| match tr {
-            TraitReference::Inline(td) => Some(td),
-            _ => None,
+            TraitReference::Inline(_) | TraitReference::Bound { .. } => tr.linked(),
+            TraitReference::Reference { .. } => None,
         })
         .flat_map(|td| {
             td.state_machine
@@ -131,6 +131,7 @@ pub fn orbital_event_names(orbital: &Orbital) -> HashSet<String> {
                 .iter()
                 .map(|t| t.event.clone())
                 .chain(td.emits.iter().flatten().map(|e| e.event.clone()))
+                .collect::<Vec<_>>()
         })
         .collect()
 }
@@ -163,7 +164,7 @@ fn validate_call_service_event_addresses(
 ) {
     for (oi, orbital) in schema.orbitals.iter().enumerate() {
         for tr in &orbital.traits {
-            let TraitReference::Inline(td) = tr else {
+            let Some(td) = tr.linked() else {
                 continue;
             };
             for (ti, transition) in td.state_machine.transitions.iter().enumerate() {
@@ -289,7 +290,7 @@ impl EventRefIndex {
         let mut inputs_by_trait: HashMap<(String, String), Vec<String>> = HashMap::new();
         for orbital in &schema.orbitals {
             for tr in &orbital.traits {
-                if let TraitReference::Inline(td) = tr {
+                if let Some(td) = tr.linked() {
                     inputs_by_trait
                         .entry((orbital.name.clone(), td.name.clone()))
                         .or_default();
@@ -712,16 +713,19 @@ pub fn validate_all_config_types(schema: &OrbitalSchema, ctx: &mut ValidationCon
         for (ti, trait_ref) in orbital.traits.iter().enumerate() {
             let path_prefix = super::trait_path(oi, &orbital.name, ti, trait_ref);
             match trait_ref {
-                TraitReference::Inline(trait_def) => {
+                TraitReference::Inline(_) | TraitReference::Bound { .. } => {
+                    let Some(trait_def) = trait_ref.linked() else {
+                        continue;
+                    };
                     if let Some(config) = &trait_def.config {
-                        let event_ctx = trait_event_ctx(trait_def);
+                        let event_ctx = trait_event_ctx(&trait_def);
                         let binding_ctx = ReferenceBindingCtx {
-                            trait_def,
+                            trait_def: &trait_def,
                             schema,
                             entity_definitions: &ctx.entity_definitions,
                             entity_names: &ctx.entity_names,
                             aliases: orbital.types.iter().chain(schema.types.iter()).collect(),
-                            payload_fields: trait_own_payload_fields(trait_def),
+                            payload_fields: trait_own_payload_fields(&trait_def),
                         };
                         for (field_name, field) in config.iter() {
                             let field_path = format!("{}.config({})", path_prefix, field_name);
@@ -772,7 +776,7 @@ pub fn validate_all_config_types(schema: &OrbitalSchema, ctx: &mut ValidationCon
                         let _ = (field_name, field_path);
                     }
                 }
-                _ => {}
+                TraitReference::Reference { .. } => {}
             }
         }
     }

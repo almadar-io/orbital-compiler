@@ -274,20 +274,15 @@ pub fn is_std_trait(name: &str) -> bool {
 /// repeated across the per-trait validators.
 pub fn inline_traits(
     schema: &OrbitalSchema,
-) -> impl Iterator<Item = (&orbital_core_base::schema::TraitDefinition, String)> {
+) -> impl Iterator<Item = (std::sync::Arc<orbital_core_base::schema::TraitDefinition>, String)> + '_ {
     use orbital_core_base::schema::TraitReference;
     schema.orbitals.iter().enumerate().flat_map(|(i, orbital)| {
-        orbital
-            .traits
-            .iter()
-            .enumerate()
-            .filter_map(move |(j, trait_ref)| match trait_ref {
-                TraitReference::Inline(trait_def) => {
-                    Some((&**trait_def, trait_path(i, &orbital.name, j, trait_ref)))
-                }
-                TraitReference::Bound { body, .. } => Some((&**body, trait_path(i, &orbital.name, j, trait_ref))),
-                TraitReference::Reference { .. } => None,
-            })
+        orbital.traits.iter().enumerate().filter_map(move |(j, trait_ref)| match trait_ref {
+            TraitReference::Inline(_) | TraitReference::Bound { .. } => trait_ref
+                .linked()
+                .map(|trait_def| (trait_def, trait_path(i, &orbital.name, j, trait_ref))),
+            TraitReference::Reference { .. } => None,
+        })
     })
 }
 
@@ -470,7 +465,7 @@ fn collect_names(schema: &OrbitalSchema, ctx: &mut ValidationContext) {
     use orbital_core_base::schema::TraitReference;
 
     // Build a map of trait name -> trait definition for looking up page traits
-    let mut trait_map: std::collections::HashMap<String, &orbital_core_base::schema::TraitDefinition> =
+    let mut trait_map: std::collections::HashMap<String, std::sync::Arc<orbital_core_base::schema::TraitDefinition>> =
         std::collections::HashMap::new();
 
     // Collect entity names, trait names, page paths, and service names from orbitals
@@ -507,12 +502,17 @@ fn collect_names(schema: &OrbitalSchema, ctx: &mut ValidationContext) {
 
         // Inline trait names and build trait map
         for trait_ref in &orbital.traits {
-            if let TraitReference::Inline(trait_def) = trait_ref {
-                ctx.trait_names.insert(trait_def.name.clone());
-                if let Some(id) = &trait_def.id {
-                    ctx.trait_ids.insert(id.clone());
+            match trait_ref {
+                TraitReference::Inline(_) | TraitReference::Bound { .. } => {
+                    if let Some(trait_def) = trait_ref.linked() {
+                        ctx.trait_names.insert(trait_def.name.clone());
+                        if let Some(id) = &trait_def.id {
+                            ctx.trait_ids.insert(id.clone());
+                        }
+                        trait_map.insert(trait_def.name.clone(), trait_def);
+                    }
                 }
-                trait_map.insert(trait_def.name.clone(), trait_def);
+                TraitReference::Reference { .. } => {}
             }
         }
 
@@ -603,7 +603,7 @@ pub(crate) fn entity_definitions_of(schema: &OrbitalSchema) -> std::collections:
 /// Collect INIT payload requirements for a page from its traits
 fn collect_page_init_payload(
     page: &orbital_core_base::schema::PageDefinition,
-    trait_map: &std::collections::HashMap<String, &orbital_core_base::schema::TraitDefinition>,
+    trait_map: &std::collections::HashMap<String, std::sync::Arc<orbital_core_base::schema::TraitDefinition>>,
 ) -> PageInitPayload {
     use orbital_core_base::schema::TraitReference;
 
@@ -613,14 +613,14 @@ fn collect_page_init_payload(
         for trait_ref in page_traits {
             // Get the trait definition (either inline or from the map)
             let trait_def = match trait_ref {
-                TraitReference::Inline(def) => Some(&**def),
+                TraitReference::Inline(def) => Some(std::sync::Arc::clone(def)),
                 TraitReference::Reference {
                     reference, binding, ..
                 } => {
                     let trait_name = reference.as_ref().or(binding.name.as_ref());
-                    trait_name.and_then(|n| trait_map.get(n).copied())
+                    trait_name.and_then(|n| trait_map.get(n).cloned())
                 }
-                TraitReference::Bound { .. } => trait_ref.trait_name().and_then(|n| trait_map.get(n).copied()),
+                TraitReference::Bound { .. } => trait_ref.trait_name().and_then(|n| trait_map.get(n).cloned()),
             };
 
             if let Some(trait_def) = trait_def {

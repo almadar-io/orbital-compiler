@@ -114,22 +114,23 @@ fn check_tab_request(
 pub(crate) fn validate_browser_calls(schema: &OrbitalSchema) -> ValidationResult {
     let mut result = ValidationResult::new();
     let inputs = orbital_core_base::external_inputs::external_inputs_of(schema);
-    for (trait_def, path) in inline_traits(schema) {
-        let orbital = schema.orbitals.iter().find(|o| {
-            o.traits.iter().any(|t| matches!(t, orbital_core_base::schema::TraitReference::Inline(td) if std::ptr::eq(&**td, trait_def)))
-        });
-        let scope = orbital_core_base::tab_call::WatchScope {
-            caller_orbital: orbital.map(|o| o.name.as_str()),
-            caller_trait: trait_def.name.as_str(),
-            inputs: &inputs,
-        };
-        visit_effects(trait_def, &path, &mut |expr, at| {
-            for op in orbital_core_base::tab::TabOp::ALL {
-                each_call_of(expr, op.name(), &mut |arr| {
-                    check_tab_request(arr, at, &scope, &mut result)
-                });
-            }
-        });
+    for (i, orbital) in schema.orbitals.iter().enumerate() {
+        for (j, trait_ref) in orbital.traits.iter().enumerate() {
+            let Some(trait_def) = trait_ref.linked() else { continue };
+            let path = crate::phases::validation::trait_path(i, &orbital.name, j, trait_ref);
+            let scope = orbital_core_base::tab_call::WatchScope {
+                caller_orbital: Some(orbital.name.as_str()),
+                caller_trait: trait_def.name.as_str(),
+                inputs: &inputs,
+            };
+            visit_effects(&trait_def, &path, &mut |expr, at| {
+                for op in orbital_core_base::tab::TabOp::ALL {
+                    each_call_of(expr, op.name(), &mut |arr| {
+                        check_tab_request(arr, at, &scope, &mut result)
+                    });
+                }
+            });
+        }
     }
     result
 }

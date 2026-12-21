@@ -7,6 +7,23 @@ use orbital_core_base::schema::{
 };
 use std::collections::{BTreeMap, HashMap};
 
+fn declares_id(tr: &TraitReference, want_id: &str) -> bool {
+    match tr {
+        TraitReference::Inline(_) | TraitReference::Bound { .. } => tr.trait_decl_id() == Some(want_id),
+        TraitReference::Reference { ref_id: Some(rid), .. } => rid == want_id,
+        TraitReference::Reference { ref_id: None, .. } => false,
+    }
+}
+
+fn declares_name(tr: &TraitReference, trait_name: &str) -> bool {
+    match tr {
+        TraitReference::Inline(_) | TraitReference::Bound { .. } => tr.trait_name() == Some(trait_name),
+        TraitReference::Reference { binding: TraitBinding { name: Some(n), .. }, .. } => n == trait_name,
+        TraitReference::Reference { reference: Some(r), .. } => r.ends_with(&format!(".{}", trait_name)),
+        TraitReference::Reference { .. } => false,
+    }
+}
+
 // ============================================================================
 // Reference Parser
 // ============================================================================
@@ -356,6 +373,23 @@ impl InlineContext {
         self.aliases.get(alias).expect("alias registered").facts.of(td)
     }
 
+    /// The trait a use of `alias`'s import stands for, with its facts: an inline trait's facts are cached by its
+    /// allocation, a bound use's trait is instantiated fresh and its facts are built uncached.
+    pub(crate) fn use_facts(
+        &self,
+        alias: &str,
+        tr: &TraitReference,
+    ) -> Option<(std::sync::Arc<orbital_core_base::schema::TraitDefinition>, std::rc::Rc<super::trait_facts::TraitFacts>)> {
+        match tr {
+            TraitReference::Inline(td) => Some((std::sync::Arc::clone(td), self.trait_facts(alias, td))),
+            TraitReference::Bound { .. } => tr.linked().map(|td| {
+                let facts = std::rc::Rc::new(super::trait_facts::TraitFacts::build_shared(&td));
+                (td, facts)
+            }),
+            TraitReference::Reference { .. } => None,
+        }
+    }
+
     pub(crate) fn get_entry(&self, alias: &str) -> Result<&AliasEntry, InlineError> {
         self.aliases
             .get(alias)
@@ -384,13 +418,7 @@ impl InlineContext {
 
         if let Some(want_id) = trait_ref_id {
             for orbital in entry.orbitals.iter() {
-                let has_trait = orbital.traits.iter().any(|tr| match tr {
-                    TraitReference::Inline(def) => def.id.as_deref() == Some(want_id),
-                    TraitReference::Reference {
-                        ref_id: Some(rid), ..
-                    } => rid == want_id,
-                    _ => false,
-                });
+                let has_trait = orbital.traits.iter().any(|tr| declares_id(tr, want_id));
                 if has_trait {
                     if let EntityRef::Inline(entity_def) = &orbital.entity {
                         return Some(entity_def.clone());
@@ -400,14 +428,7 @@ impl InlineContext {
         }
 
         for orbital in entry.orbitals.iter() {
-            let has_trait = orbital.traits.iter().any(|tr| match tr {
-                TraitReference::Inline(def) => def.name == trait_name,
-                TraitReference::Reference { binding: TraitBinding { name: Some(n), .. }, .. } => n == trait_name,
-                TraitReference::Reference {
-                    reference: Some(r), ..
-                } => r.ends_with(&format!(".{}", trait_name)),
-                _ => false,
-            });
+            let has_trait = orbital.traits.iter().any(|tr| declares_name(tr, trait_name));
             if has_trait {
                 if let EntityRef::Inline(entity_def) = &orbital.entity {
                     return Some(entity_def.clone());
@@ -445,27 +466,14 @@ impl InlineContext {
         };
         if let Some(want_id) = trait_ref_id {
             for orbital in entry.orbitals.iter() {
-                let has_trait = orbital.traits.iter().any(|tr| match tr {
-                    TraitReference::Inline(def) => def.id.as_deref() == Some(want_id),
-                    TraitReference::Reference {
-                        ref_id: Some(rid), ..
-                    } => rid == want_id,
-                    _ => false,
-                });
+                let has_trait = orbital.traits.iter().any(|tr| declares_id(tr, want_id));
                 if has_trait {
                     return collect(orbital);
                 }
             }
         }
         for orbital in entry.orbitals.iter() {
-            let has_trait = orbital.traits.iter().any(|tr| match tr {
-                TraitReference::Inline(def) => def.name == trait_name,
-                TraitReference::Reference { binding: TraitBinding { name: Some(n), .. }, .. } => n == trait_name,
-                TraitReference::Reference {
-                    reference: Some(r), ..
-                } => r.ends_with(&format!(".{}", trait_name)),
-                _ => false,
-            });
+            let has_trait = orbital.traits.iter().any(|tr| declares_name(tr, trait_name));
             if has_trait {
                 return collect(orbital);
             }
@@ -601,27 +609,14 @@ impl InlineContext {
     ) -> Option<(&'a Orbital, &'a TraitReference)> {
         if let Some(want_id) = trait_ref_id {
             for orbital in entry.orbitals.iter() {
-                let matched = orbital.traits.iter().find(|tr| match tr {
-                    TraitReference::Inline(def) => def.id.as_deref() == Some(want_id),
-                    TraitReference::Reference {
-                        ref_id: Some(rid), ..
-                    } => rid == want_id,
-                    _ => false,
-                });
+                let matched = orbital.traits.iter().find(|tr| declares_id(tr, want_id));
                 if let Some(tr) = matched {
                     return Some((orbital, tr));
                 }
             }
         }
         for orbital in entry.orbitals.iter() {
-            let matched = orbital.traits.iter().find(|tr| match tr {
-                TraitReference::Inline(def) => def.name == trait_name,
-                TraitReference::Reference { binding: TraitBinding { name: Some(n), .. }, .. } => n == trait_name,
-                TraitReference::Reference {
-                    reference: Some(r), ..
-                } => r.ends_with(&format!(".{}", trait_name)),
-                _ => false,
-            });
+            let matched = orbital.traits.iter().find(|tr| declares_name(tr, trait_name));
             if let Some(tr) = matched {
                 return Some((orbital, tr));
             }
@@ -755,7 +750,10 @@ impl InlineContext {
             orbital
                 .traits
                 .iter()
-                .any(|t| matches!(t, TraitReference::Inline(td) if td.name == name))
+                .any(|t| match t {
+                    TraitReference::Inline(_) | TraitReference::Bound { .. } => t.trait_name() == Some(name),
+                    TraitReference::Reference { .. } => false,
+                })
         };
         let home = entry
             .orbitals
@@ -890,8 +888,8 @@ impl InlineContext {
         let entry = self.get_entry(alias)?;
         let declares = |traits: &[TraitReference], wanted: &str| {
             traits.iter().find_map(|t| match t {
-                TraitReference::Inline(td) if td.name == wanted => Some(t.clone()),
-                _ => None,
+                TraitReference::Inline(_) | TraitReference::Bound { .. } => (t.trait_name() == Some(wanted)).then(|| t.clone()),
+                TraitReference::Reference { .. } => None,
             })
         };
         for orbital in entry.orbitals.iter() {
@@ -1016,11 +1014,11 @@ impl InlineContext {
             return Ok(UpstreamOrbital::Borrowed(orbital));
         }
         let mut cache = entry.qualified.borrow_mut();
-        let qualified = cache.entry(name.to_string()).or_insert_with(|| {
+        if !cache.contains_key(name) {
             let mut copy = orbital.clone();
-            local.orbital(&mut copy);
-            std::rc::Rc::new(copy)
-        });
-        Ok(UpstreamOrbital::Qualified(std::rc::Rc::clone(qualified)))
+            local.orbital(&mut copy)?;
+            cache.insert(name.to_string(), std::rc::Rc::new(copy));
+        }
+        Ok(UpstreamOrbital::Qualified(std::rc::Rc::clone(&cache[name])))
     }
 }

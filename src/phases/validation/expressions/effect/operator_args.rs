@@ -2719,7 +2719,6 @@ mod tests {
         use crate::type_infer::{is_effect, is_value_operator};
         use orbital_core_base::ir::{OirExpr, OirType};
         use orbital_core_base::schema::SExpression;
-        use orbital_core_base::schema::TraitReference;
         use std::collections::BTreeMap;
         use std::collections::HashMap;
 
@@ -2857,7 +2856,8 @@ mod tests {
             let declared = orbital_core_eval::type_scope::declared_types::DeclaredTypes::new(schema);
             for orbital in &schema.orbitals {
                 for trait_ref in &orbital.traits {
-                    let TraitReference::Inline(trait_def) = trait_ref else {
+                    let linked_trait = trait_ref.linked();
+                    let Some(trait_def) = &linked_trait else {
                         continue;
                     };
                     let scopes = crate::phases::validation::effect::TraitScopes::with_declared(

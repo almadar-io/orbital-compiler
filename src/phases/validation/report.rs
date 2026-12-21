@@ -390,8 +390,8 @@ impl ProgramShape {
                 o.traits
                     .iter()
                     .map(|t| match t {
-                        TraitReference::Inline(td) => td.linked_entity.clone(),
-                        _ => None,
+                        TraitReference::Inline(_) | TraitReference::Bound { .. } => t.linked().and_then(|td| td.linked_entity.clone()),
+                        TraitReference::Reference { .. } => None,
                     })
                     .collect()
             })
@@ -740,8 +740,8 @@ fn effect_knob_notes(
     for (orbital_name, trait_name, read) in reads {
         let Some((i, orbital)) = schema.orbitals.iter().enumerate().find(|(_, o)| o.name == orbital_name) else { continue };
         let Some((j, def)) = orbital.traits.iter().enumerate().find_map(|(j, t)| match t {
-            TraitReference::Inline(def) if def.name == trait_name => Some((j, def)),
-            _ => None,
+            TraitReference::Inline(_) | TraitReference::Bound { .. } => t.linked().filter(|def| def.name == trait_name).map(|def| (j, def)),
+            TraitReference::Reference { .. } => None,
         }) else {
             continue;
         };
@@ -797,7 +797,7 @@ fn undeclared_entity_knobs(schema: &OrbitalSchema) -> Vec<UnboundEntityKnob> {
     let mut found = Vec::new();
     for (i, orbital) in schema.orbitals.iter().enumerate() {
         for (j, tr) in orbital.traits.iter().enumerate() {
-            let TraitReference::Inline(def) = tr else { continue };
+            let Some(def) = tr.linked() else { continue };
             for (knob, field) in def.config.iter().flatten() {
                 if field.field_type != "entity" {
                     continue;

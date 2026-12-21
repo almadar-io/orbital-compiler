@@ -20,7 +20,7 @@ pub fn validate_all_sexprs(schema: &OrbitalSchema, ctx: &mut ValidationContext) 
     // Validate in orbital inline traits
     // Note: Traits are now only defined inline within orbitals, not at schema level.
     for (trait_def, path) in super::super::inline_traits(schema) {
-        let result = validate_trait_sexprs(trait_def, &path, &ctx.entity_names);
+        let result = validate_trait_sexprs(&trait_def, &path, &ctx.entity_names);
         ctx.merge(result);
     }
 

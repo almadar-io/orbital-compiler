@@ -23,7 +23,9 @@
 //! the retired shared rows are dropped. A document with no shared event ids
 //! passes through byte-identical.
 
+use super::InlineError;
 use orbital_core_base::identity::{derive_id, IdKind, LedgerEntry, LedgerOwner};
+use orbital_core_base::schema::instantiate::edit_linked;
 use std::sync::Arc;
 use orbital_core_base::schema::{
     Orbital, OrbitalSchema, PageRef, SExpression, TraitDefinition, TraitReference,
@@ -32,19 +34,19 @@ use std::collections::{HashMap, HashSet};
 
 /// Entry point: uniquify shared declared event ids across every orbital, then
 /// reconcile the schema ledger (derived rows in, retired rows out).
-pub(super) fn uniquify_instance_event_ids(schema: &mut OrbitalSchema) {
+pub(super) fn uniquify_instance_event_ids(schema: &mut OrbitalSchema) -> Result<(), InlineError> {
     let mut derived_rows: Vec<DerivedRow> = Vec::new();
     let mut retired_ids: HashSet<String> = HashSet::new();
 
     for orbital in schema.orbitals.iter_mut() {
-        uniquify_orbital(orbital, &mut derived_rows, &mut retired_ids);
+        uniquify_orbital(orbital, &mut derived_rows, &mut retired_ids)?;
     }
 
     if derived_rows.is_empty() {
-        return;
+        return Ok(());
     }
     let Some(ledger) = schema.ledger.as_mut() else {
-        return;
+        return Ok(());
     };
     for row in derived_rows {
         let (baked_name, owner) = match ledger.entries.get(&row.old_id) {
@@ -68,7 +70,7 @@ pub(super) fn uniquify_instance_event_ids(schema: &mut OrbitalSchema) {
     // id another orbital's instance still declares keeps its row.
     let mut still_declared: HashSet<String> = HashSet::new();
     for orbital in schema.orbitals.iter() {
-        for_each_inline_trait(orbital, &mut |td| {
+        for_each_linked_trait(orbital, &mut |td| {
             declared_event_ids(td, &mut |id| {
                 still_declared.insert(id.to_string());
             });
@@ -79,6 +81,7 @@ pub(super) fn uniquify_instance_event_ids(schema: &mut OrbitalSchema) {
             ledger.entries.remove(&id);
         }
     }
+    Ok(())
 }
 
 /// One derived per-instance event id, pending its ledger row.
@@ -117,11 +120,20 @@ fn declared_event_ids(td: &TraitDefinition, out: &mut impl FnMut(&str)) {
     }
 }
 
-pub(super) fn for_each_inline_trait<'a>(orbital: &'a Orbital, f: &mut impl FnMut(&'a TraitDefinition)) {
-    for tr in &orbital.traits {
-        if let TraitReference::Inline(td) = tr {
-            f(td);
+pub(super) fn for_each_linked_trait(orbital: &Orbital, f: &mut impl FnMut(&TraitDefinition)) {
+    fn visit(tr: &TraitReference, f: &mut impl FnMut(&TraitDefinition)) {
+        match tr {
+            TraitReference::Inline(td) => f(td),
+            TraitReference::Bound { .. } => {
+                if let Some(td) = tr.linked() {
+                    f(&td);
+                }
+            }
+            TraitReference::Reference { .. } => {}
         }
+    }
+    for tr in &orbital.traits {
+        visit(tr, f);
     }
     for page in orbital.pages.iter().flatten() {
         let traits = match page {
@@ -130,16 +142,17 @@ pub(super) fn for_each_inline_trait<'a>(orbital: &'a Orbital, f: &mut impl FnMut
             PageRef::Reference(_) => None,
         };
         for tr in traits.into_iter().flatten() {
-            if let TraitReference::Inline(td) = tr {
-                f(td);
-            }
+            visit(tr, f);
         }
     }
 }
 
-pub(super) fn for_each_trait_ref_mut(orbital: &mut Orbital, f: &mut impl FnMut(&mut TraitReference)) {
+pub(super) fn for_each_trait_ref_mut(
+    orbital: &mut Orbital,
+    f: &mut impl FnMut(&mut TraitReference) -> Result<(), InlineError>,
+) -> Result<(), InlineError> {
     for tr in orbital.traits.iter_mut() {
-        f(tr);
+        f(tr)?;
     }
     for page in orbital.pages.iter_mut().flatten() {
         let traits = match page {
@@ -148,21 +161,22 @@ pub(super) fn for_each_trait_ref_mut(orbital: &mut Orbital, f: &mut impl FnMut(&
             PageRef::Reference(_) => None,
         };
         for tr in traits.into_iter().flatten() {
-            f(tr);
+            f(tr)?;
         }
     }
+    Ok(())
 }
 
 fn uniquify_orbital(
     orbital: &mut Orbital,
     derived_rows: &mut Vec<DerivedRow>,
     retired_ids: &mut HashSet<String>,
-) {
+) -> Result<(), InlineError> {
     // Pass 1 — ownership census. An id is shared when two DIFFERENT owners
     // declare it; the same instance carried twice (own trait + its page copy,
     // same decl id) is one owner, not a collision.
     let mut owners: HashMap<String, HashSet<String>> = HashMap::new();
-    for_each_inline_trait(orbital, &mut |td| {
+    for_each_linked_trait(orbital, &mut |td| {
         let key = owner_key(td).to_string();
         declared_event_ids(td, &mut |id| {
             owners
@@ -177,7 +191,7 @@ fn uniquify_orbital(
         .map(|(id, _)| id)
         .collect();
     if colliding.is_empty() {
-        return;
+        return Ok(());
     }
     let colliding: HashSet<String> = colliding.into_iter().cloned().collect();
 
@@ -185,13 +199,26 @@ fn uniquify_orbital(
     // pure function of (old id, owner key), so the page copy of an instance
     // lands on the same derived id as the instance itself.
     let mut rows_by_new: HashMap<String, DerivedRow> = HashMap::new();
-    for_each_trait_ref_mut(orbital, &mut |tr| {
-        let TraitReference::Inline(td) = tr else {
-            return;
-        };
-        let td = Arc::make_mut(td);
-        let disc = owner_key(td).to_string();
+    for_each_trait_ref_mut(orbital, &mut |tr| match tr {
+        TraitReference::Inline(_) | TraitReference::Bound { .. } => {
+            edit_linked(tr, |td| rederive_instance_ids(td, &colliding, &mut rows_by_new))?;
+            Ok(())
+        }
+        TraitReference::Reference { .. } => Ok(()),
+    })?;
+    derived_rows.extend(rows_by_new.into_values());
+    retired_ids.extend(colliding.iter().cloned());
+    reresolve_retired_ids(orbital, &colliding)
+}
+
+fn rederive_instance_ids(
+    td: &mut Arc<TraitDefinition>,
+    colliding: &HashSet<String>,
+    rows_by_new: &mut HashMap<String, DerivedRow>,
+) {
+    {
         let mut subs: orbital_core_base::collections::IndexMap<String, String> = orbital_core_base::collections::IndexMap::default();
+        let disc = owner_key(td).to_string();
         declared_event_ids(td, &mut |id| {
             if colliding.contains(id) && !subs.contains_key(id) {
                 subs.insert(id.to_string(), derive_id(id, &disc));
@@ -200,6 +227,7 @@ fn uniquify_orbital(
         if subs.is_empty() {
             return;
         }
+        let td = Arc::make_mut(td);
         // Current key per rewritten id, for the ledger row (emits fill in ids
         // the event list doesn't carry).
         let mut key_of: orbital_core_base::collections::IndexMap<String, String> = orbital_core_base::collections::IndexMap::default();
@@ -251,16 +279,16 @@ fn uniquify_orbital(
                 swap_id(&mut cf.ref_id, &subs);
             }
         }
-    });
-    derived_rows.extend(rows_by_new.into_values());
-    retired_ids.extend(colliding.iter().cloned());
+    }
+}
 
+fn reresolve_retired_ids(orbital: &mut Orbital, colliding: &HashSet<String>) -> Result<(), InlineError> {
     // Pass 3 — the retired shared ids no longer name any node. Re-resolve every
     // position still holding one by its sibling NAME against the post-hygiene
     // declarations (first declaration wins, `events_any` semantics); a key that
     // resolves nowhere clears to None (the best-effort contract).
     let mut key_to_id: orbital_core_base::collections::IndexMap<String, String> = orbital_core_base::collections::IndexMap::default();
-    for_each_inline_trait(orbital, &mut |td| {
+    for_each_linked_trait(orbital, &mut |td| {
         for ev in td.state_machine.events.iter().flatten() {
             if let Some(id) = &ev.id {
                 key_to_id
@@ -277,28 +305,43 @@ fn uniquify_orbital(
         }
     });
     for_each_trait_ref_mut(orbital, &mut |tr| match tr {
-        TraitReference::Inline(td) => {
-            let td = Arc::make_mut(td);
-            if let Some(listens) = td.listens.as_mut() {
-                listens.edit(|listens| {
-                    for l in listens.iter_mut() {
-                        reresolve(&mut l.event_id, Some(l.event.as_str()), &colliding, &key_to_id);
-                        reresolve(
-                            &mut l.triggers_id,
-                            l.triggers.as_deref(),
-                            &colliding,
-                            &key_to_id,
-                        );
-                    }
-                });
-            }
-            reresolve_config(td.config.as_mut(), &colliding, &key_to_id);
+        TraitReference::Inline(_) | TraitReference::Bound { .. } => {
+            edit_linked(tr, |td| {
+                if !holds_retired_id(td, colliding) {
+                    return;
+                }
+                let td = Arc::make_mut(td);
+                if let Some(listens) = td.listens.as_mut() {
+                    listens.edit(|listens| {
+                        for l in listens.iter_mut() {
+                            reresolve(&mut l.event_id, Some(l.event.as_str()), colliding, &key_to_id);
+                            reresolve(&mut l.triggers_id, l.triggers.as_deref(), colliding, &key_to_id);
+                        }
+                    });
+                }
+                reresolve_config(td.config.as_mut(), colliding, &key_to_id);
+            })?;
+            Ok(())
         }
         TraitReference::Reference { binding, .. } => {
-            reresolve_config(binding.config.as_mut(), &colliding, &key_to_id);
+            reresolve_config(binding.config.as_mut(), colliding, &key_to_id);
+            Ok(())
         }
-        TraitReference::Bound { .. } => {}
-    });
+    })
+}
+
+fn holds_retired_id(td: &TraitDefinition, retired: &HashSet<String>) -> bool {
+    let in_listens = td
+        .listens
+        .iter()
+        .flatten()
+        .any(|l| [&l.event_id, &l.triggers_id].into_iter().flatten().any(|id| retired.contains(id.id())));
+    in_listens
+        || td
+            .config
+            .iter()
+            .flatten()
+            .any(|(_, cf)| cf.field_type == "event" && cf.ref_id.as_ref().is_some_and(|id| retired.contains(id.id())))
 }
 
 pub(super) trait IdSlot: Sized {
@@ -443,7 +486,7 @@ mod tests {
             }]
         }));
         let mut s = schema(v);
-        uniquify_instance_event_ids(&mut s);
+        uniquify_instance_event_ids(&mut s).unwrap();
         let entries = &s.ledger.as_ref().unwrap().entries;
         assert!(
             entries.contains_key("evt_shared"),
@@ -461,7 +504,7 @@ mod tests {
     #[test]
     fn control_a_shared_id_declared_nowhere_after_hygiene_is_retired() {
         let mut s = schema(two_instance_json());
-        uniquify_instance_event_ids(&mut s);
+        uniquify_instance_event_ids(&mut s).unwrap();
         assert!(!s
             .ledger
             .as_ref()
@@ -473,7 +516,7 @@ mod tests {
     #[test]
     fn shared_event_id_is_rederived_per_owner_consistently() {
         let mut s = schema(two_instance_json());
-        uniquify_instance_event_ids(&mut s);
+        uniquify_instance_event_ids(&mut s).unwrap();
         let a = inline_at(&s, 0);
         let b = inline_at(&s, 1);
         let a_id = a.state_machine.events.as_ref().unwrap()[0]
@@ -507,7 +550,7 @@ mod tests {
         }
         // Deterministic: same input, same output.
         let mut again = schema(two_instance_json());
-        uniquify_instance_event_ids(&mut again);
+        uniquify_instance_event_ids(&mut again).unwrap();
         assert_eq!(
             inline_at(&again, 0).state_machine.events.as_ref().unwrap()[0].id,
             Some(a_id)
@@ -517,7 +560,7 @@ mod tests {
     #[test]
     fn ledger_gets_per_instance_rows_and_drops_the_retired_one() {
         let mut s = schema(two_instance_json());
-        uniquify_instance_event_ids(&mut s);
+        uniquify_instance_event_ids(&mut s).unwrap();
         let ledger = s.ledger.as_ref().unwrap();
         assert!(
             !ledger.entries.contains_key("evt_shared"),
@@ -555,7 +598,7 @@ mod tests {
                 }
             }));
         let mut s = schema(v);
-        uniquify_instance_event_ids(&mut s);
+        uniquify_instance_event_ids(&mut s).unwrap();
         let watcher = inline_at(&s, 2);
         let detail_id = inline_at(&s, 1).state_machine.events.as_ref().unwrap()[0]
             .id
@@ -578,7 +621,7 @@ mod tests {
         v["orbitals"][0]["traits"][1] = from_json_str(&s2).unwrap();
         let mut s = schema(v.clone());
         let before = serde_json::to_value(&s).unwrap();
-        uniquify_instance_event_ids(&mut s);
+        uniquify_instance_event_ids(&mut s).unwrap();
         assert_eq!(serde_json::to_value(&s).unwrap(), before);
     }
 }

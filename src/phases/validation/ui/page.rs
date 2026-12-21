@@ -6,7 +6,7 @@
 use super::effect::{expr_return_incompatible_in_ctx, BindingTypes, ExprReturnCtx};
 use super::{ErrorCode, ValidationContext, ValidationError, ValidationResult};
 use orbital_core_base::protocols;
-use orbital_core_base::schema::{OrbitalSchema, PageDefinition, SExpression, TraitReference};
+use orbital_core_base::schema::{OrbitalSchema, PageDefinition, SExpression};
 use std::collections::{HashMap, HashSet};
 
 /// Validate all pages in a schema
@@ -138,7 +138,7 @@ fn collect_reachability_signals(schema: &OrbitalSchema) -> ReachabilitySignals {
 
     for orbital in &schema.orbitals {
         for trait_ref in &orbital.traits {
-            let TraitReference::Inline(td) = trait_ref else {
+            let Some(td) = trait_ref.linked() else {
                 continue;
             };
             if let Some(config) = &td.config {
@@ -215,7 +215,7 @@ fn schema_uses_pages_sigil(schema: &OrbitalSchema) -> bool {
         || schema.orbitals.iter().any(|orbital| {
             config_uses(orbital.config.as_ref())
                 || orbital.traits.iter().any(|tr| {
-                    let TraitReference::Inline(td) = tr else {
+                    let Some(td) = tr.linked() else {
                         return false;
                     };
                     config_uses(td.config.as_ref())

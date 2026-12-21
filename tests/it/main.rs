@@ -1,4 +1,5 @@
 mod atomic_propagation;
+mod bound_pass_commutes;
 mod browser_services_stamp;
 mod colliding_auxiliary_drop;
 mod composed_trait_own_event_address;

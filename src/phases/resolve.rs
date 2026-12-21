@@ -12,7 +12,13 @@ use orbital_core_base::ir::{
 };
 use orbital_core_base::schema::{
     EntityDefinition, EntityRef, FieldDefinition, OrbitalSchema,
-    PageDefinition, PageRef, SExpression, SectionDefinition, ServiceRef, StringOrArray, ThemeRef,
+    PageDefinition, PageRef, SExpression, SectionDefinition, ServiceRef, S            .find_map(|tr| match tr {
+                TraitReference::Inline(td) if td.id.as_deref() == Some(id) => Some(td.name.as_str()),
+                TraitReference::Bound { body, binding } if binding.id.as_deref().or(body.id.as_deref()) == Some(id) => {
+                    Some(binding.name.as_deref().unwrap_or(&body.name))
+                }
+                TraitReference::Inline(_) | TraitReference::Bound { .. } | TraitReference::Reference { .. } => None,
+            })ingOrArray, ThemeRef,
     TraitDefinition, TraitReference, TransitionDefinition,
 };
 use orbital_core_eval::lower::{ExprLowerer, LowerError};
@@ -262,8 +268,8 @@ impl<'a> Resolver<'a> {
             // never cross an orbital boundary.
             let embed_graph = EmbedGraph::build(&orbital.traits);
             for trait_ref in &orbital.traits {
-                if let TraitReference::Inline(trait_def) = trait_ref {
-                    let mut resolved = self.resolve_trait(trait_def)?;
+                if let Some(trait_def) = trait_ref.linked() {
+                    let mut resolved = self.resolve_trait(&trait_def)?;
                     self.stamp_entity_fields(orbital, &mut resolved)?;
                     resolved.orbital_name = orbital.name.clone();
                     for ev in &mut resolved.events {
@@ -1066,7 +1072,10 @@ impl<'a> Resolver<'a> {
                 TraitReference::Inline(td) if td.id.as_deref() == Some(id) => {
                     Some(td.name.as_str())
                 }
-                _ => None,
+                TraitReference::Bound { body, binding } if binding.id.as_deref().or(body.id.as_deref()) == Some(id) => {
+                    Some(binding.name.as_deref().unwrap_or(&body.name))
+                }
+                TraitReference::Inline(_) | TraitReference::Bound { .. } | TraitReference::Reference { .. } => None,
             })
     }
 

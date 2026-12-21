@@ -9,7 +9,7 @@ use orbital_core_eval::type_scope::declared_types::DeclaredTypes;
 use orbital_core_base::ir::types::{DeclaredShape, OirType, ShapeError};
 use orbital_core_base::schema::types::PayloadField;
 use orbital_core_base::schema::{
-    EntityDefinition, OrbitalSchema, RewriteVisit, SExpression, TraitDefinition, TraitReference,
+    EntityDefinition, OrbitalSchema, RewriteVisit, SExpression, TraitDefinition,
 };
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -58,7 +58,8 @@ pub fn record_declared_shapes(schema: &mut OrbitalSchema) -> Result<(), ShapeErr
             let mut aliases = view.types.clone().unwrap_or_default();
             aliases.extend(orbital.types.clone().unwrap_or_default());
             for (j, trait_ref) in orbital.traits.iter().enumerate() {
-                let TraitReference::Inline(trait_def) = trait_ref else {
+                let linked_trait = trait_ref.linked();
+                let Some(trait_def) = &linked_trait else {
                     continue;
                 };
                 let key = Arc::as_ptr(trait_def) as usize;
@@ -156,30 +157,28 @@ pub fn record_declared_shapes(schema: &mut OrbitalSchema) -> Result<(), ShapeErr
         recorded
     };
     for shapes in recorded {
-        let TraitReference::Inline(target) =
-            &mut schema.orbitals[shapes.orbital].traits[shapes.trait_at]
-        else {
-            continue;
-        };
-        let target = Arc::make_mut(target);
-        for (k, guard, effects) in shapes.transitions {
-            let out = &mut target.state_machine.transitions[k];
-            if guard.is_some() {
-                out.guard = guard;
+        orbital_core_base::schema::instantiate::edit_linked(&mut schema.orbitals[shapes.orbital].traits[shapes.trait_at], |target| {
+            let target = Arc::make_mut(target);
+            for (k, guard, effects) in shapes.transitions {
+                let out = &mut target.state_machine.transitions[k];
+                if guard.is_some() {
+                    out.guard = guard;
+                }
+                if effects.is_some() {
+                    out.effects = effects;
+                }
             }
-            if effects.is_some() {
-                out.effects = effects;
+            for (k, guard, effects) in shapes.ticks {
+                let Some(out_ticks) = target.ticks.as_mut() else {
+                    continue;
+                };
+                if guard.is_some() {
+                    out_ticks[k].guard = guard;
+                }
+                out_ticks[k].effects = effects;
             }
-        }
-        for (k, guard, effects) in shapes.ticks {
-            let Some(out_ticks) = target.ticks.as_mut() else {
-                continue;
-            };
-            if guard.is_some() {
-                out_ticks[k].guard = guard;
-            }
-            out_ticks[k].effects = effects;
-        }
+        })
+        .expect("a trait whose shapes were recorded instantiates");
     }
     Ok(())
 }
@@ -290,6 +289,7 @@ pub(crate) fn needs_declaration(ty: &OirType) -> bool {
 mod tests {
     use orbital_core_base::json_value::{from_json_str, from_json_value};
     use super::*;
+    use orbital_core_base::schema::TraitReference;
     use serde_json::json;
 
     fn program(via: serde_json::Value, effect: serde_json::Value) -> OrbitalSchema {

@@ -33,15 +33,16 @@ use std::collections::{BTreeMap, HashMap};
 pub type AwaitRenderMap = HashMap<(String, usize), Vec<AwaitRender>>;
 
 pub fn predict_await_renders(schema: &OrbitalSchema) -> AwaitRenderMap {
-    let traits: Vec<&TraitDefinition> = schema
+    let linked: Vec<std::sync::Arc<TraitDefinition>> = schema
         .orbitals
         .iter()
         .flat_map(|o| o.traits.iter())
         .filter_map(|t| match t {
-            TraitReference::Inline(def) => Some(&**def),
-            _ => None,
+            TraitReference::Inline(_) | TraitReference::Bound { .. } => t.linked(),
+            TraitReference::Reference { .. } => None,
         })
         .collect();
+    let traits: Vec<&TraitDefinition> = linked.iter().map(|def| &**def).collect();
 
     let residence =
         orbital_core_base::runs_on::Residence::of_entities(schema.orbitals.iter().flat_map(|o| {
@@ -454,19 +455,19 @@ pub fn set_await_renders(schema: &mut OrbitalSchema) {
     }
     for orbital in &mut schema.orbitals {
         for reference in &mut orbital.traits {
-            let TraitReference::Inline(def) = reference else {
-                continue;
-            };
-            if !predictions.keys().any(|(name, _)| *name == def.name) {
-                continue;
-            }
-            let def = std::sync::Arc::make_mut(def);
-            let name = def.name.clone();
-            for (idx, transition) in def.state_machine.transitions.iter_mut().enumerate() {
-                if let Some(renders) = predictions.get(&(name.clone(), idx)) {
-                    transition.await_render = Some(renders.clone());
+            orbital_core_base::schema::instantiate::edit_linked(reference, |def| {
+                if !predictions.keys().any(|(name, _)| *name == def.name) {
+                    return;
                 }
-            }
+                let def = std::sync::Arc::make_mut(def);
+                let name = def.name.clone();
+                for (idx, transition) in def.state_machine.transitions.iter_mut().enumerate() {
+                    if let Some(renders) = predictions.get(&(name.clone(), idx)) {
+                        transition.await_render = Some(renders.clone());
+                    }
+                }
+            })
+            .expect("a bound trait instantiates");
         }
     }
 }

@@ -13,9 +13,10 @@ use std::sync::Arc;
 use crate::loader::{ExternalOrbitalLoader, ImportChain};
 use orbital_core_base::value::Value;
 use orbital_core_base::schema::behavior_value::{is_behavior_specifier, OrbitalValueRef, TraitValueRef};
+use orbital_core_base::schema::instantiate::edit_linked;
 use orbital_core_base::schema::quote::UNQUOTE_HEAD;
 use orbital_core_base::schema::{
-    EntityRef, FieldDefinition, FieldType, OrbitalSchema, SExpression, TraitReference,
+    EntityRef, FieldDefinition, FieldType, OrbitalSchema, SExpression, TraitDefinition, TraitReference,
 };
 use std::collections::HashMap;
 use std::path::Path;
@@ -74,32 +75,10 @@ pub(crate) fn resolve_trait_value_refs(
         }
         for tref in &mut orbital.traits {
             match tref {
-                TraitReference::Inline(td) => {
-                    let td = Arc::make_mut(td);
-                    let tbase = format!("{base}.traits[{}]", td.name);
-                    for (i, tr) in td.state_machine.transitions.iter_mut().enumerate() {
-                        let p = format!("{tbase}.stateMachine.transitions[{i}]");
-                        if let Some(g) = tr.guard.as_mut() {
-                            pass.expr(g, &format!("{p}.guard"))?;
-                        }
-                        for (j, e) in tr.effects.iter_mut().flatten().enumerate() {
-                            pass.expr(e, &format!("{p}.effects[{j}]"))?;
-                        }
-                    }
-                    for (i, tick) in td.ticks.iter_mut().flatten().enumerate() {
-                        let p = format!("{tbase}.ticks[{i}]");
-                        if let Some(g) = tick.guard.as_mut() {
-                            pass.expr(g, &format!("{p}.guard"))?;
-                        }
-                        for (j, e) in tick.effects.iter_mut().enumerate() {
-                            pass.expr(e, &format!("{p}.effects[{j}]"))?;
-                        }
-                    }
-                    for (k, cf) in td.config.iter_mut().flatten() {
-                        if let Some(d) = cf.default.as_mut() {
-                            pass.expr(d, &format!("{tbase}.config.{k}.default"))?;
-                        }
-                    }
+                TraitReference::Inline(_) | TraitReference::Bound { .. } => {
+                    let mut outcome = Ok(());
+                    edit_linked(tref, |td| outcome = pass.trait_body(&base, Arc::make_mut(td)))?;
+                    outcome?;
                 }
                 TraitReference::Reference {
                     binding,
@@ -117,7 +96,6 @@ pub(crate) fn resolve_trait_value_refs(
                         }
                     }
                 }
-                TraitReference::Bound { .. } => {}
             }
         }
     }
@@ -125,6 +103,33 @@ pub(crate) fn resolve_trait_value_refs(
 }
 
 impl Pass<'_> {
+    fn trait_body(&mut self, base: &str, td: &mut TraitDefinition) -> Result<(), InlineError> {
+        let tbase = format!("{base}.traits[{}]", td.name);
+        for (i, tr) in td.state_machine.transitions.iter_mut().enumerate() {
+            let p = format!("{tbase}.stateMachine.transitions[{i}]");
+            if let Some(g) = tr.guard.as_mut() {
+                self.expr(g, &format!("{p}.guard"))?;
+            }
+            for (j, e) in tr.effects.iter_mut().flatten().enumerate() {
+                self.expr(e, &format!("{p}.effects[{j}]"))?;
+            }
+        }
+        for (i, tick) in td.ticks.iter_mut().flatten().enumerate() {
+            let p = format!("{tbase}.ticks[{i}]");
+            if let Some(g) = tick.guard.as_mut() {
+                self.expr(g, &format!("{p}.guard"))?;
+            }
+            for (j, e) in tick.effects.iter_mut().enumerate() {
+                self.expr(e, &format!("{p}.effects[{j}]"))?;
+            }
+        }
+        for (k, cf) in td.config.iter_mut().flatten() {
+            if let Some(d) = cf.default.as_mut() {
+                self.expr(d, &format!("{tbase}.config.{k}.default"))?;
+            }
+        }
+        Ok(())
+    }
     fn field(&mut self, f: &mut FieldDefinition, path: &str) -> Result<(), InlineError> {
         let here = format!("{path}.fields[{}]", f.name.clone().unwrap_or_default());
         if let Some(d) = f.default.as_mut() {

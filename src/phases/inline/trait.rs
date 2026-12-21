@@ -11,7 +11,7 @@ use orbital_core_base::schema::override_fold::{
     resolve_config_ref_emit_names,
 };
 use orbital_core_base::schema::instantiate::{
-    resolve_event_scope_renames, rewrite_entity_field_paths, rewrite_entity_ref_ids,
+    edit_linked, resolve_event_scope_renames, rewrite_entity_field_paths, rewrite_entity_ref_ids,
     rewrite_entity_typed_config_values, rewrite_identifiers, rewrite_payload_entity_refs,
     rewrite_persist_data_keys, rewrite_trait_embed_tokens, rewrite_trait_event_fields,
 };
@@ -830,7 +830,7 @@ fn finalize_payload_type_conditionals(trait_def: &mut TraitDefinition) -> bool {
 /// be, and so it runs after every trait's own inline (hence its own
 /// `apply_payload_type_conditionals` pass) has landed — this IS the point
 /// that finalizes and clears every trait's `type_when`, gated trait or not.
-pub(crate) fn rewrite_narrowed_number_display_writes(schema: &mut OrbitalSchema) {
+pub(crate) fn rewrite_narrowed_number_display_writes(schema: &mut OrbitalSchema) -> Result<(), InlineError> {
     let mut entities: HashMap<String, orbital_core_base::value::Shared<Vec<orbital_core_base::schema::FieldDefinition>>> =
         HashMap::new();
     for orbital in &schema.orbitals {
@@ -848,21 +848,22 @@ pub(crate) fn rewrite_narrowed_number_display_writes(schema: &mut OrbitalSchema)
 
     for orbital in &mut schema.orbitals {
         for trait_ref in &mut orbital.traits {
-            let TraitReference::Inline(trait_def) = trait_ref else {
+            if let TraitReference::Reference { .. } = trait_ref {
                 continue;
-            };
+            }
+            edit_linked(trait_ref, |trait_def| {
             let trait_def = Arc::make_mut(trait_def);
             // Always finalize (clear) `type_when` — the wrap below is an
             // ADDITIONAL step gated on the return value, not a precondition
             // for clearing.
             if !finalize_payload_type_conditionals(trait_def) {
-                continue;
+                return;
             }
             let Some(linked) = trait_def.linked_entity.clone() else {
-                continue;
+                return;
             };
             let Some(fields) = entities.get(&linked) else {
-                continue;
+                return;
             };
             let string_fields: HashSet<String> = fields
                 .iter()
@@ -870,7 +871,7 @@ pub(crate) fn rewrite_narrowed_number_display_writes(schema: &mut OrbitalSchema)
                 .filter_map(|f| f.name.clone())
                 .collect();
             if string_fields.is_empty() {
-                continue;
+                return;
             }
             for transition in trait_def.state_machine.transitions.iter_mut() {
                 if let Some(effects) = transition.effects.as_mut() {
@@ -879,8 +880,10 @@ pub(crate) fn rewrite_narrowed_number_display_writes(schema: &mut OrbitalSchema)
                     }
                 }
             }
+            })?;
         }
     }
+    Ok(())
 }
 
 /// `(set @entity.<f> ?value)` (or `@payload.value`) → `(set @entity.<f>
@@ -965,32 +968,29 @@ pub(super) fn forwarded_sibling_config(
     orbital_config: Option<&orbital_core_base::collections::IndexMap<String, ConfigField>>,
     schema_config: Option<&orbital_core_base::collections::IndexMap<String, ConfigField>>,
 ) -> Option<orbital_core_base::collections::IndexMap<String, ConfigField>> {
-    let declared_config_of =
-        |name: &str| -> Option<&orbital_core_base::collections::IndexMap<String, ConfigField>> {
-            result.iter().find_map(|tr| match tr {
-                TraitReference::Inline(td) if td.name == name => td.config.as_ref(),
-                _ => None,
-            })
-        };
+    let declared_trait_of =
+        |name: &str| -> Option<Arc<TraitDefinition>> { result.iter().find_map(|tr| tr.linked().filter(|td| td.name == name)) };
     // Innermost-first: `parent_name` itself, then its own parent (via
     // `parent_of`), and so on out to the top-level trait. Bounded by
     // `result.len()` (the chain can never be longer than the traits
     // materialised so far) with a `visited` guard — defensive, `parent_of`
     // is acyclic by construction (each entry is recorded exactly once, at
     // the pull that resolves that final name).
-    let mut chain: Vec<&orbital_core_base::collections::IndexMap<String, ConfigField>> = Vec::new();
+    let mut held: Vec<Arc<TraitDefinition>> = Vec::new();
     let mut visited: HashSet<String> = HashSet::new();
     let mut current = parent_name.map(|s| s.to_string());
     let bound = result.len().max(1);
     while let Some(name) = current {
-        if chain.len() >= bound || !visited.insert(name.clone()) {
+        if held.len() >= bound || !visited.insert(name.clone()) {
             break;
         }
-        if let Some(cfg) = declared_config_of(&name) {
-            chain.push(cfg);
+        if let Some(td) = declared_trait_of(&name).filter(|td| td.config.is_some()) {
+            held.push(td);
         }
         current = parent_of.get(&name).cloned();
     }
+    let chain: Vec<&orbital_core_base::collections::IndexMap<String, ConfigField>> =
+        held.iter().filter_map(|td| td.config.as_ref()).collect();
     forwarded_sibling_config_from(
         sibling.config.as_ref(),
         &chain,
@@ -1413,7 +1413,7 @@ pub(crate) fn sibling_trait_refs_of(
                     continue;
                 }
                 for candidate in &orbital.traits {
-                    let TraitReference::Inline(candidate) = candidate else {
+                    let Some(candidate) = candidate.linked() else {
                         continue;
                     };
                     let listens = candidate
@@ -1518,10 +1518,7 @@ fn inherit_embedder_dispatch(
     if child.dispatch.is_some() {
         return;
     }
-    child.dispatch = traits.iter().find_map(|tr| match tr {
-        TraitReference::Inline(td) if td.name == embedder => td.dispatch,
-        _ => None,
-    });
+    child.dispatch = traits.iter().find_map(|tr| tr.linked().filter(|td| td.name == embedder).and_then(|td| td.dispatch));
 }
 
 /// `(alias, entity)` pairs an explicit ref of the alias stays bound to. A sibling ref that rebinds such an
@@ -1720,7 +1717,7 @@ pub(crate) fn inline_traits(
         let Ok(ParsedReference::Trait { alias, name }) = parse_reference(ref_str) else {
             continue;
         };
-        let Ok(TraitReference::Inline(atom_def)) = ctx.get_trait(&alias, &name) else {
+        let Some(atom_def) = ctx.get_trait(&alias, &name).ok().and_then(|tr| tr.linked()) else {
             continue;
         };
         if let Some(atom_local) = atom_def.linked_entity.clone() {
@@ -2393,32 +2390,34 @@ pub(crate) fn inline_traits(
         // std-devops-dashboard / std-marketing-campaign single-orbital drafts).
         let consumer_declared_provenance: HashMap<String, (String, String)> = result
             .iter()
-            .filter_map(|tr| match tr {
-                TraitReference::Inline(td) => td.source_behavior.as_ref().map(|sb| {
-                    (
-                        td.name.clone(),
-                        (sb.alias.to_string(), sb.original_name.to_string()),
-                    )
-                }),
-                _ => None,
+            .filter_map(|tr| {
+                tr.linked().and_then(|td| {
+                    td.source_behavior
+                        .as_ref()
+                        .map(|sb| (td.name.clone(), (sb.alias.to_string(), sb.original_name.to_string())))
+                })
             })
             .collect();
         // Rewrite one parent's `@trait.<from>` tokens to the disambiguated
         // name, scoped to that parent only (never schema-wide).
         let rewrite_parent =
-            |result: &mut Vec<TraitReference>, parent: &str, from: &str, to: &str| {
+            |result: &mut Vec<TraitReference>, parent: &str, from: &str, to: &str| -> Result<(), InlineError> {
                 let subs: orbital_core_base::collections::IndexMap<String, String> =
                     <orbital_core_base::collections::IndexMap<_, _>>::from_iter([(
                         from.to_string(),
                         to.to_string(),
                     )]);
                 for tr in result.iter_mut() {
-                    if let TraitReference::Inline(td) = tr {
-                        if td.name == parent {
-                            rewrite_trait_embed_tokens(Arc::make_mut(td), &subs);
-                        }
+                    match tr {
+                        TraitReference::Inline(_) | TraitReference::Bound { .. } => edit_linked(tr, |td| {
+                            if td.name == parent {
+                                rewrite_trait_embed_tokens(Arc::make_mut(td), &subs);
+                            }
+                        })?,
+                        TraitReference::Reference { .. } => {}
                     }
                 }
+                Ok(())
             };
         while let Some((
             alias,
@@ -2442,7 +2441,7 @@ pub(crate) fn inline_traits(
                 linked_entity.clone(),
             )) {
                 if explicit_final != &sibling_name {
-                    rewrite_parent(&mut result, &parent_name, &sibling_name, explicit_final);
+                    rewrite_parent(&mut result, &parent_name, &sibling_name, explicit_final)?;
                 }
                 owner_subs
                     .entry(owner.clone())
@@ -2460,7 +2459,7 @@ pub(crate) fn inline_traits(
                 // If it landed under a disambiguated name, this parent's tokens
                 // still say the source name and need the same rewrite.
                 if existing != &sibling_name {
-                    rewrite_parent(&mut result, &parent_name, &sibling_name, existing);
+                    rewrite_parent(&mut result, &parent_name, &sibling_name, existing)?;
                 }
                 continue;
             }
@@ -2494,25 +2493,25 @@ pub(crate) fn inline_traits(
             // several orbitals composing that atom, in the orbital that declares the pulling parent.
             let parent_source = result
                 .iter()
-                .find_map(|tr| match tr {
-                    TraitReference::Inline(td) if td.name == parent_name => Some(
+                .find_map(|tr| {
+                    tr.linked().filter(|td| td.name == parent_name).map(|td| {
                         td.source_behavior
                             .as_ref()
                             .filter(|sb| sb.alias == alias)
                             .map(|sb| sb.original_name.to_string())
-                            .unwrap_or_else(|| td.name.clone()),
-                    ),
-                    _ => None,
+                            .unwrap_or_else(|| td.name.clone())
+                    })
                 })
                 .unwrap_or_else(|| parent_name.clone());
-            let Ok(TraitReference::Inline(sibling_def)) =
-                ctx.get_trait_beside(&alias, &parent_source, &sibling_name)
+            let Some((sibling_def, sibling_facts)) = ctx
+                .get_trait_beside(&alias, &parent_source, &sibling_name)
+                .ok()
+                .and_then(|sibling| ctx.use_facts(&alias, &sibling))
             else {
-                // Not a same-alias sibling (or not resolvable to an inline
-                // trait) — leave the `@trait.X` for the validator to flag.
+                // Not a same-alias sibling (or not resolvable to a trait)
+                // — leave the `@trait.X` for the validator to flag.
                 continue;
             };
-            let sibling_facts = ctx.trait_facts(&alias, &sibling_def);
             let mut sibling_def = Arc::unwrap_or_clone(sibling_def);
             let source_origin = ctx.trait_origin(&sibling_def, &alias);
             // Apply the SAME rebind a hand-written sibling ref would: rewrite
@@ -2573,7 +2572,7 @@ pub(crate) fn inline_traits(
                     sibling_def.id =
                         Some(orbital_core_base::identity::derive_id(&source_id, &owner));
                 }
-                rewrite_parent(&mut result, &parent_name, &sibling_name, &final_name);
+                rewrite_parent(&mut result, &parent_name, &sibling_name, &final_name)?;
             }
             ctx.record_trait_origin(&sibling_def, source_origin);
             // Provenance + source entity, mirroring the main ref path so Studio
@@ -2668,10 +2667,7 @@ pub(crate) fn inline_traits(
     // against the local trait set.
     let local_trait_names: HashSet<String> = result
         .iter()
-        .filter_map(|tr| match tr {
-            TraitReference::Inline(td) => Some(td.name.clone()),
-            other => other.trait_name().map(|s| s.to_string()),
-        })
+        .filter_map(|tr| tr.trait_name().map(|s| s.to_string()))
         .collect();
 
     // Post-dedup id alignment: a skipped duplicate pull (seen_names) leaves its
@@ -2682,14 +2678,15 @@ pub(crate) fn inline_traits(
     // after dedup; the id must follow the surviving declaration.
     let local_inline_trait_ids: HashMap<String, Option<String>> = result
         .iter()
-        .filter_map(|tr| match tr {
-            TraitReference::Inline(td) => Some((td.name.clone(), td.id.clone())),
-            _ => None,
-        })
+        .filter_map(|tr| tr.linked().map(|td| (td.name.clone(), td.id.clone())))
         .collect();
 
     for trait_ref in result.iter_mut() {
-        if let TraitReference::Inline(trait_def) = trait_ref {
+        match trait_ref {
+            TraitReference::Inline(_) | TraitReference::Bound { .. } => {}
+            TraitReference::Reference { .. } => continue,
+        }
+        edit_linked(trait_ref, |trait_def| {
             let trait_def = Arc::make_mut(trait_def);
             // A pulled sibling resolves its listen sources against ITS OWNER's
             // map, not the orbital-wide `rename_map`: the map holds one entry per
@@ -2799,7 +2796,7 @@ pub(crate) fn inline_traits(
                     }
                 });
             }
-        }
+        })?;
     }
 
     Ok((

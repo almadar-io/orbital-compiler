@@ -24,7 +24,7 @@ use super::r#trait::{
 };
 use orbital_core_base::schema::override_fold::{apply_post_subst_overrides, fold_declared_config_override};
 use orbital_core_base::schema::instantiate::{
-    rename_entities_in_trait, rename_events_in_trait, resolve_event_scope_renames, rewrite_config_embed_tokens,
+    edit_linked, rename_entities_in_trait, rename_events_in_trait, resolve_event_scope_renames, rewrite_config_embed_tokens,
     rewrite_entity_field_paths, rewrite_entity_fields_in_config, rewrite_entity_fields_in_trait,
     rewrite_entity_typed_config_values, rewrite_role_literals_in_config_lists,
     rewrite_role_literals_in_entity, rewrite_role_literals_in_trait, rewrite_trait_embed_tokens,
@@ -464,8 +464,8 @@ fn entity_expect_orphaned_by_trim(
     let candidates: HashSet<String> = HashSet::from([name.to_string()]);
     let mut reader_removed = false;
     for tr in &upstream.traits {
-        let TraitReference::Inline(td) = tr else { continue };
-        if reads_any(td, &ctx.trait_facts(alias, td).entity_slots, &candidates).is_empty() {
+        let Some((td, facts)) = ctx.use_facts(alias, tr) else { continue };
+        if reads_any(&td, &facts.entity_slots, &candidates).is_empty() {
             continue;
         }
         if kept_traits.contains_key(td.name.as_str()) {
@@ -480,7 +480,7 @@ pub(crate) fn materialized_trait_subs(
     upstream: &Orbital,
     obj: &OrbitalRefObject,
     local_name: &str,
-    refs: &dyn Fn(&Arc<TraitDefinition>) -> Vec<String>,
+    refs: &dyn Fn(&TraitReference) -> Vec<String>,
 ) -> HashMap<String, (String, String)> {
     let only_closed: Option<HashSet<String>> = obj.only.as_ref().map(|v| only_closure(upstream, v, refs));
     let only_set: Option<HashSet<&str>> = only_closed
@@ -501,7 +501,11 @@ pub(crate) fn materialized_trait_subs(
                     },
                 ..
             } => (name.clone(), id.clone()),
-            _ => continue,
+            TraitReference::Bound { .. } => match tr.trait_name() {
+                Some(name) => (name.to_string(), tr.trait_decl_id().map(str::to_string)),
+                None => continue,
+            },
+            TraitReference::Reference { .. } => continue,
         };
         let keep = match &only_set {
             Some(set) => set.contains(name.as_str()),
@@ -633,11 +637,11 @@ pub(crate) fn resolve_orbital_reference(
     // 1. Trim the trait set (omit/only) BEFORE the unconditional prefix —
     // `subs` below only ever maps survivors. Names here are still upstream's.
     let only_closed: Option<HashSet<String>> =
-        obj.only.as_ref().map(|v| only_closure(&upstream, v, &|td| ctx.trait_facts(&alias, td).links.siblings.clone()));
+        obj.only.as_ref().map(|v| only_closure(&upstream, v, &|tr| ctx.use_facts(&alias, tr).map(|(_, facts)| facts.links.siblings.clone()).unwrap_or_default()));
     let only_set: Option<HashSet<&str>> = only_closed
         .as_ref()
         .map(|v| v.iter().map(String::as_str).collect());
-    let omit_closed: HashSet<String> = obj.omit.as_ref().map(|v| omit_closure(&upstream, v, &|td| ctx.trait_facts(&alias, td).links.siblings.clone())).unwrap_or_default();
+    let omit_closed: HashSet<String> = obj.omit.as_ref().map(|v| omit_closure(&upstream, v, &|tr| ctx.use_facts(&alias, tr).map(|(_, facts)| facts.links.siblings.clone()).unwrap_or_default())).unwrap_or_default();
     let omit_set: HashSet<&str> = omit_closed.iter().map(String::as_str).collect();
     let mut kept: Vec<TraitDefinition> = Vec::new();
     let mut removed_names: HashSet<String> = HashSet::new();
@@ -645,7 +649,7 @@ pub(crate) fn resolve_orbital_reference(
         // Upstream is fully inlined (see doc comment above) — every trait is
         // `Inline` by construction; a stray `Reference` is skipped rather
         // than propagated half-resolved.
-        let TraitReference::Inline(td) = tr else {
+        let Some(td) = tr.linked() else {
             continue;
         };
         let keep = match &only_set {
@@ -653,7 +657,7 @@ pub(crate) fn resolve_orbital_reference(
             None => !omit_set.contains(td.name.as_str()),
         };
         if keep {
-            kept.push(TraitDefinition::clone(td));
+            kept.push(TraitDefinition::clone(&td));
         } else {
             removed_names.insert(td.name.clone());
         }
@@ -668,10 +672,7 @@ pub(crate) fn resolve_orbital_reference(
         let consumer_embeds: HashSet<String> = orbital
             .traits
             .iter()
-            .filter_map(|tr| match tr {
-                TraitReference::Inline(td) => Some(trait_use(td).trait_refs),
-                _ => None,
-            })
+            .filter_map(|tr| tr.linked().map(|td| trait_use(&td).trait_refs))
             .flatten()
             .collect();
         let embedded_by_consumer = |name: &str| {
@@ -680,10 +681,10 @@ pub(crate) fn resolve_orbital_reference(
         loop {
             let mut embedders: orbital_core_base::collections::IndexMap<String, Vec<String>> = orbital_core_base::collections::IndexMap::default();
             for tr in &upstream.traits {
-                let TraitReference::Inline(td) = tr else {
+                let Some((td, facts)) = ctx.use_facts(&alias, tr) else {
                     continue;
                 };
-                for child in ctx.trait_facts(&alias, td).links.siblings.iter().cloned() {
+                for child in facts.links.siblings.iter().cloned() {
                     embedders.entry(child).or_default().push(td.name.clone());
                 }
             }
@@ -709,9 +710,10 @@ pub(crate) fn resolve_orbital_reference(
     let mut pristine: HashMap<String, std::rc::Rc<TraitFacts>> = upstream
         .traits
         .iter()
-        .filter_map(|tr| match tr {
-            TraitReference::Inline(td) if kept.iter().any(|k| k.name == td.name) => Some((td.name.clone(), ctx.trait_facts(&alias, td))),
-            _ => None,
+        .filter_map(|tr| {
+            ctx.use_facts(&alias, tr)
+                .filter(|(td, _)| kept.iter().any(|k| k.name == td.name))
+                .map(|(td, facts)| (td.name.clone(), facts))
         })
         .collect();
     // An import carries only the merged fields (`mergedFrom`) its own kept traits
@@ -749,7 +751,7 @@ pub(crate) fn resolve_orbital_reference(
             let in_upstream = upstream
                 .traits
                 .iter()
-                .any(|tr| matches!(tr, TraitReference::Inline(td) if &td.name == name));
+                .any(|tr| tr.linked().is_some_and(|td| &td.name == name));
             if !in_upstream || removed_names.contains(name) {
                 continue;
             }
@@ -818,11 +820,8 @@ pub(crate) fn resolve_orbital_reference(
         let removed_reads: HashSet<String> = upstream
             .traits
             .iter()
-            .filter_map(|tr| match tr {
-                TraitReference::Inline(td) if removed_names.contains(&td.name) => Some(td),
-                _ => None,
-            })
-            .flat_map(|td| reads_any(td, &ctx.trait_facts(&alias, td).entity_slots, &aux_names))
+            .filter_map(|tr| ctx.use_facts(&alias, tr).filter(|(td, _)| removed_names.contains(&td.name)))
+            .flat_map(|(td, facts)| reads_any(&td, &facts.entity_slots, &aux_names))
             .collect();
         let mut surviving: HashSet<String> =
             kept.iter().flat_map(|td| match pristine.get(&td.name) {
@@ -1973,7 +1972,12 @@ pub(crate) fn resolve_orbital_reference(
             trait_id,
         }) = listen.source.as_mut()
         {
-            if let Some(imported) = subs.get(trait_name.as_str()).or_else(|| composed_sources.get(trait_name.as_str())).cloned() {
+            if let Some(imported) = subs
+                .get(trait_name.as_str())
+                .or_else(|| composed_sources.get(trait_name.as_str()))
+                .filter(|_| !body_trait_names.contains(trait_name.as_str()))
+                .cloned()
+            {
                 *trait_name = imported;
                 *trait_id = None;
             }
@@ -2000,13 +2004,14 @@ pub(crate) fn resolve_orbital_reference(
         .collect();
     for sibling in siblings.iter_mut() {
         match sibling {
-            TraitReference::Inline(td) => rewrite_trait_embed_tokens(Arc::make_mut(td), &embed_subs),
+            TraitReference::Inline(_) | TraitReference::Bound { .. } => {
+                edit_linked(sibling, |td| rewrite_trait_embed_tokens(Arc::make_mut(td), &embed_subs))?
+            }
             TraitReference::Reference { binding, .. } => {
                 if let Some(config) = binding.config.as_mut() {
                     rewrite_config_embed_tokens(config, &embed_subs);
                 }
             }
-            TraitReference::Bound { .. } => {}
         }
     }
     for sibling in siblings.iter_mut() {
@@ -2033,19 +2038,18 @@ pub(crate) fn resolve_orbital_reference(
             }
         };
         match sibling {
-            TraitReference::Inline(td) => {
+            TraitReference::Inline(_) | TraitReference::Bound { .. } => edit_linked(sibling, |td| {
                 if td.listens.iter().flat_map(|l| l.iter()).any(|l| renamed(l).is_some()) {
                     if let Some(listens) = Arc::make_mut(td).listens.as_mut() {
                         rewrite(listens);
                     }
                 }
-            }
+            })?,
             TraitReference::Reference { binding, .. } => {
                 if let Some(listens) = binding.listens.as_mut() {
                     rewrite(listens);
                 }
             }
-            TraitReference::Bound { .. } => {}
         }
     }
     {
@@ -2109,7 +2113,7 @@ pub(crate) fn resolve_orbital_reference(
     // composing program owes the same — its expectations travel with the import.
     let mut inherited_entity_expects: Vec<String> = Vec::new();
     if let Some(upstream_expects) = upstream.expects.as_ref() {
-        let kept_traits = materialized_trait_subs(&upstream, obj, &local_name, &|td| ctx.trait_facts(&alias, td).links.siblings.clone());
+        let kept_traits = materialized_trait_subs(&upstream, obj, &local_name, &|tr| ctx.use_facts(&alias, tr).map(|(_, facts)| facts.links.siblings.clone()).unwrap_or_default());
         let own = orbital.expects.get_or_insert_with(Vec::new);
         let mut shape_subs = subs.clone();
         shape_subs.extend(expected_entity_map.iter().map(|(from, to)| (from.clone(), to.clone())));
@@ -2298,7 +2302,7 @@ fn embedder_chain_via_first_hop<'a>(
 /// children), transitively — a kept view without its children renders nothing.
 /// What `omit` removes: the named traits, and every trait they embed (`@trait.X`, transitively) that no trait the
 /// import keeps embeds and no page it keeps places, so an omitted trait takes its own helpers with it.
-pub(crate) fn omit_closure(upstream: &Orbital, omit: &[String], refs: &dyn Fn(&Arc<TraitDefinition>) -> Vec<String>) -> HashSet<String> {
+pub(crate) fn omit_closure(upstream: &Orbital, omit: &[String], refs: &dyn Fn(&TraitReference) -> Vec<String>) -> HashSet<String> {
     let named: HashSet<String> = omit.iter().cloned().collect();
     let reached = only_closure(upstream, omit, refs);
     let omitted_pages: HashSet<&str> = omit.iter().map(String::as_str).filter(|e| e.starts_with('/') || e.is_empty()).collect();
@@ -2341,22 +2345,26 @@ fn check_composition_names(upstream: &Orbital, obj: &OrbitalRefObject, orbital: 
     Ok(())
 }
 
-pub(crate) fn trait_refs_unmemoized(td: &Arc<TraitDefinition>) -> Vec<String> {
-    trait_use(td).trait_refs
+pub(crate) fn trait_refs_unmemoized(tr: &TraitReference) -> Vec<String> {
+    tr.linked().map(|td| trait_use(&td).trait_refs).unwrap_or_default()
 }
 
-pub(crate) fn only_closure(upstream: &Orbital, only: &[String], refs: &dyn Fn(&Arc<TraitDefinition>) -> Vec<String>) -> HashSet<String> {
+pub(crate) fn only_closure(upstream: &Orbital, only: &[String], refs: &dyn Fn(&TraitReference) -> Vec<String>) -> HashSet<String> {
     let mut keep: HashSet<String> = only.iter().cloned().collect();
     loop {
         let mut grew = false;
         for tr in &upstream.traits {
-            let TraitReference::Inline(td) = tr else {
+            let name = match tr {
+                TraitReference::Inline(_) | TraitReference::Bound { .. } => tr.trait_name(),
+                TraitReference::Reference { .. } => None,
+            };
+            let Some(name) = name else {
                 continue;
             };
-            if !keep.contains(&td.name) {
+            if !keep.contains(name) {
                 continue;
             }
-            for child in refs(td) {
+            for child in refs(tr) {
                 grew |= keep.insert(child);
             }
         }
@@ -2382,7 +2390,7 @@ pub(crate) fn only_closure(upstream: &Orbital, only: &[String], refs: &dyn Fn(&A
 pub(crate) fn bind_inherited_entity_expectations(
     schema: &mut orbital_core_base::schema::OrbitalSchema,
     diagnostics: &mut [OrbitalRefDiagnostic],
-) {
+) -> Result<(), InlineError> {
     let mut entity_ids: orbital_core_base::collections::IndexMap<String, String> = orbital_core_base::collections::IndexMap::default();
     for orbital in &schema.orbitals {
         for er in std::iter::once(&orbital.entity).chain(orbital.auxiliary_entities.iter().flatten()) {
@@ -2446,11 +2454,14 @@ pub(crate) fn bind_inherited_entity_expectations(
                 }
             }
         }
-        for td in orbital.traits.iter_mut() {
-            if let TraitReference::Inline(td) = td {
-                let td = Arc::make_mut(td);
-                rename_entities_in_trait(td, &subs, &entity_ids);
-                rename_source_entity_definition(td, &subs, &entity_ids);
+        for tr in orbital.traits.iter_mut() {
+            match tr {
+                TraitReference::Inline(_) | TraitReference::Bound { .. } => edit_linked(tr, |td| {
+                    let td = Arc::make_mut(td);
+                    rename_entities_in_trait(td, &subs, &entity_ids);
+                    rename_source_entity_definition(td, &subs, &entity_ids);
+                })?,
+                TraitReference::Reference { .. } => {}
             }
         }
         if let EntityRef::Inline(def) = &mut orbital.entity {
@@ -2461,8 +2472,9 @@ pub(crate) fn bind_inherited_entity_expectations(
                 rename_entity_refs_in_entity(def, &subs, &entity_ids);
             }
         }
-        super::effect_row::recompute_effect_rows(orbital);
+        super::effect_row::recompute_effect_rows(orbital)?;
     }
+    Ok(())
 }
 
 /// Rename `entity`-level fields on the entity itself: field keys plus any
@@ -5991,6 +6003,34 @@ mod tests {
                 && matches!(&l.source, Some(orbital_core_base::schema::ListenSource::Trait { trait_name, .. }) if trait_name == "Host")
         });
         assert!(routed, "{:?}", b.listens);
+    }
+
+    #[test]
+    fn g_orbital_compiler_036_host_trait_named_like_an_imported_trait_keeps_its_declared_route() {
+        let obj = ref_with_listens(
+            json!([{ "trait": "B", "event": "GO", "source": { "kind": "trait", "trait": "A" }, "triggers": "PING" }]),
+            None,
+        );
+        let orbital = resolve_with_siblings(&obj, &["A"]).expect("resolves");
+        let b = kept_trait(&orbital, "LocalB");
+        assert!(b.listens.as_deref().map(Vec::as_slice).unwrap_or(&[]).iter().any(|l| matches!(
+            &l.source,
+            Some(orbital_core_base::schema::ListenSource::Trait { trait_name, .. }) if trait_name == "A"
+        )), "{:?}", b.listens);
+    }
+
+    #[test]
+    fn control_g_orbital_compiler_036_differently_named_host_trait_leaves_the_imported_route_prefixed() {
+        let obj = ref_with_listens(
+            json!([{ "trait": "B", "event": "GO", "source": { "kind": "trait", "trait": "A" }, "triggers": "PING" }]),
+            None,
+        );
+        let orbital = resolve_with_siblings(&obj, &["Ground"]).expect("resolves");
+        let b = kept_trait(&orbital, "LocalB");
+        assert!(b.listens.as_deref().map(Vec::as_slice).unwrap_or(&[]).iter().any(|l| matches!(
+            &l.source,
+            Some(orbital_core_base::schema::ListenSource::Trait { trait_name, .. }) if trait_name == "LocalA"
+        )), "{:?}", b.listens);
     }
 
     #[test]

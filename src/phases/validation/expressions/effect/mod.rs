@@ -52,7 +52,7 @@ pub fn validate_all_effects(schema: &OrbitalSchema, ctx: &mut ValidationContext)
     for (trait_def, path) in super::inline_traits(schema) {
         let result = validate_trait_effects(
             schema,
-            trait_def,
+            &trait_def,
             &path,
             &ctx.entity_names,
             &ctx.entity_definitions,
@@ -285,7 +285,7 @@ mod per_event_payload_tests {
         let (trait_def, _) = crate::phases::validation::inline_traits(&schema)
             .next()
             .expect("one inline trait");
-        let types = binding_types(trait_def, &schema, HashMap::new(), &HashMap::new());
+        let types = binding_types(&trait_def, &schema, HashMap::new(), &HashMap::new());
         assert_eq!(
             types.config.get("host"),
             Some(&OirType::optional(OirType::String)),

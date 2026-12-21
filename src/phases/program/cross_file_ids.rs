@@ -153,13 +153,9 @@ fn resolve_trait_ref_edges(
     tr: &mut TraitReference,
     aliases: &HashMap<String, ResolvedImport>,
 ) -> usize {
-    let TraitReference::Reference {
-        reference,
-        ref_id,
-        binding,
-    } = tr
-    else {
-        return 0;
+    let (reference, ref_id, binding) = match tr {
+        TraitReference::Reference { reference, ref_id, binding } => (reference, ref_id, binding),
+        TraitReference::Inline(_) | TraitReference::Bound { .. } => return 0,
     };
 
     settle(
@@ -362,13 +358,9 @@ fn resolve_trait_in_import_uncached(
 
     for orbital in &loaded.schema.orbitals {
         for tr in &orbital.traits {
-            let TraitReference::Reference {
-                reference,
-                ref_id,
-                binding,
-            } = tr
-            else {
-                continue;
+            let (reference, ref_id, binding) = match tr {
+                TraitReference::Reference { reference, ref_id, binding } => (reference, ref_id, binding),
+                TraitReference::Inline(_) | TraitReference::Bound { .. } => continue,
             };
             if binding.name.as_deref() != Some(name) {
                 continue;
@@ -444,7 +436,7 @@ fn load_imports(
                 .flat_map(|o| o.traits.iter())
                 .filter_map(|tr| match tr {
                     TraitReference::Reference { binding, .. } => binding.name.clone(),
-                    _ => None,
+                    TraitReference::Inline(_) | TraitReference::Bound { .. } => None,
                 })
                 .collect();
             let entity_id = first_orbital_entity_id(&loaded.schema);

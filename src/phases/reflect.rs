@@ -8,7 +8,7 @@ use orbital_core_base::json_value::{from_json_value};
 use super::{CompileResult, CompilerError};
 use std::sync::Arc;
 use orbital_core_base::schema::quote::quote_expr;
-use orbital_core_base::schema::{OrbitalSchema, SExpression, TraitReference};
+use orbital_core_base::schema::{OrbitalSchema, SExpression};
 use std::path::Path;
 use std::sync::OnceLock;
 
@@ -74,37 +74,48 @@ fn fold_schema(
     from: Option<&Path>,
     described: &mut Described,
 ) -> CompileResult<()> {
+    let mut result: CompileResult<()> = Ok(());
     for orbital in &mut schema.orbitals {
         for t in &mut orbital.traits {
-            let TraitReference::Inline(td) = t else {
-                continue;
-            };
-            if !folds_anything(td) {
-                continue;
+            if result.is_err() {
+                break;
             }
-            let td = Arc::make_mut(td);
-            let knobs = literal_knobs(td.config.as_ref());
-            let mut answered = Vec::new();
-            let mut folded: CompileResult<()> = Ok(());
-            td.state_machine.edit(|machine| {
-                folded = (|| {
-                    for transition in &mut machine.transitions {
-                        for effect in transition.effects.iter_mut().flatten() {
-                            fold(effect, &knobs, from, described, &mut answered)?;
-                        }
-                    }
-                    Ok(())
-                })();
-            });
-            folded?;
-            for tick in td.ticks.iter_mut().flatten() {
-                for effect in &mut tick.effects {
+            orbital_core_base::schema::instantiate::edit_linked(t, |td| {
+                if folds_anything(td) {
+                    result = fold_trait(Arc::make_mut(td), from, described);
+                }
+            })
+            .map_err(|e| CompilerError::from(super::InlineError::from(e)))?;
+        }
+    }
+    result
+}
+
+fn fold_trait(
+    td: &mut orbital_core_base::schema::TraitDefinition,
+    from: Option<&Path>,
+    described: &mut Described,
+) -> CompileResult<()> {
+    let knobs = literal_knobs(td.config.as_ref());
+    let mut answered = Vec::new();
+    let mut folded: CompileResult<()> = Ok(());
+    td.state_machine.edit(|machine| {
+        folded = (|| {
+            for transition in &mut machine.transitions {
+                for effect in transition.effects.iter_mut().flatten() {
                     fold(effect, &knobs, from, described, &mut answered)?;
                 }
             }
-            drop_unreachable_failures(td, &answered);
+            Ok(())
+        })();
+    });
+    folded?;
+    for tick in td.ticks.iter_mut().flatten() {
+        for effect in &mut tick.effects {
+            fold(effect, &knobs, from, described, &mut answered)?;
         }
     }
+    drop_unreachable_failures(td, &answered);
     Ok(())
 }
 
@@ -319,6 +330,7 @@ fn reflection_error(message: String) -> CompilerError {
 mod tests {
     use orbital_core_base::json_value::{from_json_str, from_json_value};
     use super::*;
+    use orbital_core_base::schema::TraitReference;
     use orbital_core_base::schema::quote::{decode_quote_body, quote_body_of};
 
     static CALLS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());

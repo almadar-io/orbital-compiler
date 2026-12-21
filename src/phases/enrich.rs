@@ -45,10 +45,14 @@ pub struct EnrichmentContext {
 pub fn enrich_schema(schema: &mut OrbitalSchema, config: &EnrichmentConfig) {
     let mut ctx = EnrichmentContext::default();
 
-    // First pass: enrich individual orbitals
     for orbital in &mut schema.orbitals {
-        enrich_orbital(orbital, config);
+        enrich_orbital(orbital);
     }
+    orbital_core_base::schema::instantiate::edit_bodies(schema, |trait_def| {
+        if needs_initial_state(trait_def, config) {
+            enrich_trait(Arc::make_mut(trait_def));
+        }
+    });
 
     orbital_core_eval::evaluator::bake_list_shapes(schema)
         .expect("an orbital serializes to JSON and back");
@@ -57,37 +61,24 @@ pub fn enrich_schema(schema: &mut OrbitalSchema, config: &EnrichmentConfig) {
     build_cross_references(schema, &mut ctx);
 }
 
-fn enrich_orbital(orbital: &mut Orbital, config: &EnrichmentConfig) {
+fn enrich_orbital(orbital: &mut Orbital) {
     for entity in std::iter::once(&mut orbital.entity).chain(orbital.auxiliary_entities.iter_mut().flatten()) {
         if let EntityRef::Inline(def) = entity {
             def.persistence.get_or_insert_with(Persistence::default);
         }
     }
     orbital.pages.get_or_insert_with(Vec::new);
-    // Enrich inline traits
-    for trait_ref in &mut orbital.traits {
-        if let TraitReference::Inline(trait_def) = trait_ref {
-            let trait_def = Arc::make_mut(trait_def);
-            enrich_trait(trait_def, config);
-        }
-    }
 }
 
-fn enrich_trait(trait_def: &mut TraitDefinition, config: &EnrichmentConfig) {
-    // Infer initial state from first state if none is marked as initial
-    if config.infer_initial_state && !trait_def.state_machine.states.is_empty() {
-        let has_initial = trait_def
-            .state_machine
-            .states
-            .iter()
-            .any(|s| s.is_initial == Some(true));
+fn needs_initial_state(trait_def: &TraitDefinition, config: &EnrichmentConfig) -> bool {
+    config.infer_initial_state
+        && !trait_def.state_machine.states.is_empty()
+        && !trait_def.state_machine.states.iter().any(|s| s.is_initial == Some(true))
+}
 
-        if !has_initial {
-            // Mark the first state as initial
-            if let Some(first_state) = trait_def.state_machine.states.first_mut() {
-                first_state.is_initial = Some(true);
-            }
-        }
+fn enrich_trait(trait_def: &mut TraitDefinition) {
+    if let Some(first_state) = trait_def.state_machine.states.first_mut() {
+        first_state.is_initial = Some(true);
     }
 }
 

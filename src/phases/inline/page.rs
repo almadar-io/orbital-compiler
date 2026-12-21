@@ -3,7 +3,7 @@
 use super::context::{parse_reference, InlineContext, ParsedReference};
 use std::sync::Arc;
 use super::rewrite::stale_entity_rebind_subs;
-use orbital_core_base::schema::instantiate::rewrite_identifiers;
+use orbital_core_base::schema::instantiate::{edit_linked, rewrite_identifiers};
 use super::InlineError;
 use orbital_core_base::schema::{
     ConfigField, NonEmptyText, PageAccess, PageDefinition, PageModifiers, PageRef, PageRefObject, TraitReference,
@@ -125,7 +125,11 @@ fn apply_overrides_to_page(
                 // rewrite happens there.
                 if let Some(traits) = page_def.traits.as_mut() {
                     for trait_ref in traits.iter_mut() {
-                        if let TraitReference::Inline(inline_trait) = trait_ref {
+                        match trait_ref {
+                            TraitReference::Reference { .. } => continue,
+                            TraitReference::Inline(_) | TraitReference::Bound { .. } => {}
+                        }
+                        edit_linked(trait_ref, |inline_trait| {
                             let inline_trait = Arc::make_mut(inline_trait);
                             // V4 leverage-ids: augment the page-primary rebind
                             // subs with any stale token name the trait's
@@ -167,7 +171,7 @@ fn apply_overrides_to_page(
                                     }
                                 }
                             }
-                        }
+                        })?;
                     }
                 }
             }

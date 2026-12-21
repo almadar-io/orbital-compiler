@@ -175,11 +175,15 @@ fn collect_names(schema: &OrbitalSchema, ctx: &mut ValidationContext) {
     for orbital in &schema.orbitals {
         // Collect inline trait names from trait references
         for trait_ref in &orbital.traits {
-            if let TraitReference::Inline(trait_def) = trait_ref {
-                if !ctx.trait_names.insert(trait_def.name.clone()) {
+            let declared = match trait_ref {
+                TraitReference::Inline(_) | TraitReference::Bound { .. } => trait_ref.trait_name(),
+                TraitReference::Reference { .. } => None,
+            };
+            if let Some(name) = declared {
+                if !ctx.trait_names.insert(name.to_string()) {
                     ctx.add_error(ValidationError::duplicate(
                         format!("orbitals.{}.traits", orbital.name),
-                        &trait_def.name,
+                        name,
                     ));
                 }
             }

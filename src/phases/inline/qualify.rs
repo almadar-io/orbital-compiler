@@ -268,7 +268,7 @@ impl LocalTypes {
 
 impl LocalTypes {
     /// An upstream orbital pulled whole by `uses X.orbitals.Y`: its types table, entities and traits.
-    pub(crate) fn orbital(&self, orbital: &mut Orbital) {
+    pub(crate) fn orbital(&self, orbital: &mut Orbital) -> Result<(), super::InlineError> {
         #[cfg(test)]
         super::QUALIFICATIONS.with(|c| c.set(c.get() + 1));
         if let Some(types) = orbital.types.as_mut() {
@@ -283,9 +283,15 @@ impl LocalTypes {
             }
         }
         for reference in orbital.traits.iter_mut() {
-            if let TraitReference::Inline(definition) = reference {
-                self.trait_definition(std::sync::Arc::make_mut(definition));
+            match reference {
+                TraitReference::Inline(_) | TraitReference::Bound { .. } => {
+                    orbital_core_base::schema::instantiate::edit_linked(reference, |definition| {
+                        self.trait_definition(std::sync::Arc::make_mut(definition))
+                    })?
+                }
+                TraitReference::Reference { .. } => {}
             }
         }
+        Ok(())
     }
 }

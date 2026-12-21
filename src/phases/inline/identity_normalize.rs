@@ -19,8 +19,9 @@
 //! name already equal to the token) is left untouched, so a schema without a
 //! rename is byte-identical through this pass.
 
+use super::InlineError;
 use orbital_core_base::schema::instantiate::{
-    rewrite_identifiers, rewrite_payload_entity_refs, rewrite_trait_embed_tokens,
+    edit_linked, rewrite_identifiers, rewrite_payload_entity_refs, rewrite_trait_embed_tokens,
 };
 use std::sync::Arc;
 use orbital_core_base::schema::{
@@ -31,7 +32,7 @@ use std::collections::HashSet;
 
 /// Rewrite every id-carrying reference token to its current declaration name
 /// across the whole schema. Runs after `ensure_stamped`, before inline/validate.
-pub fn normalize_identity_tokens(schema: &mut OrbitalSchema) {
+pub fn normalize_identity_tokens(schema: &mut OrbitalSchema) -> Result<(), InlineError> {
     for orbital in schema.orbitals.iter_mut() {
         let entity_id_to_name = collect_entity_id_names(orbital);
         let trait_id_to_name = collect_trait_id_names(orbital);
@@ -44,7 +45,7 @@ pub fn normalize_identity_tokens(schema: &mut OrbitalSchema) {
         }
 
         for tr in orbital.traits.iter_mut() {
-            normalize_trait_reference(tr, &entity_id_to_name, &trait_id_to_name, &event_id_to_name);
+            normalize_trait_reference(tr, &entity_id_to_name, &trait_id_to_name, &event_id_to_name)?;
         }
 
         if let Some(pages) = orbital.pages.as_mut() {
@@ -61,12 +62,13 @@ pub fn normalize_identity_tokens(schema: &mut OrbitalSchema) {
                             &entity_id_to_name,
                             &trait_id_to_name,
                             &event_id_to_name,
-                        );
+                        )?;
                     }
                 }
             }
         }
     }
+    Ok(())
 }
 
 /// Insert `id → name`, refusing ambiguity: an id carried by two nodes that
@@ -169,7 +171,7 @@ fn collect_event_id_names(orbital: &Orbital) -> orbital_core_base::collections::
     let mut out = orbital_core_base::collections::IndexMap::default();
     let mut poisoned = HashSet::new();
     for tr in &orbital.traits {
-        if let TraitReference::Inline(td) = tr {
+        if let Some(td) = tr.linked() {
             for ev in td.state_machine.events.iter().flatten() {
                 if let Some(id) = &ev.id {
                     insert_unambiguous(&mut out, &mut poisoned, id, &ev.key);
@@ -188,9 +190,9 @@ fn normalize_trait_reference(
     entity_id_to_name: &orbital_core_base::collections::IndexMap<String, String>,
     trait_id_to_name: &orbital_core_base::collections::IndexMap<String, String>,
     event_id_to_name: &orbital_core_base::collections::IndexMap<String, String>,
-) {
+) -> Result<(), InlineError> {
     match tr {
-        TraitReference::Inline(td) => {
+        TraitReference::Inline(_) | TraitReference::Bound { .. } => edit_linked(tr, |td| {
             let td = Arc::make_mut(td);
             normalize_inline_trait(td, entity_id_to_name, trait_id_to_name);
             normalize_config_ref_tokens(
@@ -199,7 +201,7 @@ fn normalize_trait_reference(
                 trait_id_to_name,
                 event_id_to_name,
             );
-        }
+        })?,
         TraitReference::Reference {
             reference,
             ref_id,
@@ -213,8 +215,8 @@ fn normalize_trait_reference(
                 event_id_to_name,
             );
         }
-        TraitReference::Bound { .. } => {}
     }
+    Ok(())
 }
 
 /// Rewrite one inline trait's entity tokens, `linkedEntity`, and `@trait.<x>`
@@ -430,7 +432,7 @@ mod tests {
                 }]
             }]
         }));
-        normalize_identity_tokens(&mut s);
+        normalize_identity_tokens(&mut s).unwrap();
         let td = match &s.orbitals[0].traits[0] {
             TraitReference::Inline(td) => td,
             _ => panic!("inline"),
@@ -480,7 +482,7 @@ mod tests {
                 }]
             }]
         }));
-        normalize_identity_tokens(&mut s);
+        normalize_identity_tokens(&mut s).unwrap();
         let page_traits = match &s.orbitals[0].pages.as_ref().unwrap()[0] {
             PageRef::Inline(pd) => pd.traits.as_ref().unwrap(),
             PageRef::Object(po) => po.traits.as_ref().unwrap(),
@@ -525,7 +527,7 @@ mod tests {
                 ]
             }]
         }));
-        normalize_identity_tokens(&mut s);
+        normalize_identity_tokens(&mut s).unwrap();
         let host = match &s.orbitals[0].traits[1] {
             TraitReference::Inline(td) => td,
             _ => panic!("inline"),
@@ -575,7 +577,7 @@ mod tests {
                 ]
             }]
         }));
-        normalize_identity_tokens(&mut s);
+        normalize_identity_tokens(&mut s).unwrap();
         let td = match &s.orbitals[0].traits[1] {
             TraitReference::Inline(td) => td,
             _ => panic!("inline"),
@@ -624,7 +626,7 @@ mod tests {
                 "traits": [trait_json("A", "NOTE_SEARCH"), trait_json("B", "SEARCH")]
             }]
         }));
-        normalize_identity_tokens(&mut s);
+        normalize_identity_tokens(&mut s).unwrap();
         let default_of = |i: usize| match &s.orbitals[0].traits[i] {
             TraitReference::Inline(td) => {
                 td.config.as_ref().unwrap()["searchEvent"].default.clone()
@@ -660,7 +662,7 @@ mod tests {
         });
         let mut s = schema(v.clone());
         let before = serde_json::to_value(&s).unwrap();
-        normalize_identity_tokens(&mut s);
+        normalize_identity_tokens(&mut s).unwrap();
         assert_eq!(serde_json::to_value(&s).unwrap(), before);
     }
 }

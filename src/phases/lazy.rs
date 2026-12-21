@@ -448,8 +448,8 @@ pub fn record_lazy_pages(importer: &mut OrbitalSchema, plan: &LazyPlan, resolved
         .collect::<Result<Vec<_>, _>>()?;
     let mut traits: Vec<LazyTrait> = Vec::new();
     for def in resolved.orbitals.iter().flat_map(|o| o.traits.iter()).filter_map(|t| match t {
-        TraitReference::Inline(def) => Some(def),
-        _ => None,
+        TraitReference::Inline(_) | TraitReference::Bound { .. } => t.linked(),
+        TraitReference::Reference { .. } => None,
     }) {
         traits.push(LazyTrait {
             name: text(&def.name, "trait name")?,

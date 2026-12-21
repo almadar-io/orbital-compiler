@@ -6,7 +6,7 @@
 //! `enum:<Owner><Field>` (the model's enum for that field, `<Field>` in Pascal case), in a record and in
 //! `(set @entity.<f> "<literal>")`; a whole payload (`?`) passed into a record field is that record's model.
 
-use orbital_core_base::schema::{EntityDefinition, OrbitalSchema, PayloadField, SExpression, TraitReference};
+use orbital_core_base::schema::{EntityDefinition, OrbitalSchema, PayloadField, SExpression};
 use orbital_core_base::str_utils::split_to_pascal_case;
 use orbital_core_eval::lower::recognized_call_head;
 use std::collections::BTreeMap;
@@ -16,7 +16,8 @@ pub fn expected_types(schema: &OrbitalSchema) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
     for (oi, orbital) in schema.orbitals.iter().enumerate() {
         for (ti, trait_ref) in orbital.traits.iter().enumerate() {
-            let TraitReference::Inline(trait_def) = trait_ref else {
+            let linked_trait = trait_ref.linked();
+            let Some(trait_def) = &linked_trait else {
                 continue;
             };
             let emits: BTreeMap<&str, &[PayloadField]> = trait_def
