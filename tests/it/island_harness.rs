@@ -66,6 +66,27 @@ pub(crate) fn kernel_linker(engine: &wasmi::Engine, calls: Vec<IslandCall>, mete
     Ok(linker)
 }
 
+/// `source` evaluated on the walker alone: no island answers in `ctx` (the reference a compiled run is held to).
+pub(crate) fn walked(source: &orbital_core_base::schema::sexpr::SExpression, ctx: &orbital_core_eval::evaluator::context::BindingContext) -> orbital_core_eval::evaluator::EvalResult {
+    let mut ctx = ctx.child();
+    ctx.set_walk_only(true);
+    orbital_core_eval::evaluator::eval_expr(source, &ctx)
+}
+
+/// How many times the watched island ran, shared by the runner and the test that reads it.
+#[derive(Clone, Default)]
+pub(crate) struct Runs(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+
+impl Runs {
+    pub(crate) fn get(&self) -> usize {
+        self.0.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    fn bump(&self) {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 const STEPS: u64 = i64::MAX as u64;
 
 pub(crate) fn run(island: &Island, free: &BTreeMap<String, Value>) -> Result<Value, String> {
@@ -82,7 +103,7 @@ pub(crate) fn walker_steps(source: &orbital_core_base::schema::sexpr::SExpressio
     let meter = orbital_core_eval::evaluator::steps::StepMeter::new();
     ctx.set_step_meter(std::sync::Arc::clone(&meter));
     let unit = meter.enter(1_000_000_000, "Island", "TEST");
-    orbital_core_eval::evaluator::islands::walking(|| orbital_core_eval::evaluator::eval_expr(source, &ctx)).expect("evaluates");
+    walked(source, &ctx).expect("evaluates");
     unit.used()
 }
 
@@ -220,14 +241,14 @@ pub(crate) fn same_in_order(a: &Value, b: &Value) -> bool {
 
 pub(crate) struct Wasmi {
     pub(crate) modules: BTreeMap<String, (Vec<u8>, Vec<IslandCall>)>,
-    pub(crate) runs: std::rc::Rc<std::cell::Cell<usize>>,
+    pub(crate) runs: Runs,
     pub(crate) watched: Option<String>,
 }
 
 impl orbital_core_eval::evaluator::islands::IslandRunner for Wasmi {
     fn run(&self, key: &str, input: &[u8], steps_left: u64, meter: Option<&std::sync::Arc<orbital_core_eval::evaluator::steps::StepMeter>>) -> Option<(Vec<u8>, u64)> {
         if self.watched.as_deref() == Some(key) {
-            self.runs.set(self.runs.get() + 1);
+            self.runs.bump();
         }
         let engine = wasmi::Engine::default();
         let (wasm, calls) = self.modules.get(key)?;

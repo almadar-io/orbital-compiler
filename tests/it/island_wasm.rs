@@ -1,7 +1,7 @@
 //! A compiled island answers what the step engine answers, to the bit and the int-or-float tag, on std-force-sim's
 //! settle loop with ints and floats mixed in its inputs; where the engine fails, the island traps.
 
-use super::island_harness::{input_value, run, same, same_in_order, Seed, Wasmi};
+use super::island_harness::{input_value, run, same, same_in_order, Runs, Seed, Wasmi};
 use super::step_typing::{force_sim_schema, settle_loop};
 use orbital_compiler::island::{compile_island_of, islands_of, Island};
 use orbital_core_base::ir::step::island::encode;
@@ -370,10 +370,26 @@ fn kernel_ctx(
     ctx.build()
 }
 
-fn installed() -> std::rc::Rc<std::cell::Cell<usize>> {
-    orbital_core_eval::evaluator::islands::uninstall();
+struct Installed {
+    runs: Runs,
+    islands: orbital_core_eval::evaluator::islands::RunIslands,
+}
+
+impl Installed {
+    fn get(&self) -> usize {
+        self.runs.get()
+    }
+
+    fn on(&self, ctx: &orbital_core_eval::evaluator::BindingContext) -> orbital_core_eval::evaluator::BindingContext {
+        let mut ctx = ctx.child();
+        ctx.set_islands(self.islands.clone());
+        ctx
+    }
+}
+
+fn installed() -> Installed {
     let specs = islands_of(&force_sim_schema());
-    let runs = std::rc::Rc::new(std::cell::Cell::new(0));
+    let runs = Runs::default();
     let runner = Wasmi {
         modules: specs
             .iter()
@@ -382,45 +398,42 @@ fn installed() -> std::rc::Rc<std::cell::Cell<usize>> {
         runs: runs.clone(),
         watched: Some(settle_key()),
     };
-    orbital_core_eval::evaluator::islands::install(&specs, Box::new(runner)).expect("installs");
-    runs
+    let islands = orbital_core_eval::evaluator::islands::RunIslands::own(&specs, Box::new(runner)).expect("installs");
+    Installed { runs, islands }
 }
 
 #[test]
 fn the_kernel_answers_the_settle_loop_from_its_island_as_evaluation_would() {
     orbital_core_eval::evaluator::islands::tier_every_list_at_once();
     let source = settled_source();
-    orbital_core_eval::evaluator::islands::uninstall();
     let walked: Vec<Value> = [21, 22, 23]
         .iter()
-        .map(|seed| orbital_core_eval::evaluator::islands::walking(|| orbital_core_eval::evaluator::eval_expr(&source, &kernel_ctx(&inputs(*seed, 10, 8)))).expect("evaluates"))
+        .map(|seed| super::island_harness::walked(&source, &kernel_ctx(&inputs(*seed, 10, 8))).expect("evaluates"))
         .collect();
     let runs = installed();
     for (seed, expected) in [21, 22, 23].into_iter().zip(walked) {
-        let ctx = kernel_ctx(&inputs(seed, 10, 8));
+        let ctx = runs.on(&kernel_ctx(&inputs(seed, 10, 8)));
         let got = orbital_core_eval::evaluator::Evaluator::new()
             .evaluate(&source, &ctx)
             .expect("answers");
         assert!(same(&expected, &got), "seed {seed}");
     }
-    orbital_core_eval::evaluator::islands::uninstall();
     assert_eq!(runs.get(), 3);
 }
 
 #[test]
 fn natively_wasmtime_answers_the_settle_loop_as_evaluation_would() {
-    orbital_core_eval::evaluator::islands::uninstall();
     let specs = islands_of(&force_sim_schema());
     let runner = orbital_core_tier::WasmtimeRunner::new(&specs).expect("wasmtime compiles every island");
-    orbital_core_eval::evaluator::islands::install(&specs, Box::new(runner)).expect("installs");
+    let islands = orbital_core_eval::evaluator::islands::RunIslands::own(&specs, Box::new(runner)).expect("installs");
     let source = settled_source();
     for seed in [31, 32, 33] {
-        let ctx = kernel_ctx(&inputs(seed, 10, 8));
+        let mut ctx = kernel_ctx(&inputs(seed, 10, 8));
+        ctx.set_islands(islands.clone());
         let got = orbital_core_eval::evaluator::Evaluator::new().evaluate(&source, &ctx).expect("answers");
-        let expected = orbital_core_eval::evaluator::islands::walking(|| orbital_core_eval::evaluator::eval_expr(&source, &ctx)).expect("evaluates");
+        let expected = super::island_harness::walked(&source, &ctx).expect("evaluates");
         assert!(same(&expected, &got), "seed {seed}");
     }
-    orbital_core_eval::evaluator::islands::uninstall();
 }
 
 fn entered(ctx: &orbital_core_eval::evaluator::BindingContext, budget: u64) -> (orbital_core_eval::evaluator::BindingContext, orbital_core_eval::evaluator::steps::UnitSteps) {
@@ -438,12 +451,12 @@ fn a_compiled_run_charges_the_walkers_steps_and_runs_out_where_the_walker_does()
     let ctx = kernel_ctx(&inputs(41, 10, 8));
     let walked = {
         let (ctx, unit) = entered(&ctx, 1_000_000_000);
-        orbital_core_eval::evaluator::islands::walking(|| orbital_core_eval::evaluator::eval_expr(&source, &ctx)).expect("evaluates");
+        super::island_harness::walked(&source, &ctx).expect("evaluates");
         unit.used()
     };
     let runs = installed();
     let compiled = {
-        let (ctx, unit) = entered(&ctx, 1_000_000_000);
+        let (ctx, unit) = entered(&runs.on(&ctx), 1_000_000_000);
         orbital_core_eval::evaluator::Evaluator::new().evaluate(&source, &ctx).expect("answers");
         unit.used()
     };
@@ -451,14 +464,13 @@ fn a_compiled_run_charges_the_walkers_steps_and_runs_out_where_the_walker_does()
     assert_eq!(compiled, walked, "the island charges the walker's steps");
     for budget in [walked - 1, walked / 2] {
         let walker_error = {
-            orbital_core_eval::evaluator::islands::uninstall();
-            let (ctx, unit) = entered(&ctx, budget);
-            let error = orbital_core_eval::evaluator::islands::walking(|| orbital_core_eval::evaluator::eval_expr(&source, &ctx)).expect_err("runs out").to_string();
+                    let (ctx, unit) = entered(&ctx, budget);
+            let error = super::island_harness::walked(&source, &ctx).expect_err("runs out").to_string();
             (error, unit.used())
         };
         let runs = installed();
         let compiled_error = {
-            let (ctx, unit) = entered(&ctx, budget);
+            let (ctx, unit) = entered(&runs.on(&ctx), budget);
             let error = orbital_core_eval::evaluator::Evaluator::new().evaluate(&source, &ctx).expect_err("runs out").to_string();
             (error, unit.used())
         };
@@ -467,18 +479,17 @@ fn a_compiled_run_charges_the_walkers_steps_and_runs_out_where_the_walker_does()
         assert_eq!(compiled_error.0, walker_error.0, "budget {budget}");
         assert!(compiled_error.1 <= budget && walker_error.1 <= budget, "budget {budget}");
     }
-    orbital_core_eval::evaluator::islands::uninstall();
 }
 
 #[test]
 fn a_reused_native_instance_answers_after_a_trap_as_evaluation_would() {
-    orbital_core_eval::evaluator::islands::uninstall();
     let specs = islands_of(&force_sim_schema());
     let runner = orbital_core_tier::WasmtimeRunner::new(&specs).expect("wasmtime compiles every island");
-    orbital_core_eval::evaluator::islands::install(&specs, Box::new(runner)).expect("installs");
+    let islands = orbital_core_eval::evaluator::islands::RunIslands::own(&specs, Box::new(runner)).expect("installs");
     let source = settled_source();
-    let ctx = kernel_ctx(&inputs(51, 10, 8));
-    let expected = orbital_core_eval::evaluator::islands::walking(|| orbital_core_eval::evaluator::eval_expr(&source, &ctx)).expect("evaluates");
+    let mut ctx = kernel_ctx(&inputs(51, 10, 8));
+    ctx.set_islands(islands);
+    let expected = super::island_harness::walked(&source, &ctx).expect("evaluates");
     for _ in 0..2 {
         let (metered, unit) = entered(&ctx, 100);
         assert!(orbital_core_eval::evaluator::Evaluator::new().evaluate(&source, &metered).is_err(), "runs out");
@@ -486,7 +497,6 @@ fn a_reused_native_instance_answers_after_a_trap_as_evaluation_would() {
         let got = orbital_core_eval::evaluator::Evaluator::new().evaluate(&source, &ctx).expect("answers");
         assert!(same(&expected, &got));
     }
-    orbital_core_eval::evaluator::islands::uninstall();
 }
 
 #[test]
@@ -495,8 +505,9 @@ fn a_published_program_answers_on_a_thread_that_never_installed_islands() {
     let published = orbital_core_tier::publish_program(&force_sim_schema()).expect("publishes");
     assert!(published > 0, "the settle loop compiles");
     let source = settled_source();
-    let ctx = kernel_ctx(&inputs(61, 10, 8));
-    let expected = orbital_core_eval::evaluator::islands::walking(|| orbital_core_eval::evaluator::eval_expr(&source, &ctx)).expect("evaluates");
+    let mut ctx = kernel_ctx(&inputs(61, 10, 8));
+    ctx.set_islands(orbital_core_eval::evaluator::islands::RunIslands::published().expect("the publication carries islands"));
+    let expected = super::island_harness::walked(&source, &ctx).expect("evaluates");
     let answered = orbital_core_eval::evaluator::islands::stage(5);
     let got = std::thread::spawn(move || orbital_core_eval::evaluator::Evaluator::new().evaluate(&source, &ctx).expect("answers"))
         .join()
@@ -508,14 +519,13 @@ fn a_published_program_answers_on_a_thread_that_never_installed_islands() {
 #[test]
 fn control_without_islands_installed_the_kernel_only_evaluates() {
     let runs = installed();
-    orbital_core_eval::evaluator::islands::uninstall();
     let ctx = kernel_ctx(&inputs(24, 6, 3));
     let source = settled_source();
     let got = orbital_core_eval::evaluator::Evaluator::new()
         .evaluate(&source, &ctx)
         .expect("answers");
     assert!(same(
-        &orbital_core_eval::evaluator::islands::walking(|| orbital_core_eval::evaluator::eval_expr(&source, &ctx)).expect("evaluates"),
+        &super::island_harness::walked(&source, &ctx).expect("evaluates"),
         &got
     ));
     assert_eq!(runs.get(), 0);
@@ -544,14 +554,13 @@ fn where_the_island_traps_the_kernel_answers_evaluations_error() {
         ("boxes", Value::array(vec![])),
     ]);
     free.insert("rigs".to_string(), Value::array(rigs));
-    let ctx = kernel_ctx(&free);
+    let ctx = runs.on(&kernel_ctx(&free));
     let source = settled_source();
     let got = orbital_core_eval::evaluator::Evaluator::new()
         .evaluate(&source, &ctx)
         .map_err(|e| e.to_string());
     let expected =
-        orbital_core_eval::evaluator::islands::walking(|| orbital_core_eval::evaluator::eval_expr(&source, &ctx)).map_err(|e| e.to_string());
-    orbital_core_eval::evaluator::islands::uninstall();
+        super::island_harness::walked(&source, &ctx).map_err(|e| e.to_string());
     assert!(expected.is_err());
     assert_eq!(got.err(), expected.err());
     assert_eq!(runs.get(), 1);
@@ -564,9 +573,8 @@ fn control_an_expression_of_the_same_operator_and_length_is_not_the_island() {
     json[1] = serde_json::json!(["array/range", 0, 2]);
     let other: orbital_core_base::schema::SExpression =
         serde_json::from_value(json).expect("an expression");
-    let ctx = kernel_ctx(&inputs(25, 5, 2));
+    let ctx = runs.on(&kernel_ctx(&inputs(25, 5, 2)));
     let _ = orbital_core_eval::evaluator::Evaluator::new().evaluate(&other, &ctx);
-    orbital_core_eval::evaluator::islands::uninstall();
     assert_eq!(runs.get(), 0);
 }
 
@@ -580,18 +588,17 @@ fn a_second_install_adds_to_the_islands_and_keeps_those_installed() {
             .into_iter()
             .map(|spec| (spec.key, (spec.wasm, spec.calls)))
             .collect(),
-        runs: runs.clone(),
+        runs: runs.runs.clone(),
         watched: Some(settle_key()),
     };
-    orbital_core_eval::evaluator::islands::install(&none, Box::new(again)).expect("installs");
-    let ctx = kernel_ctx(&inputs(26, 6, 2));
+    let mut ctx = kernel_ctx(&inputs(26, 6, 2));
+    ctx.set_islands(runs.islands.with_runner(&none, Box::new(again)).expect("installs"));
     let source = settled_source();
     let got = orbital_core_eval::evaluator::Evaluator::new()
         .evaluate(&source, &ctx)
         .expect("answers");
-    orbital_core_eval::evaluator::islands::uninstall();
     assert!(same(
-        &orbital_core_eval::evaluator::islands::walking(|| orbital_core_eval::evaluator::eval_expr(&source, &ctx)).expect("evaluates"),
+        &super::island_harness::walked(&source, &ctx).expect("evaluates"),
         &got
     ));
     assert_eq!(runs.get(), 1);
@@ -897,7 +904,7 @@ fn walked_to_settled(
                 return (value.clone(), ctx);
             }
             let evaluated =
-                orbital_core_eval::evaluator::islands::walking(|| orbital_core_eval::evaluator::eval_expr(value, &ctx)).expect("evaluates");
+                super::island_harness::walked(value, &ctx).expect("evaluates");
             let mut child = ctx.child();
             child.set_local(name, evaluated);
             ctx = child;
@@ -939,11 +946,11 @@ fn a_layout_request_of_a_grouped_graph_settles_on_its_island_as_evaluation_would
     ))
     .expect("a payload");
     let (source, ctx) = walked_to_settled(&force_sim_schema(), payload);
+    let ctx = runs.on(&ctx);
     let got = orbital_core_eval::evaluator::Evaluator::new()
         .evaluate(&source, &ctx)
         .expect("answers");
-    let expected = orbital_core_eval::evaluator::islands::walking(|| orbital_core_eval::evaluator::eval_expr(&source, &ctx)).expect("evaluates");
-    orbital_core_eval::evaluator::islands::uninstall();
+    let expected = super::island_harness::walked(&source, &ctx).expect("evaluates");
     assert!(same(&expected, &got));
     assert_eq!(runs.get(), 1);
 }
@@ -961,11 +968,11 @@ fn a_host_holding_the_program_as_shipped_with_its_keys_sorted_still_settles_on_t
     ))
     .expect("a payload");
     let (source, ctx) = walked_to_settled(&held, payload);
+    let ctx = runs.on(&ctx);
     let got = orbital_core_eval::evaluator::Evaluator::new()
         .evaluate(&source, &ctx)
         .expect("answers");
-    let expected = orbital_core_eval::evaluator::islands::walking(|| orbital_core_eval::evaluator::eval_expr(&source, &ctx)).expect("evaluates");
-    orbital_core_eval::evaluator::islands::uninstall();
+    let expected = super::island_harness::walked(&source, &ctx).expect("evaluates");
     assert!(
         same_in_order(&expected, &got),
         "evaluation {expected}\nisland {got}"

@@ -163,7 +163,7 @@ fn compare_rounds(operator: &str, args: &[Arg], source: &SExpression, island: &I
         for (name, value) in &free {
             ctx = ctx.local(name, value.clone());
         }
-        let walked = orbital_core_eval::evaluator::islands::walking(|| orbital_core_eval::evaluator::eval_expr(source, &ctx.build())).map_err(|e| e.to_string());
+        let walked = super::island_harness::walked(source, &ctx.build()).map_err(|e| e.to_string());
         let ran = run_counted(island, &free).map(|(value, steps)| {
             charged = Some(steps);
             value
@@ -413,7 +413,7 @@ fn a_range_charges_the_walkers_steps_including_over_budget() {
             let meter = orbital_core_eval::evaluator::steps::StepMeter::new();
             ctx.set_step_meter(std::sync::Arc::clone(&meter));
             let unit = meter.enter(left, "Island", "TEST");
-            let walked = orbital_core_eval::evaluator::islands::walking(|| orbital_core_eval::evaluator::eval_expr(&source, &ctx));
+            let walked = super::island_harness::walked(&source, &ctx);
             let walker_used = unit.used();
             let exceeded = unit.exceeded();
             drop(unit);
@@ -480,7 +480,7 @@ fn compare_input(
     for (name, value) in free {
         ctx = ctx.local(name, value.clone());
     }
-    let walked = orbital_core_eval::evaluator::islands::walking(|| orbital_core_eval::evaluator::eval_expr(source, &ctx.build())).map_err(|e| e.to_string());
+    let walked = super::island_harness::walked(source, &ctx.build()).map_err(|e| e.to_string());
     let ran = run_counted(island, free);
     let natively = native.run(island, free);
     match (&walked, &ran) {
@@ -762,7 +762,7 @@ fn bench_compiled(name: &str, expr: serde_json::Value, inputs: Vec<(&'static str
     }
     let ctx = ctx.build();
     let start = std::time::Instant::now();
-    let walked = orbital_core_eval::evaluator::islands::walking(|| orbital_core_eval::evaluator::eval_expr(&source, &ctx)).expect("walks");
+    let walked = super::island_harness::walked(&source, &ctx).expect("walks");
     eprintln!("WALKER {name} {} ms checksum={}", start.elapsed().as_millis(), bench_checksum(&walked));
     let (island, native) = match built {
         Ok(pair) => pair,
@@ -857,7 +857,7 @@ fn bench_walker_ns_per_step() -> f64 {
     let ctx = ctx.build();
     let start = std::time::Instant::now();
     for _ in 0..5 {
-        orbital_core_eval::evaluator::islands::walking(|| orbital_core_eval::evaluator::eval_expr(&built.source, &ctx)).expect("walks");
+        super::island_harness::walked(&built.source, &ctx).expect("walks");
     }
     start.elapsed().as_nanos() as f64 / (5.0 * steps as f64)
 }
@@ -889,7 +889,7 @@ fn e6_bench_small_island_per_call() {
         let mut walked_sum = 0.0;
         let mut walked = Value::Null;
         for _ in 0..CALLS {
-            walked = orbital_core_eval::evaluator::islands::walking(|| orbital_core_eval::evaluator::eval_expr(&built.source, &ctx)).expect("walks");
+            walked = super::island_harness::walked(&built.source, &ctx).expect("walks");
             walked_sum += bench_scalar(&walked);
         }
         let walker_ns = start.elapsed().as_nanos() as f64 / f64::from(CALLS);
@@ -931,7 +931,7 @@ fn e6_bench_lab_pixels_split() {
         ctx = ctx.local(k, v.clone());
     }
     let ctx = ctx.build();
-    let walked = orbital_core_eval::evaluator::islands::walking(|| orbital_core_eval::evaluator::eval_expr(&built.source, &ctx)).expect("walks");
+    let walked = super::island_harness::walked(&built.source, &ctx).expect("walks");
     let runner = orbital_core_tier::WasmtimeRunner::new(&[built.spec.clone()]).expect("wasmtime runner");
     let answer_at = orbital_core_base::ir::step::island::ANSWER as usize;
     let one = || {
