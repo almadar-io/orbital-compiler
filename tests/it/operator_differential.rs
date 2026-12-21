@@ -409,8 +409,10 @@ fn a_range_charges_the_walkers_steps_including_over_budget() {
             for (name, value) in &free {
                 ctx = ctx.local(name, value.clone());
             }
-            let ctx = ctx.build();
-            let unit = orbital_core_eval::evaluator::steps::enter(left, "Island", "TEST");
+            let mut ctx = ctx.build();
+            let meter = orbital_core_eval::evaluator::steps::StepMeter::new();
+            ctx.set_step_meter(std::sync::Arc::clone(&meter));
+            let unit = meter.enter(left, "Island", "TEST");
             let walked = orbital_core_eval::evaluator::islands::walking(|| orbital_core_eval::evaluator::eval_expr(&source, &ctx));
             let walker_used = unit.used();
             let exceeded = unit.exceeded();
@@ -897,7 +899,7 @@ fn e6_bench_small_island_per_call() {
         let pairs: Vec<(&Value, &_)> = values.iter().zip(built.island.inputs.iter().map(|i| &i.machine)).collect();
         let bytes = orbital_core_base::ir::step::island::encode(&pairs).expect("encodes");
         let answer_of = || {
-            let (memory, _) = runner.run("island", &bytes, i64::MAX as u64).expect("runs");
+            let (memory, _) = runner.run("island", &bytes, i64::MAX as u64, None).expect("runs");
             let at = u32::from_le_bytes(memory[orbital_core_base::ir::step::island::ANSWER as usize..orbital_core_base::ir::step::island::ANSWER as usize + 4].try_into().expect("a word"));
             orbital_core_base::ir::step::island::decode(&memory, at, &built.island.output).expect("decodes")
         };
@@ -938,7 +940,7 @@ fn e6_bench_lab_pixels_split() {
         let pairs: Vec<(&Value, &_)> = values.iter().zip(built.island.inputs.iter().map(|i| &i.machine)).collect();
         let bytes = orbital_core_base::ir::step::island::encode(&pairs).expect("encodes");
         let t1 = std::time::Instant::now();
-        let (memory, _) = runner.run("island", &bytes, i64::MAX as u64).expect("runs");
+        let (memory, _) = runner.run("island", &bytes, i64::MAX as u64, None).expect("runs");
         let t2 = std::time::Instant::now();
         let at = u32::from_le_bytes(memory[answer_at..answer_at + 4].try_into().expect("a word"));
         let value = orbital_core_base::ir::step::island::decode(&memory, at, &built.island.output).expect("decodes");

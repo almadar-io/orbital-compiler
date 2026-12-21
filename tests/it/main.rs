@@ -60,6 +60,7 @@ mod page_source_identity;
 mod pattern_field_ref_validation;
 mod payload_entity_marker_rebind;
 mod persist_batch_validation;
+mod operator_site_residence;
 mod phase_f;
 mod pulled_sibling_keeps_own_entity;
 mod aux_entity_follows_alias_rebind;

@@ -144,7 +144,19 @@ pub(crate) fn validate_dispatch_residence(
     use orbital_core_base::runs_on::{expr_leg_touches, Residence};
     use std::collections::BTreeSet;
     let mut result = ValidationResult::new();
-    let residence = Residence::of_entities(entities.values());
+    let residence = match Residence::of_entities(entities.values())
+        .with_metadata_operator_sites(schema.metadata.as_ref().and_then(|m| m.operator_sites.as_ref()))
+    {
+        Ok(residence) => residence,
+        Err(message) => {
+            result.add_error(ValidationError::error(
+                ErrorCode::LanguageDataFault,
+                "_metadata.operatorSites",
+                message,
+            ));
+            return result;
+        }
+    };
     for (trait_def, path) in inline_traits(schema) {
         let arms = trait_def
             .state_machine

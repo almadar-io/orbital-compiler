@@ -30,8 +30,13 @@ pub enum ParseError {
 ///
 /// Supports .json and .orb (JSON) files, and .lolo through the registered source lowerer.
 pub fn parse_file(path: impl AsRef<Path>) -> Result<OrbitalSchema, ParseError> {
+    parse_file_with(path, &orbital_core_base::read_set::ReadRecorder::new())
+}
+
+/// [`parse_file`] noting the file on `reads`, so a cache keyed on them sees the program change.
+pub fn parse_file_with(path: impl AsRef<Path>, reads: &orbital_core_base::read_set::ReadRecorder) -> Result<OrbitalSchema, ParseError> {
     let path = path.as_ref();
-    let content = orbital_core_base::read_set::read_to_string(path)?;
+    let content = reads.read_to_string(path)?;
 
     // Determine format from extension
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("json");
@@ -130,7 +135,7 @@ mod tests {
 
     #[test]
     fn a_lolo_file_parses_through_the_registered_lowerer() {
-        crate::loader::register_source_lowerer(|path, _, _| orbital_test_support::lower_lolo_file(path));
+        crate::loader::register_source_lowerer(|path, loader, _| orbital_test_support::lower_lolo_file_in(path, loader.reads()));
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("door.lolo");
         std::fs::write(

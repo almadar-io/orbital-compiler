@@ -2946,8 +2946,8 @@ mod tests {
         }
 
         fn resolved(path: &std::path::Path) -> orbital_core_base::schema::OrbitalSchema {
-            crate::loader::register_source_lowerer(|path, _, _| {
-                orbital_test_support::lower_lolo_file(path)
+            crate::loader::register_source_lowerer(|path, loader, _| {
+                orbital_test_support::lower_lolo_file_in(path, loader.reads())
             });
             let start = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
             let user_store = orbital_core_base::behavior_packages::user_store_dir()

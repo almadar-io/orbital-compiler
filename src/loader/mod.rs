@@ -153,6 +153,10 @@ pub struct LoaderConfig {
     /// prefers an installed `almadar-std`-prefixed package (else the embedded
     /// phf map), then on a miss searches every OTHER package in this list.
     pub packages: Vec<BehaviorPackage>,
+
+    /// Where the files this load reads are recorded; a clone shares the recording, so a loader on another thread
+    /// takes its own.
+    pub reads: orbital_core_base::read_set::ReadRecorder,
 }
 
 /// One entry of a package's `behaviors/retired.json`: a behavior the package no longer ships and what replaces it.
@@ -201,6 +205,7 @@ impl Default for LoaderConfig {
             scoped_paths: HashMap::new(),
             allow_outside_base_path: false,
             packages: Vec::new(),
+            reads: Default::default(),
         }
     }
 }
@@ -372,8 +377,8 @@ impl Default for LoaderCache {
 // Behavior-package registry resolution
 // ============================================================================
 
-pub fn index_registry(root: &Path) -> Result<HashMap<String, PathBuf>, DiscoverError> {
-    index_registry_source(&RegistrySource::Materialized(root.to_path_buf()))
+pub fn index_registry(root: &Path, reads: &orbital_core_base::read_set::ReadRecorder) -> Result<HashMap<String, PathBuf>, DiscoverError> {
+    index_registry_source(&RegistrySource::Materialized(root.to_path_buf()), reads)
 }
 
 /// Recursively search `root` for a behavior named `name` (file `<name>.orb`).
@@ -383,8 +388,9 @@ pub fn index_registry(root: &Path) -> Result<HashMap<String, PathBuf>, DiscoverE
 pub fn resolve_behavior_in_registry(
     name: &str,
     source: &RegistrySource,
+    reads: &orbital_core_base::read_set::ReadRecorder,
 ) -> Result<Option<PathBuf>, DiscoverError> {
-    Ok(index_registry_source(source)?.remove(name))
+    Ok(index_registry_source(source, reads)?.remove(name))
 }
 
 // ============================================================================
@@ -622,7 +628,7 @@ fn prelower_with(
         for _ in 0..workers {
             let (shared, queue, wake, exports) = (shared.clone(), &queue, &wake, &exports);
             let spawned = std::thread::Builder::new().stack_size(64 * 1024 * 1024).spawn_scoped(scope, move || {
-                let mut loader = ExternalOrbitalLoader::new(config.clone());
+                let mut loader = ExternalOrbitalLoader::new(LoaderConfig { reads: Default::default(), ..config.clone() });
                 setup(&mut loader);
                 loader.shared = Some(shared);
                 loop {
@@ -687,7 +693,7 @@ impl ExternalOrbitalLoader {
         self.cache
             .cache
             .iter()
-            .filter(|(canonical, _)| self.cache_reads.get(*canonical).is_none_or(|reads| reads.is_current()))
+            .filter(|(canonical, _)| self.cache_reads.get(*canonical).is_none_or(|reads| self.config.reads.is_current(reads)))
             .map(|(canonical, loaded)| {
                 let uses = loaded.schema.orbitals.iter().flat_map(|o| o.uses.iter().flatten()).map(|u| u.from.to_string()).collect();
                 (canonical.clone(), (loaded.source_path.clone(), uses))
@@ -715,9 +721,9 @@ impl ExternalOrbitalLoader {
         import_path: &str,
         chain: &mut ImportChain,
     ) -> Result<(LoadedSchema, orbital_core_base::read_set::ReadSet), LoaderError> {
-        orbital_core_base::read_set::begin();
+        self.config.reads.begin();
         let schema = self.load_file(path, import_path, chain);
-        let reads = orbital_core_base::read_set::end();
+        let reads = self.config.reads.end();
         Ok((schema?, reads))
     }
 }
@@ -791,6 +797,11 @@ impl ExternalOrbitalLoader {
     }
 
     /// The canonical form of `path`, computed once per path for this loader.
+    /// The recording this loader notes the files it reads on.
+    pub fn reads(&self) -> &orbital_core_base::read_set::ReadRecorder {
+        &self.config.reads
+    }
+
     pub fn canonical(&mut self, path: &Path) -> PathBuf {
         if let Some(canonical) = self.canonical_paths.get(path) {
             return canonical.clone();
@@ -806,7 +817,7 @@ impl ExternalOrbitalLoader {
         let mut indexes = self.registry_index.borrow_mut();
         let index = match indexes.entry(source.root().to_path_buf()) {
             Entry::Occupied(e) => e.into_mut(),
-            Entry::Vacant(e) => e.insert(index_registry_source(source)?),
+            Entry::Vacant(e) => e.insert(index_registry_source(source, &self.config.reads)?),
         };
         Ok(index.get(name).cloned())
     }
@@ -826,7 +837,7 @@ impl ExternalOrbitalLoader {
             return Err(LoaderError::CircularImport(error));
         }
         let loaded: Result<(), LoaderError> = (|| {
-            if self.cache_reads.get(&canonical).is_some_and(|reads| !reads.is_current()) {
+            if self.cache_reads.get(&canonical).is_some_and(|reads| !self.config.reads.is_current(reads)) {
                 self.cache.remove_canonical(&canonical);
                 self.cache_reads.remove(&canonical);
             }
@@ -836,12 +847,12 @@ impl ExternalOrbitalLoader {
                     None => (Arc::new(self.lower_recorded(&absolute_path, import_path, chain)?), true),
                 };
                 if !ran_here {
-                    done.1.replay();
+                    self.config.reads.replay(&done.1);
                 }
                 self.cache.insert(canonical.clone(), done.0.clone());
                 self.cache_reads.insert(canonical.clone(), done.1.clone());
             } else if let Some(reads) = self.cache_reads.get(&canonical) {
-                reads.replay();
+                self.config.reads.replay(reads);
             }
             Ok(())
         })();
@@ -982,8 +993,8 @@ impl ExternalOrbitalLoader {
     /// Both candidates count as read, so a cache keyed on the reads sees either appear.
     fn source_file(&self, absolute_path: PathBuf) -> PathBuf {
         let source = absolute_path.with_extension("lolo");
-        orbital_core_base::read_set::note(&absolute_path);
-        orbital_core_base::read_set::note(&source);
+        self.config.reads.note(&absolute_path);
+        self.config.reads.note(&source);
         if !absolute_path.exists() && source.exists() && self.source_lowerer().is_some() {
             source
         } else {
@@ -1265,7 +1276,7 @@ impl ExternalOrbitalLoader {
     fn read_file(&mut self, path: &Path, import_path: &str, chain: &mut ImportChain) -> Result<LoadedSchema, LoaderError> {
         // A live package's behavior is its `.lolo` source, lowered on read.
         if path.extension().is_some_and(|e| e == "lolo") {
-            orbital_core_base::read_set::note(path);
+            self.config.reads.note(path);
             let schema = self.lower_source_file(path, chain)
                 .map_err(|e| LoaderError::SourceLowering(path.display().to_string(), e))?;
             return Ok(LoadedSchema {
@@ -1292,7 +1303,7 @@ impl ExternalOrbitalLoader {
         }
 
         // Read file
-        let content = orbital_core_base::read_set::read_to_string(path)?;
+        let content = self.config.reads.read_to_string(path)?;
 
         // Deserialize directly into the schema (single parse).
         let mut schema: OrbitalSchema = from_json_str(&content)
@@ -1658,8 +1669,8 @@ mod tests {
     #[test]
     fn a_warm_prelower_lowers_nothing_and_an_edited_file_lowers_alone() {
         static LOWERED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        fn lower(path: &Path, _: &mut ExternalOrbitalLoader, _: &mut ImportChain) -> Result<OrbitalSchema, String> {
-            orbital_core_base::read_set::note(path);
+        fn lower(path: &Path, loader: &mut ExternalOrbitalLoader, _: &mut ImportChain) -> Result<OrbitalSchema, String> {
+            loader.reads().note(path);
             LOWERED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             let name = path.file_stem().unwrap().to_string_lossy().to_string();
             let uses = if name == "a" { r#", "uses": [ { "from": "./leaf.lolo", "as": "Leaf" } ]"# } else { "" };
@@ -1893,26 +1904,26 @@ mod tests {
     #[test]
     fn index_registry_maps_every_nested_orb_by_stem() {
         let dir = tempdir_registry();
-        let index = index_registry(dir.path()).unwrap();
+        let index = index_registry(dir.path(), &Default::default()).unwrap();
         assert_eq!(index.len(), 2);
         assert!(index["std-realtime-chat"].ends_with("app/organisms/std-realtime-chat.orb"));
         assert!(index["std-modal"].ends_with("ui/core/atoms/std-modal.orb"));
         let source = RegistrySource::Materialized(dir.path().to_path_buf());
         assert_eq!(
-            resolve_behavior_in_registry("std-modal", &source).unwrap(),
+            resolve_behavior_in_registry("std-modal", &source, &Default::default()).unwrap(),
             Some(index["std-modal"].clone())
         );
-        assert_eq!(resolve_behavior_in_registry("notes", &source).unwrap(), None);
+        assert_eq!(resolve_behavior_in_registry("notes", &source, &Default::default()).unwrap(), None);
     }
 
     #[test]
     fn index_registry_refuses_duplicate_names_instead_of_selecting_one() {
         let dir = tempdir_registry();
         std::fs::write(dir.path().join("app/organisms/std-modal.orb"), "{}").unwrap();
-        let error = index_registry(dir.path()).unwrap_err();
+        let error = index_registry(dir.path(), &Default::default()).unwrap_err();
         assert!(matches!(error, DiscoverError::DuplicateBehaviorName { .. }));
         let source = RegistrySource::Materialized(dir.path().to_path_buf());
-        assert!(resolve_behavior_in_registry("std-modal", &source).is_err());
+        assert!(resolve_behavior_in_registry("std-modal", &source, &Default::default()).is_err());
     }
 
     #[test]
@@ -2471,7 +2482,7 @@ mod tests {
     }
 
     fn sibling_loader(dir: &Path) -> ExternalOrbitalLoader {
-        register_source_lowerer(|path, _, _| orbital_test_support::lower_lolo_file(path));
+        register_source_lowerer(|path, loader, _| orbital_test_support::lower_lolo_file_in(path, loader.reads()));
         ExternalOrbitalLoader::new(LoaderConfig {
             base_path: dir.to_path_buf(),
             ..Default::default()
@@ -2558,7 +2569,7 @@ mod embedded_loader_tests {
     use super::*;
 
     fn std_loader_config() -> LoaderConfig {
-        register_source_lowerer(|path, _, _| orbital_test_support::lower_lolo_file(path));
+        register_source_lowerer(|path, loader, _| orbital_test_support::lower_lolo_file_in(path, loader.reads()));
         let std_pkg = orbital_test_support::installed_package(
             "almadar-std",
             Path::new(env!("CARGO_MANIFEST_DIR")),

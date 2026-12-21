@@ -1453,11 +1453,13 @@ pub(crate) fn inline_traits(
                                         Ok(())
                                     };
                                     let bound_binding = gate
+                                        .inspect_err(|reason| ctx.refusals.borrow_mut().record("bind_gate", *reason))
                                         .and_then(|()| {
                                             bind_deferred_use(
                                                 &pristine,
                                                 TraitBinding { id: decl_id.clone(), ..binding.clone() },
                                                 entity_ids,
+                                                &mut ctx.refusals.borrow_mut(),
                                             )
                                         })
                                         .ok();

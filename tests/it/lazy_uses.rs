@@ -114,6 +114,7 @@ fn split_schema(
     schema: OrbitalSchema,
 ) -> Result<(OrbitalSchema, Vec<orbital_compiler::phases::lazy::ResolvedLazy>), CompilerError> {
     resolve_program_with_path(schema, &CompilerOptions::default(), Some(&site.path))
+        .map(|(schema, lazy, _)| (schema, lazy))
 }
 
 fn inline_code(err: CompilerError) -> &'static str {
@@ -603,7 +604,7 @@ fn a_program_without_lazy_imports_compiles_to_the_same_ir_from_its_split_resolve
     let s = site(&[home(EAGER_USE, ""), blog(EAGER_USE, REMAP)], true);
     let options = CompilerOptions::default();
     let direct = orbital_compiler::phases::compile_file_with_source(&s.path, &s.path, &options).expect("compiles from the file");
-    let (resolved, lazy) = orbital_compiler::phases::lazy::resolve_program_with_path(parse_file(&s.path).expect("parses"), &options, Some(&s.path))
+    let (resolved, lazy, _) = orbital_compiler::phases::lazy::resolve_program_with_path(parse_file(&s.path).expect("parses"), &options, Some(&s.path))
         .expect("resolves");
     assert!(lazy.is_empty());
     let reused = orbital_compiler::phases::compile_schema_with_path(resolved, &options, Some(&s.path)).expect("compiles from the resolve");
@@ -641,7 +642,7 @@ fn a_program_without_lazy_imports_resolves_the_same_in_its_compiled_and_split_fo
     let options = CompilerOptions::default();
     let compiled = orbital_compiler::phases::resolve_compiled_program_with_path(parse_file(&s.path).expect("parses"), &options, Some(&s.path))
         .expect("resolves compiled");
-    let (mut split, lazy) = orbital_compiler::phases::lazy::resolve_program_with_path(parse_file(&s.path).expect("parses"), &options, Some(&s.path))
+    let (mut split, lazy, _) = orbital_compiler::phases::lazy::resolve_program_with_path(parse_file(&s.path).expect("parses"), &options, Some(&s.path))
         .expect("resolves split");
     assert!(lazy.is_empty());
     orbital_core_eval::link::normalize_fn_shapes(&mut split);
@@ -791,7 +792,7 @@ fn an_imported_program_resolves_its_own_lazy_references_when_a_composer_takes_on
     )
     .expect("write dev");
     let parsed = parse_file(&dev).expect("dev parses");
-    let (schema, lazy) = resolve_program_with_path(parsed, &CompilerOptions::default(), Some(&dev)).expect("resolves");
+    let (schema, lazy, _) = resolve_program_with_path(parsed, &CompilerOptions::default(), Some(&dev)).expect("resolves");
     assert!(lazy.is_empty(), "the composer's own uses are eager, so nothing splits off");
     assert!(serde_json::to_string(&schema).unwrap().contains("Why we started"));
     let pages: Vec<&str> = schema
@@ -818,7 +819,7 @@ fn control_an_eager_two_level_import_carries_the_pages() {
     )
     .expect("write dev");
     let parsed = parse_file(&dev).expect("dev parses");
-    let (schema, lazy) = resolve_program_with_path(parsed, &CompilerOptions::default(), Some(&dev)).expect("resolves");
+    let (schema, lazy, _) = resolve_program_with_path(parsed, &CompilerOptions::default(), Some(&dev)).expect("resolves");
     assert!(lazy.is_empty());
     assert!(serde_json::to_string(&schema).unwrap().contains("Why we started"));
     let pages: Vec<&str> = schema
@@ -1113,7 +1114,7 @@ fn about() -> String {
 fn split_pages_moves_every_page_after_the_first_into_a_lazy_part() {
     let s = site_with(&[home("", ""), about()], None);
     let options = CompilerOptions { split_pages: true, ..CompilerOptions::default() };
-    let (schema, lazy) = resolve_program_with_path(parse_file(&s.path).expect("parses"), &options, Some(&s.path)).expect("resolves");
+    let (schema, lazy, _) = resolve_program_with_path(parse_file(&s.path).expect("parses"), &options, Some(&s.path)).expect("resolves");
     assert_eq!(schema.orbitals.iter().map(|o| o.name.as_str()).collect::<Vec<_>>(), vec!["Home", "About"]);
     let stub = schema.orbitals.iter().find(|o| o.name == "About").expect("About's eager stub");
     assert!(stub.traits.is_empty() && stub.pages.iter().flatten().next().is_none(), "the stub holds only the entity");
@@ -1125,7 +1126,7 @@ fn split_pages_moves_every_page_after_the_first_into_a_lazy_part() {
 #[test]
 fn control_split_pages_off_keeps_every_page_eager() {
     let s = site_with(&[home("", ""), about()], None);
-    let (schema, lazy) = resolve_program_with_path(parse_file(&s.path).expect("parses"), &CompilerOptions::default(), Some(&s.path)).expect("resolves");
+    let (schema, lazy, _) = resolve_program_with_path(parse_file(&s.path).expect("parses"), &CompilerOptions::default(), Some(&s.path)).expect("resolves");
     assert_eq!(schema.orbitals.len(), 2);
     assert!(lazy.is_empty());
     assert!(schema.lazy_pages.is_none());
@@ -1151,7 +1152,7 @@ fn boot() -> String {
 fn split_pages_keeps_the_first_route_page_not_a_protocol_page_eager() {
     let s = site_with(&[boot(), home("", ""), about()], None);
     let options = CompilerOptions { split_pages: true, ..CompilerOptions::default() };
-    let (schema, lazy) = resolve_program_with_path(parse_file(&s.path).expect("parses"), &options, Some(&s.path)).expect("resolves");
+    let (schema, lazy, _) = resolve_program_with_path(parse_file(&s.path).expect("parses"), &options, Some(&s.path)).expect("resolves");
     assert_eq!(schema.orbitals.iter().map(|o| o.name.as_str()).collect::<Vec<_>>(), vec!["Boot", "Home", "About"]);
     assert_eq!(lazy.len(), 1);
     assert_eq!(lazy[0].orbital, "About");
@@ -1164,7 +1165,7 @@ fn split_pages_leaves_a_second_orbital_sharing_the_entry_path_eager() {
     twin = twin.replace("\"/about\"", "\"/\"");
     let s = site_with(&[home("", ""), twin], None);
     let options = CompilerOptions { split_pages: true, ..CompilerOptions::default() };
-    let (schema, lazy) = resolve_program_with_path(parse_file(&s.path).expect("parses"), &options, Some(&s.path)).expect("resolves");
+    let (schema, lazy, _) = resolve_program_with_path(parse_file(&s.path).expect("parses"), &options, Some(&s.path)).expect("resolves");
     assert_eq!(schema.orbitals.len(), 2, "the tied route page stays eager");
     assert!(lazy.is_empty());
 }
@@ -1191,7 +1192,7 @@ fn entity_count(schema: &OrbitalSchema, name: &str) -> usize {
 #[test]
 fn split_pages_keeps_a_lazy_orbitals_entity_in_an_eager_stub_of_its_orbital() {
     let s = site_with(&[home("", &linking_trait("AboutState")), about()], None);
-    let (schema, lazy) =
+    let (schema, lazy, _) =
         resolve_program_with_path(parse_file(&s.path).expect("parses"), &split_pages_options(), Some(&s.path)).expect("resolves");
     assert_eq!(lazy.len(), 1);
     let stub = schema.orbitals.iter().find(|o| o.name == "About").expect("stub in the importer");

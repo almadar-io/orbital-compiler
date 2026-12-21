@@ -32,7 +32,16 @@ use std::collections::{BTreeMap, HashMap};
 /// Predictions per (trait name, transition index within that trait).
 pub type AwaitRenderMap = HashMap<(String, usize), Vec<AwaitRender>>;
 
-pub fn predict_await_renders(schema: &OrbitalSchema) -> AwaitRenderMap {
+/// A prediction that could not be made, or a trait the predictions could not be written into.
+#[derive(Debug, thiserror::Error)]
+pub enum AwaitRenderError {
+    #[error("`_metadata.operatorSites`: {0}")]
+    OperatorSites(String),
+    #[error(transparent)]
+    Instantiate(#[from] orbital_core_base::schema::instantiate::InstantiateError),
+}
+
+pub fn predict_await_renders(schema: &OrbitalSchema) -> Result<AwaitRenderMap, AwaitRenderError> {
     let linked: Vec<std::sync::Arc<TraitDefinition>> = schema
         .orbitals
         .iter()
@@ -52,7 +61,9 @@ pub fn predict_await_renders(schema: &OrbitalSchema) -> AwaitRenderMap {
                     orbital_core_base::schema::EntityRef::Inline(def) => Some(def),
                     _ => None,
                 })
-        }));
+        }))
+        .with_metadata_operator_sites(schema.metadata.as_ref().and_then(|m| m.operator_sites.as_ref()))
+        .map_err(AwaitRenderError::OperatorSites)?;
     let mut out = AwaitRenderMap::new();
     for seed in &traits {
         for (idx, transition) in seed.state_machine.transitions.iter().enumerate() {
@@ -126,7 +137,7 @@ pub fn predict_await_renders(schema: &OrbitalSchema) -> AwaitRenderMap {
             }
         }
     }
-    out
+    Ok(out)
 }
 
 fn collect(
@@ -414,13 +425,13 @@ impl AwaitRenderTree for orbital_core_base::value::Value {
 /// Write the predictions into a serialized resolved schema (`orbital resolve`
 /// output, which the runtime path reads): each matching transition object gains
 /// `awaitRender`. In-memory only — the registry `.orb` never carries it.
-pub fn attach_await_renders<T: AwaitRenderTree>(schema: &OrbitalSchema, value: &mut T) {
-    let predictions = predict_await_renders(schema);
+pub fn attach_await_renders<T: AwaitRenderTree>(schema: &OrbitalSchema, value: &mut T) -> Result<(), AwaitRenderError> {
+    let predictions = predict_await_renders(schema)?;
     if predictions.is_empty() {
-        return;
+        return Ok(());
     }
     let Some(orbitals) = value.child_mut("orbitals").and_then(T::elements_mut) else {
-        return;
+        return Ok(());
     };
     for orbital in orbitals {
         let Some(traits) = orbital.child_mut("traits").and_then(T::elements_mut) else {
@@ -444,12 +455,13 @@ pub fn attach_await_renders<T: AwaitRenderTree>(schema: &OrbitalSchema, value: &
             }
         }
     }
+    Ok(())
 }
 
 /// [`attach_await_renders`] on the schema itself: each predicted transition's `await_render` is set, so a host that
 /// opens the typed program carries what the printed resolve output carries.
-pub fn set_await_renders(schema: &mut OrbitalSchema) -> Result<(), orbital_core_base::schema::instantiate::InstantiateError> {
-    let predictions = predict_await_renders(schema);
+pub fn set_await_renders(schema: &mut OrbitalSchema) -> Result<(), AwaitRenderError> {
+    let predictions = predict_await_renders(schema)?;
     if predictions.is_empty() {
         return Ok(());
     }
@@ -520,7 +532,7 @@ mod tests {
             serde_json::json!([])
         )]));
         let mut tree = serde_json::to_value(&s).unwrap();
-        attach_await_renders(&s, &mut tree);
+        attach_await_renders(&s, &mut tree).expect("sites parse");
         let read_back: OrbitalSchema = from_json_value(&tree).expect("the printed tree is a schema");
         let mut typed = s.clone();
         set_await_renders(&mut typed).expect("a bound trait instantiates");
@@ -543,9 +555,9 @@ mod tests {
             serde_json::json!([])
         )]));
         let mut tree = serde_json::to_value(&s).unwrap();
-        attach_await_renders(&s, &mut tree);
+        attach_await_renders(&s, &mut tree).expect("sites parse");
         let mut value = orbital_core_base::value_serialize::to_value(&s).unwrap();
-        attach_await_renders(&s, &mut value);
+        attach_await_renders(&s, &mut value).expect("sites parse");
         let from_tree: orbital_core_base::value::Value = from_json_value(&tree).unwrap();
         let path = "orbitals.0.traits.0.stateMachine.transitions.0.awaitRender";
         assert_eq!(value.get_path(path).as_deref(), from_tree.get_path(path).as_deref());
@@ -566,7 +578,7 @@ mod tests {
             ]),
             serde_json::json!([])
         )]));
-        let p = predict_await_renders(&s);
+        let p = predict_await_renders(&s).expect("sites parse");
         assert_eq!(
             p.get(&("Browse".to_string(), 0)).unwrap(),
             &vec![AwaitRender {
@@ -591,7 +603,7 @@ mod tests {
             item.browser = true;
             item.collection = Some("items".into());
         }
-        assert!(predict_await_renders(&s)
+        assert!(predict_await_renders(&s).expect("sites parse")
             .get(&("Browse".to_string(), 0))
             .is_none());
     }
@@ -609,7 +621,7 @@ mod tests {
             ]),
             serde_json::json!([])
         )]));
-        let p = predict_await_renders(&s);
+        let p = predict_await_renders(&s).expect("sites parse");
         let SkeletonNode::Stack { stack } = &p.get(&("Browse".to_string(), 0)).unwrap()[0].skeleton
         else {
             panic!("stack")
@@ -640,7 +652,7 @@ mod tests {
             ]),
             serde_json::json!([])
         )]));
-        let p = predict_await_renders(&s);
+        let p = predict_await_renders(&s).expect("sites parse");
         assert_eq!(
             p.get(&("Browse".to_string(), 0)).unwrap()[0].skeleton,
             shape("grid")
@@ -662,7 +674,7 @@ mod tests {
         );
         t["config"]["look"] = serde_json::json!({ "type": "string", "default": "list" });
         t["config"]["unset"] = serde_json::json!({ "type": "string" });
-        let p = predict_await_renders(&schema(serde_json::json!([t])));
+        let p = predict_await_renders(&schema(serde_json::json!([t]))).expect("sites parse");
         let SkeletonNode::Stack { stack } = &p.get(&("Browse".to_string(), 0)).unwrap()[0].skeleton
         else {
             panic!("stack")
@@ -683,7 +695,7 @@ mod tests {
             ]),
             serde_json::json!([])
         )]));
-        assert!(predict_await_renders(&s)
+        assert!(predict_await_renders(&s).expect("sites parse")
             .get(&("Browse".to_string(), 0))
             .is_none());
     }
@@ -704,7 +716,7 @@ mod tests {
             ]),
             serde_json::json!([])
         )]));
-        assert!(predict_await_renders(&s)
+        assert!(predict_await_renders(&s).expect("sites parse")
             .get(&("Browse".to_string(), 0))
             .is_none());
     }
@@ -727,7 +739,7 @@ mod tests {
                 serde_json::json!([{ "event": "Browse.LOADED", "triggers": "REFRESH" }])
             )
         ]));
-        let p = predict_await_renders(&s);
+        let p = predict_await_renders(&s).expect("sites parse");
         assert_eq!(
             p.get(&("Browse".to_string(), 0)).unwrap(),
             &vec![AwaitRender {
@@ -749,7 +761,7 @@ mod tests {
             ]),
             serde_json::json!([])
         )]));
-        assert!(predict_await_renders(&s)
+        assert!(predict_await_renders(&s).expect("sites parse")
             .get(&("Browse".to_string(), 0))
             .is_none());
     }
@@ -763,6 +775,6 @@ mod tests {
             ]),
             serde_json::json!([])
         )]));
-        assert!(predict_await_renders(&s).is_empty());
+        assert!(predict_await_renders(&s).expect("sites parse").is_empty());
     }
 }

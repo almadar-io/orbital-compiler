@@ -234,7 +234,7 @@ fn lazy_program() -> Program {
 #[test]
 fn each_lazy_behavior_resolves_as_it_does_imported_eagerly() {
     let p = lazy_program();
-    let (_, lazy) = resolve_program_with_path(parse_file(&p.path).unwrap(), &CompilerOptions::default(), Some(&p.path)).expect("resolves");
+    let (_, lazy, _) = resolve_program_with_path(parse_file(&p.path).unwrap(), &CompilerOptions::default(), Some(&p.path)).expect("resolves");
     let mut eager = parse_file(&p.path).unwrap();
     compile_lazy_as_routes(&mut eager);
     let eager = resolve_schema_with_path(eager, &CompilerOptions::default(), Some(&p.path)).expect("eager");
@@ -259,7 +259,7 @@ fn resolution_puts_each_programs_own_messages_in_it() {
     std::fs::write(dir.join("locales/en/other.json"), r#"{"title":"Elsewhere"}"#).unwrap();
     std::fs::write(dir.join("post.orb"), POST.replace(r#""content": "Why we started""#, r#""content": ["i18n/t", "post:title"]"#)).unwrap();
     std::fs::write(dir.join("other.orb"), OTHER.replace(r#""content": "Other""#, r#""content": ["i18n/t", "other:title"]"#)).unwrap();
-    let (importer, lazy) = resolve_program_with_path(
+    let (importer, lazy, _) = resolve_program_with_path(
         parse_file(&p.path).unwrap(),
         &CompilerOptions::default(),
         Some(&p.path),
@@ -330,25 +330,25 @@ fn each_lazy_behavior_is_stored_under_a_key_naming_its_resolved_program() {
         lazy_cache: orbital_compiler::phases::lazy::LazyCache(Some(cache.clone() as std::sync::Arc<dyn orbital_compiler::phases::lazy::LazyResolveCache>)),
         ..CompilerOptions::default()
     };
-    let (_, lazy) = resolve_program_with_path(parse_file(&site.path).unwrap(), &options, Some(&site.path)).expect("resolves");
+    let (_, lazy, _) = resolve_program_with_path(parse_file(&site.path).unwrap(), &options, Some(&site.path)).expect("resolves");
     assert_eq!(lazy.len(), 2);
     for child in &lazy {
         let key = child.cache_key.as_deref().expect("a stored behavior names its key");
         let stored = orbital_compiler::phases::lazy::LazyResolveCache::get(cache.as_ref(), key).expect("stored");
         assert_eq!(serde_json::to_value(&stored.resolved.schema).unwrap(), serde_json::to_value(&child.schema).unwrap(), "{}", child.orbital);
     }
-    let (_, again) = resolve_program_with_path(parse_file(&site.path).unwrap(), &options, Some(&site.path)).expect("resolves");
+    let (_, again, _) = resolve_program_with_path(parse_file(&site.path).unwrap(), &options, Some(&site.path)).expect("resolves");
     assert_eq!(again.iter().map(|c| c.cache_key.clone()).collect::<Vec<_>>(), lazy.iter().map(|c| c.cache_key.clone()).collect::<Vec<_>>(), "the same program stores under the same keys");
 }
 
 #[test]
 fn control_without_a_lazy_cache_nothing_names_a_key() {
     let site = lazy_blogs();
-    let (_, lazy) = resolve_program_with_path(parse_file(&site.path).unwrap(), &CompilerOptions::default(), Some(&site.path)).expect("resolves");
+    let (_, lazy, _) = resolve_program_with_path(parse_file(&site.path).unwrap(), &CompilerOptions::default(), Some(&site.path)).expect("resolves");
     assert!(lazy.iter().all(|c| c.cache_key.is_none()));
 }
 
-fn describing_stub(value: &serde_json::Value, _from: Option<&Path>) -> Result<serde_json::Value, String> {
+fn describing_stub(value: &serde_json::Value, _from: Option<&Path>, _reads: &orbital_core_base::read_set::ReadRecorder) -> Result<serde_json::Value, String> {
     Ok(serde_json::json!({ "value": value }))
 }
 
@@ -371,7 +371,7 @@ fn a_lazy_behavior_holds_what_the_resolve_answers_for_it_build_time_answers_incl
     let post = describing_post();
     assert!(post.contains("behavior/describe") && post.contains("DESCRIBE_FAILED"), "the fixture edit applied");
     std::fs::write(site.path.parent().expect("a program directory").join("post.orb"), post).expect("write post");
-    let (_, lazy) = resolve_program_with_path(parse_file(&site.path).unwrap(), &CompilerOptions::default(), Some(&site.path)).expect("resolves");
+    let (_, lazy, _) = resolve_program_with_path(parse_file(&site.path).unwrap(), &CompilerOptions::default(), Some(&site.path)).expect("resolves");
     assert_eq!(lazy.len(), 2);
     for child in &lazy {
         let text = serde_json::to_string(&child.schema).unwrap();

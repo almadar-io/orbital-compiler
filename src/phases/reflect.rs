@@ -15,7 +15,7 @@ use std::sync::OnceLock;
 /// `orb behaviors describe` for a trait value: the same answer the host gives at runtime. A
 /// relative literal resolves from the program that names it (`from`), as its `uses` do.
 pub type TraitDescriber =
-    fn(&serde_json::Value, Option<&Path>) -> Result<serde_json::Value, String>;
+    fn(&serde_json::Value, Option<&Path>, &orbital_core_base::read_set::ReadRecorder) -> Result<serde_json::Value, String>;
 
 static DESCRIBER: OnceLock<TraitDescriber> = OnceLock::new();
 
@@ -36,7 +36,11 @@ const DESCRIBE: &str = "behavior/describe";
 /// The answers one fold has computed. A fold owns its cache and drops it on return, so nothing a
 /// build described outlives the build.
 #[derive(Default)]
-struct Described(std::collections::HashMap<(String, Option<std::path::PathBuf>), serde_json::Value>);
+struct Described {
+    answers: std::collections::HashMap<(String, Option<std::path::PathBuf>), serde_json::Value>,
+    /// Where a describer notes the files its answer reads.
+    reads: orbital_core_base::read_set::ReadRecorder,
+}
 
 /// Fold a program a runtime receives: the program and every lazily-used behavior it carries,
 /// sharing one set of answers.
@@ -44,8 +48,9 @@ pub fn fold_program(
     schema: &mut OrbitalSchema,
     lazy: &mut [super::lazy::ResolvedLazy],
     from: Option<&Path>,
+    reads: &orbital_core_base::read_set::ReadRecorder,
 ) -> CompileResult<()> {
-    fold_program_with(schema, lazy, from, &mut Described::default())
+    fold_program_with(schema, lazy, from, &mut Described { reads: reads.clone(), ..Default::default() })
 }
 
 fn fold_program_with(
@@ -285,7 +290,7 @@ fn describe_once(
         value.to_string(),
         from.and_then(Path::parent).map(Path::to_path_buf),
     );
-    if let Some(hit) = described.0.get(&key) {
+    if let Some(hit) = described.answers.get(&key) {
         return Ok(hit.clone());
     }
     if IN_PROGRESS.with(|stack| stack.borrow().contains(&key)) {
@@ -294,11 +299,11 @@ fn describe_once(
         )));
     }
     IN_PROGRESS.with(|stack| stack.borrow_mut().push(key.clone()));
-    let answered = describer(value, from);
+    let answered = describer(value, from, &described.reads);
     IN_PROGRESS.with(|stack| stack.borrow_mut().pop());
     let description = answered
         .map_err(|e| reflection_error(format!("cannot describe {value} at build time: {e}")))?;
-    described.0.insert(key, description.clone());
+    described.answers.insert(key, description.clone());
     Ok(description)
 }
 
@@ -335,7 +340,7 @@ mod tests {
 
     static CALLS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
-    fn stub(value: &serde_json::Value, _from: Option<&Path>) -> Result<serde_json::Value, String> {
+    fn stub(value: &serde_json::Value, _from: Option<&Path>, _reads: &orbital_core_base::read_set::ReadRecorder) -> Result<serde_json::Value, String> {
         CALLS
             .lock()
             .unwrap()
@@ -375,7 +380,7 @@ mod tests {
         serde_json::to_value(&td.state_machine.transitions[0].effects).expect("effects")
     }
 
-    fn describes_itself(value: &serde_json::Value, from: Option<&Path>) -> Result<serde_json::Value, String> {
+    fn describes_itself(value: &serde_json::Value, from: Option<&Path>, _reads: &orbital_core_base::read_set::ReadRecorder) -> Result<serde_json::Value, String> {
         describe_once(&mut Described::default(), describes_itself, value, from).map_err(|e| e.to_string())
     }
 
@@ -613,7 +618,7 @@ mod tests {
             lazy: Vec::new(),
             cache_key: None,
         }];
-        fold_program(&mut root, &mut lazy, None).expect("fold");
+        fold_program(&mut root, &mut lazy, None, &Default::default()).expect("fold");
         assert_eq!(calls_for("DescribedAcrossLazy"), 1);
     }
 

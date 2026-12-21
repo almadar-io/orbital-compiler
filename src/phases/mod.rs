@@ -46,7 +46,7 @@ pub use compose::{compose_schema, ComposeConfig};
 pub use cross_file_ids::{resolve_cross_file_id_edges, CrossFileIdError};
 pub use enrich::{enrich_schema, EnrichmentConfig};
 pub use inline::{inline_schema, InlineConfig, InlineError};
-pub use parse::{parse_file, parse_json, ParseError};
+pub use parse::{parse_file, parse_file_with, parse_json, ParseError};
 pub use resolve::{resolve_to_oir, ResolveError};
 pub use validate::{validate_schema, validate_schema_joining, ValidationError as SchemaValidationError};
 pub use validation::sync::ExtraPatterns;
@@ -222,7 +222,7 @@ pub fn compile_file(path: impl AsRef<Path>, options: &CompilerOptions) -> Compil
     let _span = tracing::info_span!(target: ns::COMPILER, "compile", file = %path.display()).entered();
 
     // Phase 1: Parse
-    let schema = tracing::info_span!(target: ns::COMPILER, "parse").in_scope(|| parse_file(path))?;
+    let schema = tracing::info_span!(target: ns::COMPILER, "parse").in_scope(|| parse_file_with(path, &options.inline.loader_config.reads))?;
 
     // Continue with common compilation, passing source path for inline phase
     compile_schema_with_path(schema, options, Some(path))
@@ -235,7 +235,7 @@ pub fn compile_file_with_source(
     source_path: &Path,
     options: &CompilerOptions,
 ) -> CompileResult<OirModule> {
-    let schema = parse_file(path.as_ref())?;
+    let schema = parse_file_with(path.as_ref(), &options.inline.loader_config.reads)?;
     compile_schema_with_path(schema, options, Some(source_path))
 }
 
@@ -315,7 +315,7 @@ pub(crate) fn resolve_schema_with_inline(
         validation::effect::record_declared_shapes(&mut schema)?;
 
         if let (Some(path), true) = (source_path, schema.locales.as_ref().is_some_and(|l| !l.is_empty())) {
-            let messages = messages::merged_catalogs(&schema, path.parent().unwrap_or(Path::new("."))).map_err(CompilerError::Catalog)?;
+            let messages = messages::merged_catalogs(&schema, path.parent().unwrap_or(Path::new(".")), &inline.loader_config.reads).map_err(CompilerError::Catalog)?;
             schema.messages = Some(messages);
         }
         Ok(())
@@ -323,7 +323,11 @@ pub(crate) fn resolve_schema_with_inline(
 
     tracing::info_span!(target: ns::COMPILER, "callbacks").in_scope(|| raw_callbacks_as_lambdas(&mut schema));
 
-    tracing::info_span!(target: ns::COMPILER, "share").in_scope(|| orbital_core_eval::link::share_uses(&mut schema))?;
+    let mut refusals = orbital_core_eval::link::RefusalLog::default();
+    tracing::info_span!(target: ns::COMPILER, "share").in_scope(|| orbital_core_eval::link::share_uses(&mut schema, &mut refusals))?;
+    if let Some(session) = inline.session.as_ref() {
+        session.absorb_refusals(refusals);
+    }
 
     schema.resolved = Some(orbital_core_base::schema::ResolvedMark {
         orb: env!("CARGO_PKG_VERSION").to_string(),
@@ -718,7 +722,7 @@ mod tests {
         // Discover installed behavior packages from this crate's manifest
         // dir (the monorepo workspace link), not the process cwd — mirrors
         // `CompilerOptions::from_env` rooted at a stable path for tests.
-        crate::loader::register_source_lowerer(|path, _, _| orbital_test_support::lower_lolo_file(path));
+        crate::loader::register_source_lowerer(|path, loader, _| orbital_test_support::lower_lolo_file_in(path, loader.reads()));
         let start = Path::new(env!("CARGO_MANIFEST_DIR"));
         let user_store = orbital_core_base::behavior_packages::user_store_dir()
             .unwrap_or_else(|| start.to_path_buf());

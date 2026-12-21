@@ -423,20 +423,27 @@ fn natively_wasmtime_answers_the_settle_loop_as_evaluation_would() {
     orbital_core_eval::evaluator::islands::uninstall();
 }
 
+fn entered(ctx: &orbital_core_eval::evaluator::BindingContext, budget: u64) -> (orbital_core_eval::evaluator::BindingContext, orbital_core_eval::evaluator::steps::UnitSteps) {
+    let meter = orbital_core_eval::evaluator::steps::StepMeter::new();
+    let mut ctx = ctx.child();
+    ctx.set_step_meter(std::sync::Arc::clone(&meter));
+    let unit = meter.enter(budget, "Island", "TEST");
+    (ctx, unit)
+}
+
 #[test]
 fn a_compiled_run_charges_the_walkers_steps_and_runs_out_where_the_walker_does() {
     orbital_core_eval::evaluator::islands::tier_every_list_at_once();
-    use orbital_core_eval::evaluator::steps;
     let source = settled_source();
     let ctx = kernel_ctx(&inputs(41, 10, 8));
     let walked = {
-        let unit = steps::enter(1_000_000_000, "Island", "TEST");
+        let (ctx, unit) = entered(&ctx, 1_000_000_000);
         orbital_core_eval::evaluator::islands::walking(|| orbital_core_eval::evaluator::eval_expr(&source, &ctx)).expect("evaluates");
         unit.used()
     };
     let runs = installed();
     let compiled = {
-        let unit = steps::enter(1_000_000_000, "Island", "TEST");
+        let (ctx, unit) = entered(&ctx, 1_000_000_000);
         orbital_core_eval::evaluator::Evaluator::new().evaluate(&source, &ctx).expect("answers");
         unit.used()
     };
@@ -445,13 +452,13 @@ fn a_compiled_run_charges_the_walkers_steps_and_runs_out_where_the_walker_does()
     for budget in [walked - 1, walked / 2] {
         let walker_error = {
             orbital_core_eval::evaluator::islands::uninstall();
-            let unit = steps::enter(budget, "Island", "TEST");
+            let (ctx, unit) = entered(&ctx, budget);
             let error = orbital_core_eval::evaluator::islands::walking(|| orbital_core_eval::evaluator::eval_expr(&source, &ctx)).expect_err("runs out").to_string();
             (error, unit.used())
         };
         let runs = installed();
         let compiled_error = {
-            let unit = steps::enter(budget, "Island", "TEST");
+            let (ctx, unit) = entered(&ctx, budget);
             let error = orbital_core_eval::evaluator::Evaluator::new().evaluate(&source, &ctx).expect_err("runs out").to_string();
             (error, unit.used())
         };
@@ -465,7 +472,6 @@ fn a_compiled_run_charges_the_walkers_steps_and_runs_out_where_the_walker_does()
 
 #[test]
 fn a_reused_native_instance_answers_after_a_trap_as_evaluation_would() {
-    use orbital_core_eval::evaluator::steps;
     orbital_core_eval::evaluator::islands::uninstall();
     let specs = islands_of(&force_sim_schema());
     let runner = orbital_core_tier::WasmtimeRunner::new(&specs).expect("wasmtime compiles every island");
@@ -474,8 +480,8 @@ fn a_reused_native_instance_answers_after_a_trap_as_evaluation_would() {
     let ctx = kernel_ctx(&inputs(51, 10, 8));
     let expected = orbital_core_eval::evaluator::islands::walking(|| orbital_core_eval::evaluator::eval_expr(&source, &ctx)).expect("evaluates");
     for _ in 0..2 {
-        let unit = steps::enter(100, "Island", "TEST");
-        assert!(orbital_core_eval::evaluator::Evaluator::new().evaluate(&source, &ctx).is_err(), "runs out");
+        let (metered, unit) = entered(&ctx, 100);
+        assert!(orbital_core_eval::evaluator::Evaluator::new().evaluate(&source, &metered).is_err(), "runs out");
         drop(unit);
         let got = orbital_core_eval::evaluator::Evaluator::new().evaluate(&source, &ctx).expect("answers");
         assert!(same(&expected, &got));

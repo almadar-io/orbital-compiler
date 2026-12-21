@@ -7,6 +7,7 @@ use super::inline::InlineError;
 use super::{resolve_schema_with_inline, CompileResult, CompilerOptions};
 use orbital_core_base::schema::{EntityRef, LazyPage, LazyTrait, NonEmptyText, Orbital, OrbitalSchema, PageRef, TraitReference};
 use orbital_core_base::logging::ns;
+use orbital_core_eval::link::RefusalLog;
 use std::path::Path;
 
 /// One `uses lazy` orbital of a program, recorded before the program resolves.
@@ -500,17 +501,17 @@ pub fn resolve_program_with_path(
     mut schema: OrbitalSchema,
     options: &CompilerOptions,
     source_path: Option<&Path>,
-) -> CompileResult<(OrbitalSchema, Vec<ResolvedLazy>)> {
+) -> CompileResult<(OrbitalSchema, Vec<ResolvedLazy>, RefusalLog)> {
     if let Some(path) = source_path {
         crate::loader::anchor_relative_uses(&mut schema, path);
     }
     if super::already_resolved(&schema, source_path)? {
-        return Ok((schema, Vec::new()));
+        return Ok((schema, Vec::new(), RefusalLog::default()));
     }
     let mut plan = join_lazy(&mut schema);
     let inline = program_inline(options);
     let mut schema = resolve_schema_with_inline(schema, options, &inline, source_path)?;
-    tracing::info_span!(target: ns::COMPILER, "fold").in_scope(|| super::reflect::fold_program(&mut schema, &mut [], source_path))?;
+    tracing::info_span!(target: ns::COMPILER, "fold").in_scope(|| super::reflect::fold_program(&mut schema, &mut [], source_path, &options.inline.loader_config.reads))?;
     if options.split_pages {
         plan_page_parts(&schema, &mut plan);
     }
@@ -519,7 +520,8 @@ pub fn resolve_program_with_path(
         store_lazy(&mut lazy, options, source_path);
         Ok(lazy)
     })?;
-    Ok((schema, lazy))
+    let refusals = inline.session.as_ref().map(|session| session.take_refusals()).unwrap_or_default();
+    Ok((schema, lazy, refusals))
 }
 
 /// The compiled path loads a lazily-used behavior through its route: every
@@ -560,7 +562,7 @@ pub fn write_lazy(
 /// only, never persisted): `HashMap` iteration varies run to run, so the keys are sorted before the tree is printed.
 pub fn resolved_tree(resolved: &OrbitalSchema) -> Result<serde_json::Value, String> {
     let mut tree = serde_json::to_value(resolved).map_err(|e| format!("Failed to serialize resolved schema: {e}"))?;
-    super::await_render::attach_await_renders(resolved, &mut tree);
+    super::await_render::attach_await_renders(resolved, &mut tree).map_err(|e| e.to_string())?;
     Ok(orbital_core_eval::util::into_canonical_json(tree))
 }
 
@@ -573,7 +575,7 @@ pub fn resolved_json(resolved: &OrbitalSchema) -> Result<String, String> {
 /// The resolved program as a key-sorted core value, built straight from the schema with no JSON tree between.
 pub fn resolved_value(resolved: &OrbitalSchema) -> Result<orbital_core_base::value::Value, String> {
     let mut value = orbital_core_base::value_serialize::to_canonical_value(resolved).map_err(|e| format!("Failed to serialize resolved schema: {e}"))?;
-    super::await_render::attach_await_renders(resolved, &mut value);
+    super::await_render::attach_await_renders(resolved, &mut value).map_err(|e| e.to_string())?;
     Ok(value)
 }
 

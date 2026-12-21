@@ -629,6 +629,15 @@ impl InlineSession {
         std::mem::take(&mut self.0.borrow_mut().references.knob_reads)
     }
 
+    /// Every refusal to share a use the program's link passes recorded so far; the record is emptied.
+    pub fn take_refusals(&self) -> orbital_core_eval::link::RefusalLog {
+        std::mem::take(&mut self.0.borrow_mut().references.refusals)
+    }
+
+    pub(crate) fn absorb_refusals(&self, log: orbital_core_eval::link::RefusalLog) {
+        self.0.borrow_mut().references.refusals.absorb(log);
+    }
+
     /// The references recorded so far, in resolution order; the record is emptied.
     pub fn take_references(&self) -> Vec<ReferencePair> {
         std::mem::take(&mut self.0.borrow_mut().references.pairs)
@@ -670,6 +679,7 @@ impl InlineSession {
 fn drain_knob_reads(ctx: &InlineContext, orbital: &str, sink: &mut ReferenceSink) {
     sink.knob_reads.extend(ctx.knob_reads.take().into_iter().map(|(name, read)| (orbital.to_string(), name, read)));
     sink.gated_os_uses.absorb(ctx.gated_os_uses.take());
+    sink.refusals.absorb(ctx.refusals.take());
 }
 
 #[derive(Default)]
@@ -683,6 +693,7 @@ struct ReferenceSink {
     knob_reads: Vec<(String, String, EffectKnobRead)>,
     /// The `os/` needs of knob-reading guards found since the orbital being inlined began.
     gated_os_uses: GatedOsUses,
+    refusals: orbital_core_eval::link::RefusalLog,
 }
 
 #[derive(Debug, Clone, Copy, serde::Serialize)]
@@ -2770,7 +2781,7 @@ fn inline_orbital(
                 uses_config_sites.extend(done.uses_config_sites.iter().cloned());
                 deferred_merges.extend(done.deferred_merges.iter().cloned());
                 loader.mark_loaded(&done.loaded_files);
-                done.reads.replay();
+                loader.reads().replay(&done.reads);
                 (
                     std::rc::Rc::clone(&done.orbitals),
                     std::rc::Rc::clone(&done.composed),
@@ -2780,11 +2791,11 @@ fn inline_orbital(
             } else {
                 #[cfg(test)]
                 IMPORT_INLINES.with(|c| c.set(c.get() + 1));
-                orbital_core_base::read_set::begin();
+                loader.reads().begin();
                 let loaded_import = match loader.load(&use_decl.from, source_path, chain) {
                     Ok(loaded) => loaded,
                     Err(e) => {
-                        orbital_core_base::read_set::end();
+                        loader.reads().end();
                         return Err(e.into());
                     }
                 };
@@ -2862,7 +2873,7 @@ fn inline_orbital(
                     Ok(())
                 })();
                 let loaded_files = loader.end_recording();
-                let reads = orbital_core_base::read_set::end();
+                let reads = loader.reads().end();
                 inlined?;
                 // Land the alias's own cross-orbital merges on the alias's orbitals, so a
                 // definition copied out of it (an import's clone or retarget) carries the merged

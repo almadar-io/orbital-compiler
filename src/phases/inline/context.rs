@@ -227,6 +227,7 @@ pub(crate) struct InlineContext {
     pub(crate) knob_reads: std::cell::RefCell<Vec<(String, orbital_core_eval::link::overrides::EffectKnobRead)>>,
     /// The `os/` needs of the knob-reading guards the composed traits' substitutions found.
     pub(crate) gated_os_uses: std::cell::RefCell<orbital_core_eval::link::overrides::GatedOsUses>,
+    pub(crate) refusals: std::cell::RefCell<orbital_core_eval::link::RefusalLog>,
 }
 
 impl InlineContext {
@@ -243,6 +244,7 @@ impl InlineContext {
             referenced_orbitals: Vec::new(),
             knob_reads: Default::default(),
             gated_os_uses: Default::default(),
+            refusals: Default::default(),
         }
     }
 

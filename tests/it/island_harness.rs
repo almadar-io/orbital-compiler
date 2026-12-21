@@ -46,7 +46,7 @@ pub(crate) fn input_value(free: &BTreeMap<String, Value>, root: &OirBindingRoot,
 
 /// The kernel imports an island links: `pow`, and `call`, which applies an operator through the walker's own
 /// `apply_values` and writes its answer where the island's `alloc` puts it (EXEC-EVAL-14).
-pub(crate) fn kernel_linker(engine: &wasmi::Engine, calls: Vec<IslandCall>) -> Result<wasmi::Linker<()>, wasmi::Error> {
+pub(crate) fn kernel_linker(engine: &wasmi::Engine, calls: Vec<IslandCall>, meter: Option<std::sync::Arc<orbital_core_eval::evaluator::steps::StepMeter>>) -> Result<wasmi::Linker<()>, wasmi::Error> {
     let mut linker = wasmi::Linker::<()>::new(engine);
     linker.func_wrap("kernel", "pow", |a: f64, b: f64| -> f64 { orbital_core_eval::evaluator::islands::pow(a, b) })?;
     linker.func_wrap("kernel", "call", move |mut caller: wasmi::Caller<'_, ()>, index: i32, args: i32| -> i32 {
@@ -54,7 +54,7 @@ pub(crate) fn kernel_linker(engine: &wasmi::Engine, calls: Vec<IslandCall>) -> R
             let call = calls.get(usize::try_from(index).ok()?)?;
             let memory = caller.get_export("memory")?.into_memory()?;
             let alloc = caller.get_export("alloc")?.into_func()?.typed::<i32, i32>(&caller).ok()?;
-            let value = orbital_core_eval::evaluator::islands::call_value(memory.data(&caller), call, args as u32)?;
+            let value = orbital_core_eval::evaluator::islands::call_value(memory.data(&caller), call, args as u32, meter.as_ref())?;
             let (origin, bytes) = orbital_core_eval::evaluator::islands::answer_bytes(&value, call, &mut |size| {
                 alloc.call(&mut caller, size as i32).ok().map(|at| at as u32)
             })?;
@@ -78,8 +78,10 @@ pub(crate) fn walker_steps(source: &orbital_core_base::schema::sexpr::SExpressio
     for (name, value) in free {
         builder = builder.local(name, value.clone());
     }
-    let ctx = builder.build();
-    let unit = orbital_core_eval::evaluator::steps::enter(1_000_000_000, "Island", "TEST");
+    let mut ctx = builder.build();
+    let meter = orbital_core_eval::evaluator::steps::StepMeter::new();
+    ctx.set_step_meter(std::sync::Arc::clone(&meter));
+    let unit = meter.enter(1_000_000_000, "Island", "TEST");
     orbital_core_eval::evaluator::islands::walking(|| orbital_core_eval::evaluator::eval_expr(source, &ctx)).expect("evaluates");
     unit.used()
 }
@@ -95,11 +97,12 @@ pub(crate) fn run_counted(island: &Island, free: &BTreeMap<String, Value>) -> Re
         .zip(island.inputs.iter().map(|input| &input.machine))
         .collect();
     let bytes = encode(&pairs).ok_or("an input does not fit its shape")?;
-    let unit = orbital_core_eval::evaluator::steps::enter(1_000_000_000, "Island", "TEST");
+    let meter = orbital_core_eval::evaluator::steps::StepMeter::new();
+    let unit = meter.enter(1_000_000_000, "Island", "TEST");
     let engine = wasmi::Engine::default();
     let module = wasmi::Module::new(&engine, &island.wasm[..]).map_err(|e| e.to_string())?;
     let mut store = wasmi::Store::new(&engine, ());
-    let linker = kernel_linker(&engine, island.calls.clone()).map_err(|e| e.to_string())?;
+    let linker = kernel_linker(&engine, island.calls.clone(), Some(std::sync::Arc::clone(&meter))).map_err(|e| e.to_string())?;
     let instance = linker
         .instantiate(&mut store, &module)
         .and_then(|pre| pre.start(&mut store))
@@ -164,7 +167,7 @@ impl Native {
         let values: Vec<Value> = island.inputs.iter().map(|input| input_value(free, &input.root, &input.steps)).collect();
         let pairs: Vec<(&Value, &_)> = values.iter().zip(island.inputs.iter().map(|input| &input.machine)).collect();
         let bytes = encode(&pairs)?;
-        self.0.run("island", &bytes, left).map(|(_, used)| used)
+        self.0.run("island", &bytes, left, None).map(|(_, used)| used)
     }
 
     pub(crate) fn run_counted(&self, island: &Island, free: &BTreeMap<String, Value>) -> Result<(Value, u64), String> {
@@ -172,8 +175,9 @@ impl Native {
         let values: Vec<Value> = island.inputs.iter().map(|input| input_value(free, &input.root, &input.steps)).collect();
         let pairs: Vec<(&Value, &_)> = values.iter().zip(island.inputs.iter().map(|input| &input.machine)).collect();
         let bytes = encode(&pairs).ok_or("an input does not fit its shape")?;
-        let unit = orbital_core_eval::evaluator::steps::enter(1_000_000_000, "Island", "TEST");
-        let (memory, used) = self.0.run("island", &bytes, STEPS).ok_or("trap")?;
+        let meter = orbital_core_eval::evaluator::steps::StepMeter::new();
+        let unit = meter.enter(1_000_000_000, "Island", "TEST");
+        let (memory, used) = self.0.run("island", &bytes, STEPS, Some(&meter)).ok_or("trap")?;
         let at = u32::from_le_bytes(memory[ANSWER as usize..ANSWER as usize + 4].try_into().expect("a word"));
         let value = decode(&memory, at, &island.output).ok_or_else(|| "the answer does not decode".to_string())?;
         Ok((value, used + unit.used()))
@@ -221,7 +225,7 @@ pub(crate) struct Wasmi {
 }
 
 impl orbital_core_eval::evaluator::islands::IslandRunner for Wasmi {
-    fn run(&self, key: &str, input: &[u8], steps_left: u64) -> Option<(Vec<u8>, u64)> {
+    fn run(&self, key: &str, input: &[u8], steps_left: u64, meter: Option<&std::sync::Arc<orbital_core_eval::evaluator::steps::StepMeter>>) -> Option<(Vec<u8>, u64)> {
         if self.watched.as_deref() == Some(key) {
             self.runs.set(self.runs.get() + 1);
         }
@@ -229,7 +233,7 @@ impl orbital_core_eval::evaluator::islands::IslandRunner for Wasmi {
         let (wasm, calls) = self.modules.get(key)?;
         let module = wasmi::Module::new(&engine, &wasm[..]).ok()?;
         let mut store = wasmi::Store::new(&engine, ());
-        let linker = kernel_linker(&engine, calls.clone()).ok()?;
+        let linker = kernel_linker(&engine, calls.clone(), meter.cloned()).ok()?;
         let instance = linker
             .instantiate(&mut store, &module)
             .ok()?

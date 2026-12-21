@@ -44,6 +44,9 @@ pub enum ResolveError {
     #[error("Failed to resolve type: {0}")]
     NoShape(#[from] orbital_core_base::ir::types::ShapeError),
 
+    #[error("Failed to predict awaiting renders: {0}")]
+    AwaitRender(#[from] super::await_render::AwaitRenderError),
+
     #[error("Failed to instantiate a bound trait: {0}")]
     Instantiate(#[from] orbital_core_base::schema::instantiate::InstantiateError),
 
@@ -78,7 +81,7 @@ pub fn resolve_to_oir(schema: &OrbitalSchema) -> Result<OirModule, ResolveError>
     refuse_conflicting_aliases(schema)?;
     let mut resolver = Resolver::new(schema);
     let mut module = resolver.resolve()?;
-    let predictions = super::await_render::predict_await_renders(schema);
+    let predictions = super::await_render::predict_await_renders(schema)?;
     if !predictions.is_empty() {
         for oir_trait in &mut module.traits {
             for (idx, transition) in oir_trait.transitions.iter_mut().enumerate() {

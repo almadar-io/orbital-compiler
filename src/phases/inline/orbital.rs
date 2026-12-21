@@ -1461,9 +1461,9 @@ pub(crate) fn resolve_orbital_reference(
             } else {
                 Ok(())
             };
-            let shared = gate.and_then(|()| {
+            let shared = gate.inspect_err(|reason| ctx.refusals.borrow_mut().record("import_gate", *reason)).and_then(|()| {
                 let retargets = listen_source_retargets(td, &subs, &id_by_name, &upstream.name, &local_name, &alias, listen_source_targets);
-                shared_use(td, origin, &retargets, &rewrites)
+                shared_use(td, origin, &retargets, &rewrites, &mut ctx.refusals.borrow_mut())
             });
             if let Ok(shared) = shared {
                 shared_uses.insert(td.name.clone(), shared);
@@ -2712,6 +2712,7 @@ fn shared_use(
     origin: &(Arc<TraitDefinition>, Arc<orbital_core_base::schema::TraitBinding>),
     retargets: &orbital_core_base::collections::IndexMap<String, orbital_core_base::schema::ListenSourceRetarget>,
     rewrites: &ImportRewrites<'_>,
+    log: &mut orbital_core_eval::link::RefusalLog,
 ) -> Result<TraitReference, ShareRefusal> {
     {
         let (body, inner) = origin;
@@ -2731,7 +2732,8 @@ fn shared_use(
             listen_sources: (!retargets.is_empty()).then(|| retargets.clone()),
             ..Default::default()
         };
-        let composed = orbital_core_eval::link::compose(inner, &outer).ok_or(ShareRefusal::ComposeRefused)?;
+        let composed = orbital_core_eval::link::compose(inner, &outer).ok_or(ShareRefusal::ComposeRefused);
+        let composed = composed.inspect_err(|reason| log.record("shared_use", *reason))?;
         Ok(TraitReference::Bound { body: Arc::clone(body), binding: Arc::new(composed) })
     }
 }

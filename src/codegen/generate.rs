@@ -173,7 +173,7 @@ pub fn generate_from_file_with_source_resolved<R>(
             parse_file(schema_path).map_err(crate::phases::CompilerError::from)?,
             &options.compiler,
             Some(source_path),
-        )?
+        ).map(|(schema, lazy, _)| (schema, lazy))?
     };
     // Without lazy behaviors the split program is the whole program, so its IR compiles from it without a second
     // resolve; with them the compiled path folds the lazy pages in and resolves the file itself.

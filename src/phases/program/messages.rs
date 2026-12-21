@@ -13,6 +13,7 @@ use std::path::Path;
 pub fn merged_catalogs(
     resolved: &OrbitalSchema,
     program_dir: &Path,
+    reads: &orbital_core_base::read_set::ReadRecorder,
 ) -> Result<BTreeMap<String, BTreeMap<String, String>>, String> {
     let sources = resolved
         .metadata
@@ -27,7 +28,7 @@ pub fn merged_catalogs(
                 .join("locales")
                 .join(locale.as_str())
                 .join(format!("{name}.json"));
-            let text = match orbital_core_base::read_set::read_to_string(&file) {
+            let text = match reads.read_to_string(&file) {
                 Ok(text) => text,
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
                 Err(e) => return Err(format!("{}: {e}", file.display())),
@@ -107,6 +108,7 @@ mod tests {
         let catalogs = merged_catalogs(
             &program(Some(vec!["en", "ar"]), &[("site", "."), ("post", "blog")]),
             dir.path(),
+            &Default::default(),
         )
         .unwrap();
         assert_eq!(
@@ -132,14 +134,15 @@ mod tests {
     fn every_catalog_read_and_every_absent_one_is_recorded() {
         let dir = tempfile::TempDir::new().unwrap();
         write(dir.path(), "locales/en/site.json", r#"{"home.title":"Home"}"#);
-        orbital_core_base::read_set::begin();
-        merged_catalogs(&program(Some(vec!["en", "ar"]), &[("site", ".")]), dir.path()).unwrap();
-        let reads = orbital_core_base::read_set::end();
+        let recorder = orbital_core_base::read_set::ReadRecorder::new();
+        recorder.begin();
+        merged_catalogs(&program(Some(vec!["en", "ar"]), &[("site", ".")]), dir.path(), &recorder).unwrap();
+        let reads = recorder.end();
         let absent = dir.path().join("locales/ar/site.json");
         assert!(reads.paths().any(|p| p == &dir.path().join("locales/en/site.json")));
         assert!(reads.paths().any(|p| p == &absent), "an absent catalog decided the result too");
         write(dir.path(), "locales/ar/site.json", r#"{"home.title":"x"}"#);
-        assert!(!reads.is_current());
+        assert!(!recorder.is_current(&reads));
     }
 
     #[test]
@@ -150,16 +153,16 @@ mod tests {
             "locales/en/site.json",
             r#"{"home.title":"Home"}"#,
         );
-        assert!(merged_catalogs(&program(None, &[("site", ".")]), dir.path()).unwrap().is_empty());
+        assert!(merged_catalogs(&program(None, &[("site", ".")]), dir.path(), &Default::default()).unwrap().is_empty());
     }
 
     #[test]
     fn a_catalog_that_is_not_a_flat_object_of_strings_fails_naming_the_file() {
         let dir = tempfile::TempDir::new().unwrap();
         write(dir.path(), "locales/en/site.json", r#"{"home": {"title": "Home"}}"#);
-        let error = merged_catalogs(&program(Some(vec!["en"]), &[("site", ".")]), dir.path()).unwrap_err();
+        let error = merged_catalogs(&program(Some(vec!["en"]), &[("site", ".")]), dir.path(), &Default::default()).unwrap_err();
         assert!(error.contains("locales/en/site.json"), "{error}");
         write(dir.path(), "locales/en/site.json", "{ not json");
-        assert!(merged_catalogs(&program(Some(vec!["en"]), &[("site", ".")]), dir.path()).is_err(), "control: unparsable text fails too");
+        assert!(merged_catalogs(&program(Some(vec!["en"]), &[("site", ".")]), dir.path(), &Default::default()).is_err(), "control: unparsable text fails too");
     }
 }
