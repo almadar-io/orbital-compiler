@@ -133,7 +133,7 @@ fn schema_for_f1(strict_target_event: &str) -> OrbitalSchema {
         SExpression::object(payload_obj),
     ].into());
 
-    let trait_def = TraitDefinition { dropped_listens: None,
+    let trait_def = TraitDefinition { use_view: Default::default(), dropped_listens: None,
         dispatch: None,
         effect_row: None,
         type_params: None,

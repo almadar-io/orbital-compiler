@@ -21,7 +21,7 @@ use std::sync::Arc;
 use super::context::{parse_reference, InlineContext, ParsedReference};
 use super::r#trait::forwarded_sibling_config_from_tracked;
 use orbital_core_eval::link::overrides::apply_overrides_to_trait;
-use orbital_core_eval::link::{edit_linked, record_refusal, retarget_listen_sources, ShareRefusal};
+use orbital_core_eval::link::{edit_linked, retarget_listen_sources, ShareRefusal};
 use orbital_core_eval::link::override_fold::{apply_post_subst_overrides, fold_declared_config_override};
 use orbital_core_base::schema::instantiate::{
     rename_entities_in_trait, rename_events_in_trait, resolve_event_scope_renames, rewrite_config_embed_tokens,
@@ -1461,7 +1461,7 @@ pub(crate) fn resolve_orbital_reference(
             } else {
                 Ok(())
             };
-            let shared = gate.inspect_err(|reason| record_refusal("import_gate", *reason)).and_then(|()| {
+            let shared = gate.and_then(|()| {
                 let retargets = listen_source_retargets(td, &subs, &id_by_name, &upstream.name, &local_name, &alias, listen_source_targets);
                 shared_use(td, origin, &retargets, &rewrites)
             });
@@ -2731,8 +2731,7 @@ fn shared_use(
             listen_sources: (!retargets.is_empty()).then(|| retargets.clone()),
             ..Default::default()
         };
-        let composed = orbital_core_eval::link::compose(inner, &outer).ok_or(ShareRefusal::ComposeRefused);
-        let composed = composed.inspect_err(|reason| record_refusal("shared_use", *reason))?;
+        let composed = orbital_core_eval::link::compose(inner, &outer).ok_or(ShareRefusal::ComposeRefused)?;
         Ok(TraitReference::Bound { body: Arc::clone(body), binding: Arc::new(composed) })
     }
 }

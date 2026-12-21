@@ -5,7 +5,7 @@ use super::context::{parse_reference, InlineContext, ParsedReference};
 use super::rewrite::apply_inline_config_defaults;
 use orbital_core_eval::link::{instantiate, instantiate_in, instantiate_outcome, InstantiateContext};
 use orbital_core_eval::link::overrides::{apply_overrides_to_trait, bind_deferred_use, override_outcome};
-use orbital_core_eval::link::{record_refusal, ShareRefusal};
+use orbital_core_eval::link::ShareRefusal;
 #[cfg(test)]
 use orbital_core_eval::link::overrides::local_payload_fields_for_knob;
 use orbital_core_base::schema::instantiate::rewrite_trait_embed_tokens;
@@ -1453,7 +1453,6 @@ pub(crate) fn inline_traits(
                                         Ok(())
                                     };
                                     let bound_binding = gate
-                                        .inspect_err(|reason| record_refusal("bind_gate", *reason))
                                         .and_then(|()| {
                                             bind_deferred_use(
                                                 &pristine,
@@ -2277,7 +2276,7 @@ mod entity_id_reader_tests {
                 inbound: None,
             }]
         });
-        TraitDefinition { dropped_listens: None,
+        TraitDefinition { use_view: Default::default(), dropped_listens: None,
             dispatch: None,
             effect_row: None,
             type_params: None,
@@ -2447,7 +2446,7 @@ mod entity_id_reader_tests {
     /// name `token` in an `@<name>.title` read and a `["fetch", name]`.
     /// `linked_entity`/`entity_ref_ids` are set by the caller so the two scenarios (renamed vs not) can be expressed.
     fn trait_with_entity_token(token: &str) -> TraitDefinition {
-        TraitDefinition { dropped_listens: None,
+        TraitDefinition { use_view: Default::default(), dropped_listens: None,
             dispatch: None,
             effect_row: None,
             type_params: None,

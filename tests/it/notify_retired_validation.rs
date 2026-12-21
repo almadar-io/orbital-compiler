@@ -61,7 +61,7 @@ fn schema_with_effects(effects: Vec<SExpression>) -> OrbitalSchema {
         indexes: None,
     };
 
-    let trait_def = TraitDefinition { dropped_listens: None,
+    let trait_def = TraitDefinition { use_view: Default::default(), dropped_listens: None,
         dispatch: None,
         effect_row: None,
         type_params: None,

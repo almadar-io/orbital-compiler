@@ -553,7 +553,7 @@ mod render_ui_pattern_contract_reference_tests {
             SExpression::String(("main".to_string()).into()),
             node,
         ].into());
-        TraitDefinition { dropped_listens: None,
+        TraitDefinition { use_view: Default::default(), dropped_listens: None,
             dispatch: None,
             effect_row: None,
             type_params: None,

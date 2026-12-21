@@ -5309,7 +5309,7 @@ mod tests {
     /// tests don't have to hand-construct every field.
     fn make_trait(name: &str) -> TraitDefinition {
         use orbital_core_base::schema::StateMachine;
-        TraitDefinition { dropped_listens: None,
+        TraitDefinition { use_view: Default::default(), dropped_listens: None,
             dispatch: None,
             effect_row: None,
             type_params: None,
@@ -6857,7 +6857,7 @@ mod tests {
         use orbital_core_base::schema::{
             EventDefinition, StateDefinition, StateMachine, StringOrArray, TransitionDefinition,
         };
-        let mut trait_def = TraitDefinition { dropped_listens: None,
+        let mut trait_def = TraitDefinition { use_view: Default::default(), dropped_listens: None,
             dispatch: None,
             effect_row: None,
             type_params: None,
@@ -7130,7 +7130,7 @@ mod tests {
         use orbital_core_base::schema::{
             EventDefinition, StateDefinition, StateMachine, StringOrArray, TransitionDefinition,
         };
-        let mut trait_def = TraitDefinition { dropped_listens: None,
+        let mut trait_def = TraitDefinition { use_view: Default::default(), dropped_listens: None,
             dispatch: None,
             effect_row: None,
             type_params: None,
@@ -7428,7 +7428,7 @@ mod tests {
         // both effect shapes are rewritten to the new entity.
         use orbital_core_base::schema::{StateMachine, StringOrArray, TransitionDefinition};
 
-        let mut trait_def = TraitDefinition { dropped_listens: None,
+        let mut trait_def = TraitDefinition { use_view: Default::default(), dropped_listens: None,
             dispatch: None,
             effect_row: None,
             type_params: None,
