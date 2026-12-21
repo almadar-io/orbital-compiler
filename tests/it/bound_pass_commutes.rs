@@ -19,6 +19,7 @@ fn body() -> serde_json::Value {
                 "from": "idle",
                 "to": "idle",
                 "event": "OPEN",
+                "eventId": "evt_open",
                 "effects": [["render-ui", "main", { "type": "stack", "children": [] }]]
             }]
         }

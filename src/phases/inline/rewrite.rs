@@ -4,11 +4,11 @@ use orbital_core_eval::evaluator::{parse_iso, IsoShape};
 use super::InlineError;
 use std::sync::Arc;
 use orbital_core_base::schema::instantiate::{
-    any_trait_expression, declares_a_shape, entity_text, rewrite_recorded_shapes, rewrite_trait_expressions,
+    any_trait_expression, declares_a_shape, edit_linked, entity_text, rewrite_recorded_shapes, rewrite_trait_expressions,
     RecordedShapeMemo,
 };
 #[cfg(test)]
-use orbital_core_base::schema::instantiate::{edit_linked, rewrite_entity_field_paths, rewrite_identifiers, rewrite_payload_entity_refs};
+use orbital_core_base::schema::instantiate::{rewrite_entity_field_paths, rewrite_identifiers, rewrite_payload_entity_refs};
 use orbital_core_base::schema::{
     compose_nullability, ConfigField, ConfigProvenanceRecord, EntityDefinition, EntityRef,
     FieldDefinition, FieldType, Orbital, PayloadField, SExpression, TraitDefinition,
@@ -1924,7 +1924,7 @@ pub(crate) fn resolve_orbital_type_param_sentinels(orbital: &mut Orbital) -> Res
                         .linked_entity
                         .as_deref()
                         .and_then(|name| entities.get(name));
-                    outcome = try_resolve_type_param_sentinels(trait_def, entity_def, &entities, &types_by_name);
+                    outcome = try_resolve_type_param_sentinels(trait_def, entity_def, &entities, &types_by_name).map(|_| ());
                 })?;
                 outcome?;
             }
@@ -1966,7 +1966,7 @@ pub(crate) fn resolve_schema_type_param_sentinels(orbitals: &mut [Orbital]) -> R
                             return;
                         }
                         let Some(entity_def) = all.get(&name) else { return };
-                        outcome = try_resolve_type_param_sentinels(Arc::make_mut(trait_def), Some(entity_def), &all, &types_by_name);
+                        outcome = try_resolve_type_param_sentinels(Arc::make_mut(trait_def), Some(entity_def), &all, &types_by_name).map(|_| ());
                     })?;
                     outcome?;
                 }

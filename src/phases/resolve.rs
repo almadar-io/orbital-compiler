@@ -12,13 +12,7 @@ use orbital_core_base::ir::{
 };
 use orbital_core_base::schema::{
     EntityDefinition, EntityRef, FieldDefinition, OrbitalSchema,
-    PageDefinition, PageRef, SExpression, SectionDefinition, ServiceRef, S            .find_map(|tr| match tr {
-                TraitReference::Inline(td) if td.id.as_deref() == Some(id) => Some(td.name.as_str()),
-                TraitReference::Bound { body, binding } if binding.id.as_deref().or(body.id.as_deref()) == Some(id) => {
-                    Some(binding.name.as_deref().unwrap_or(&body.name))
-                }
-                TraitReference::Inline(_) | TraitReference::Bound { .. } | TraitReference::Reference { .. } => None,
-            })ingOrArray, ThemeRef,
+    PageDefinition, PageRef, SExpression, SectionDefinition, ServiceRef, StringOrArray, ThemeRef,
     TraitDefinition, TraitReference, TransitionDefinition,
 };
 use orbital_core_eval::lower::{ExprLowerer, LowerError};
@@ -49,6 +43,9 @@ pub enum ResolveError {
     },
     #[error("Failed to resolve type: {0}")]
     NoShape(#[from] orbital_core_base::ir::types::ShapeError),
+
+    #[error("Failed to instantiate a bound trait: {0}")]
+    Instantiate(#[from] orbital_core_base::schema::instantiate::InstantiateError),
 
     #[error("Invalid tick interval '{0}': expected 'frame', a duration ('5ms'/'5s'/'1m'/'1h'), or a 5-field cron expression")]
     InvalidTickInterval(String),

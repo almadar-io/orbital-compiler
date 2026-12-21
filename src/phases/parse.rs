@@ -21,6 +21,9 @@ pub enum ParseError {
 
     #[error("Failed to lower {0}: {1}")]
     SourceLowering(String, String),
+
+    #[error("Failed to stamp identity: {0}")]
+    Stamp(#[from] orbital_core_base::schema::instantiate::InstantiateError),
 }
 
 /// Parse a schema file
@@ -44,7 +47,7 @@ pub fn parse_file(path: impl AsRef<Path>) -> Result<OrbitalSchema, ParseError> {
 /// Parse a JSON string into OrbitalSchema
 pub fn parse_json(json: &str) -> Result<OrbitalSchema, ParseError> {
     let mut schema: OrbitalSchema = orbital_core_base::json_value::program_from_json(json.as_bytes())?;
-    orbital_core_base::stamp::ensure_stamped(&mut schema);
+    orbital_core_base::stamp::ensure_stamped(&mut schema)?;
     Ok(schema)
 }
 

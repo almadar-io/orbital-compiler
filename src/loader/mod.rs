@@ -1252,7 +1252,7 @@ impl ExternalOrbitalLoader {
         let lower = self.source_lowerer()
             .ok_or_else(|| "no .lolo lowerer is registered in this process".to_string())?;
         let mut schema = lower(path, self, chain)?;
-        orbital_core_base::stamp::ensure_stamped(&mut schema);
+        orbital_core_base::stamp::ensure_stamped(&mut schema).map_err(|e| e.to_string())?;
         Ok(schema)
     }
 
@@ -1280,7 +1280,8 @@ impl ExternalOrbitalLoader {
             if self.source_lowerer().is_some() && source.exists() {
                 let mut schema = self.lower_source_file(&source, chain)
                     .map_err(|e| LoaderError::SourceLowering(source.display().to_string(), e))?;
-                orbital_core_base::stamp::ensure_stamped(&mut schema);
+                orbital_core_base::stamp::ensure_stamped(&mut schema)
+                    .map_err(|e| LoaderError::SourceLowering(source.display().to_string(), e.to_string()))?;
                 return Ok(LoadedSchema {
                     schema,
                     source_path: source,
@@ -1296,7 +1297,8 @@ impl ExternalOrbitalLoader {
         // Deserialize directly into the schema (single parse).
         let mut schema: OrbitalSchema = from_json_str(&content)
             .map_err(|e| LoaderError::InvalidJson(path.display().to_string(), e.to_string()))?;
-        orbital_core_base::stamp::ensure_stamped(&mut schema);
+        orbital_core_base::stamp::ensure_stamped(&mut schema)
+            .map_err(|e| LoaderError::InvalidSchema(path.display().to_string(), e.to_string()))?;
 
         Ok(LoadedSchema {
             schema,

@@ -916,9 +916,15 @@ pub fn inline_schema_with_orbital_diagnostics(
         if !config.skip_inline {
             entity::drop_unreferenced_merged_fields(&mut schema.orbitals);
         }
-        edit_bodies(schema, |td| share_trait(Arc::make_mut(td)));
+        share_schema(schema);
         Ok(())
     })
+}
+
+fn share_schema(schema: &mut OrbitalSchema) {
+    #[cfg(test)]
+    SHARE_CALLS.with(|c| c.set(c.get() + 1));
+    edit_bodies(schema, |td| share_trait(Arc::make_mut(td)));
 }
 
 /// Every expression of `orbitals`' traits interned in the active scope: an import's traits specialized for two importers
@@ -1004,7 +1010,7 @@ fn inline_in_scope(
     // the id side-maps (`trait_embed_ids`/`entity_ref_ids`) always cover their
     // tokens by the time the cross-orbital dedup rename runs — the invariant
     // that lets the name-fallback rewriters be deleted. No-op when stamped.
-    orbital_core_base::stamp::ensure_stamped(schema);
+    orbital_core_base::stamp::ensure_stamped(schema)?;
 
     // V4-W4 identity normalization (compiled-path twin of the runtime's id-first
     // resolution). Rewrite every id-carrying reference token — entity tokens
@@ -1294,7 +1300,7 @@ fn inline_in_scope(
     orbital::bind_inherited_entity_expectations(schema, orbital_ref_diagnostics.as_mut_slice())?;
 
     // Before sigil types, so `@entity <knob>` sees the binding.
-    host_entity::bind_unlinked_traits_to_host_entity(schema);
+    host_entity::bind_unlinked_traits_to_host_entity(schema)?;
 
     // Sigil type constructors (`@payload <knob>`, `@entity <knob>`, `@user`)
     // resolve here: after every orbital has inlined, so a knob's value is the
@@ -1365,7 +1371,7 @@ fn inline_in_scope(
         schema.orbitals.iter().all(|o| o.reference.is_none()),
         "orbital.reference must be cleared by inline_orbital's resolve_orbital_reference call"
     );
-    orbital_core_base::stamp::refresh_trait_embed_ids(schema);
+    orbital_core_base::stamp::refresh_trait_embed_ids(schema)?;
     orbital_core_base::policy::bind_user_relations(schema);
 
     Ok(())
@@ -7175,7 +7181,7 @@ mod tests {
             }]
         }))
         .expect("schema");
-        orbital_core_base::stamp::ensure_stamped(&mut schema);
+        orbital_core_base::stamp::ensure_stamped(&mut schema).expect("a fixture trait stamps");
         match schema.orbitals.remove(0).traits.remove(0) {
             TraitReference::Inline(td) => Arc::unwrap_or_clone(td),
             TraitReference::Reference { .. } | TraitReference::Bound { .. } => unreachable!("fixture trait is inline"),

@@ -448,10 +448,10 @@ pub fn attach_await_renders<T: AwaitRenderTree>(schema: &OrbitalSchema, value: &
 
 /// [`attach_await_renders`] on the schema itself: each predicted transition's `await_render` is set, so a host that
 /// opens the typed program carries what the printed resolve output carries.
-pub fn set_await_renders(schema: &mut OrbitalSchema) {
+pub fn set_await_renders(schema: &mut OrbitalSchema) -> Result<(), orbital_core_base::schema::instantiate::InstantiateError> {
     let predictions = predict_await_renders(schema);
     if predictions.is_empty() {
-        return;
+        return Ok(());
     }
     for orbital in &mut schema.orbitals {
         for reference in &mut orbital.traits {
@@ -466,10 +466,10 @@ pub fn set_await_renders(schema: &mut OrbitalSchema) {
                         transition.await_render = Some(renders.clone());
                     }
                 }
-            })
-            .expect("a bound trait instantiates");
+            })?;
         }
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -523,12 +523,12 @@ mod tests {
         attach_await_renders(&s, &mut tree);
         let read_back: OrbitalSchema = from_json_value(&tree).expect("the printed tree is a schema");
         let mut typed = s.clone();
-        set_await_renders(&mut typed);
+        set_await_renders(&mut typed).expect("a bound trait instantiates");
         assert_eq!(serde_json::to_value(&typed).unwrap(), serde_json::to_value(&read_back).unwrap());
         assert_ne!(serde_json::to_value(&typed).unwrap(), serde_json::to_value(&s).unwrap(), "control: the prediction was set");
         let mut none = schema(serde_json::json!([trait_def("Still", serde_json::json!([{ "from": "idle", "to": "idle", "event": "INIT" }]), serde_json::json!([]))]));
         let before = serde_json::to_value(&none).unwrap();
-        set_await_renders(&mut none);
+        set_await_renders(&mut none).expect("a bound trait instantiates");
         assert_eq!(serde_json::to_value(&none).unwrap(), before, "control: a program that waits on nothing is unchanged");
     }
 

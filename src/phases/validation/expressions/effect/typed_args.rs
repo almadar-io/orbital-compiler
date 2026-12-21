@@ -34,7 +34,7 @@ fn unchanged_list(old: &[SExpression], new: &[SExpression]) -> bool {
 
 /// Record the declared list types of `schema`'s operator arguments in place. A trait none of whose expressions
 /// changes stays the shared definition.
-pub fn record_declared_shapes(schema: &mut OrbitalSchema) -> Result<(), ShapeError> {
+pub fn record_declared_shapes(schema: &mut OrbitalSchema) -> Result<(), crate::phases::resolve::ResolveError> {
     let recorded = {
         let view: &OrbitalSchema = schema;
         let mut entities: HashMap<String, &EntityDefinition> = HashMap::new();
@@ -177,8 +177,7 @@ pub fn record_declared_shapes(schema: &mut OrbitalSchema) -> Result<(), ShapeErr
                 }
                 out_ticks[k].effects = effects;
             }
-        })
-        .expect("a trait whose shapes were recorded instantiates");
+        })?;
     }
     Ok(())
 }

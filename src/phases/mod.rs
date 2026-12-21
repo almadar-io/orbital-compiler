@@ -280,7 +280,7 @@ pub(crate) fn resolve_schema_with_inline(
     // inline/compose/resolve/codegen never see a ledger-less schema and the
     // name-fallback rewriters are dead. `.lolo`-emitted and factory-stamped
     // schemas already carry a ledger and pass through untouched (zero churn).
-    orbital_core_base::stamp::ensure_stamped(&mut schema);
+    orbital_core_base::stamp::ensure_stamped(&mut schema).map_err(InlineError::from)?;
 
     let session = inline.session.clone().unwrap_or_default();
     let inline = &inline::InlineConfig { session: Some(session), ..inline.clone() };
@@ -309,7 +309,7 @@ pub(crate) fn resolve_schema_with_inline(
         );
 
         // The declared type of every `json/parse` / `as` shape naming a program alias, and the knob types that name aliases.
-        validation::effect::record_declared_shapes(&mut schema).map_err(ResolveError::from)?;
+        validation::effect::record_declared_shapes(&mut schema)?;
 
         if let (Some(path), true) = (source_path, schema.locales.as_ref().is_some_and(|l| !l.is_empty())) {
             let messages = messages::merged_catalogs(&schema, path.parent().unwrap_or(Path::new("."))).map_err(CompilerError::Catalog)?;

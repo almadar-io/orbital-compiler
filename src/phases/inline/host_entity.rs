@@ -4,8 +4,10 @@
 
 use orbital_core_base::schema::OrbitalSchema;
 
-pub(super) fn bind_unlinked_traits_to_host_entity(schema: &mut OrbitalSchema) {
-    schema.bind_unlinked_traits_to_host_entity();
+pub(super) fn bind_unlinked_traits_to_host_entity(
+    schema: &mut OrbitalSchema,
+) -> Result<(), orbital_core_base::schema::instantiate::InstantiateError> {
+    schema.bind_unlinked_traits_to_host_entity()
 }
 
 #[cfg(test)]
