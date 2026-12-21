@@ -341,7 +341,7 @@ pub(crate) fn apply_inline_config_defaults(
     }
     // Standalone atom (no call site): `@config.<knob>` emit-name refs
     // resolve to the declared defaults collected above (Option B).
-    super::r#trait::resolve_config_ref_emit_names(trait_def, cfg);
+    orbital_core_base::schema::override_fold::resolve_config_ref_emit_names(trait_def, cfg);
 }
 
 /// A `trait`-typed config knob's raw value is a render-only composition

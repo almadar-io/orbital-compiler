@@ -6,6 +6,10 @@ use super::rewrite::{
     apply_inline_config_defaults, coerce_trait_knob_conditions, mark_config_literal_lists,
     record_config_provenance, stale_entity_rebind_subs,
 };
+use orbital_core_base::schema::override_fold::{
+    apply_post_subst_overrides, canonicalize_unbound_trait_override, fold_call_site_knob,
+    resolve_config_ref_emit_names,
+};
 use orbital_core_base::schema::instantiate::{
     resolve_event_scope_renames, rewrite_entity_field_paths, rewrite_entity_ref_ids,
     rewrite_entity_typed_config_values, rewrite_identifiers, rewrite_payload_entity_refs,
@@ -19,25 +23,6 @@ use orbital_core_base::schema::{
 };
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-
-/// A call-site `config { <traitKnob>: none }` override is plain-wiring
-/// (`type_expr = Primitive("unknown")`, `orbital-lolo/src/lower/trait.rs`'s
-/// `is_plain_wiring` branch) — L1 has no visibility into the wrapped atom's
-/// declared field type, so the bare identifier `none` lowers to the literal
-/// string `"none"` like any other identifier there. This is the first point
-/// the ATOM's declared `field_type` is known (`base_field_type`, read off
-/// the trait's own pre-override `config` map), so it is the right place to
-/// canonicalize that string to `Null` — the language's single "unbound"
-/// representation for a `trait`-typed knob (owner ruling 2026-09-13). A
-/// declaration-form override (`config { k : trait = none }`) is already
-/// normalized at L1 (`canonicalize_unbound_trait_default`), so this only
-/// ever fires for the plain-wiring shape.
-fn canonicalize_unbound_trait_override(base_field_type: &str, value: SExpression) -> SExpression {
-    match &value {
-        SExpression::String(s) if base_field_type == "trait" && s == "none" => SExpression::Null,
-        _ => value,
-    }
-}
 
 /// Whether a wired source of kind `source` fits a knob declared `target`: a union alias of the declaring atom
 /// is resolved in that atom's own types, everything else goes straight to the one type relation.
@@ -523,27 +508,7 @@ pub(crate) fn apply_overrides_to_trait(
                             }
                         }
                     }
-                    if let Some(v) = cf.default.as_ref() {
-                        field.default = Some(canonicalize_unbound_trait_override(
-                            &field.field_type,
-                            v.clone(),
-                        ));
-                        field.forwarded_from = cf.forwarded_from.clone();
-                        field.nested_forwarded_from = cf.nested_forwarded_from.clone();
-                        field.ref_id = cf.ref_id.clone();
-                    }
-                    if cf.label.is_some() {
-                        field.label = cf.label.clone();
-                    }
-                    if cf.description.is_some() {
-                        field.description = cf.description.clone();
-                    }
-                    if cf.synonyms.is_some() {
-                        field.synonyms = cf.synonyms.clone();
-                    }
-                    if cf.tier.is_some() {
-                        field.tier = cf.tier.clone();
-                    }
+                    fold_call_site_knob(field, cf);
                 }
             }
         }
@@ -956,179 +921,6 @@ fn set_entity_field(target: &SExpression) -> Option<&str> {
         return None;
     };
     s.strip_prefix("@entity.").filter(|f| !f.is_empty())
-}
-
-/// Rewrite every `emits[*].event` that is a `@config.<knob>` reference to its
-/// resolved literal, and mirror the rewrite onto the matching
-/// `stateMachine.events[*].key` entries (L1 lowering unions emit keys into the
-/// events registry, so the raw token appears there too). `listens` does not
-/// share this surface yet — the parser only accepts the reference sigil where
-/// an emit event name is expected in `emits {}`; `listens {}` handler dispatch
-/// still requires a leading `Identifier` token (source or bare event), so a
-/// config-ref there would need parser work of its own (not part of this change).
-///
-/// Returns the knob names that were resolved, so the caller can propagate a
-/// later `events:` rename onto the SAME `effective_config` entry — a
-/// render-ui body literal bound to `@config.<knob>` (e.g. ButtonRender's
-/// `action: @config.action`) is substituted from `effective_config` too, and
-/// must end up holding the FINAL (resolved-then-renamed) event name, not
-/// just the resolved default, or `ORB_X_RENDER_UI_EVENT_LITERAL_STALE` fires.
-pub(crate) fn resolve_config_ref_emit_names(
-    trait_def: &mut TraitDefinition,
-    effective_config: &orbital_core_base::schema::SObject,
-) -> Vec<String> {
-    let mut resolved_triples: Vec<(String, String, String)> = Vec::new();
-    {
-        let Some(emits) = trait_def.emits.as_ref() else {
-            return Vec::new();
-        };
-        for emit in emits.iter() {
-            let Some(knob) = orbital_core_base::schema::config_ref_event_knob(&emit.event) else {
-                continue;
-            };
-            match orbital_core_base::schema::resolve_config_ref_event_name(
-                &emit.event,
-                effective_config,
-                trait_def.config.as_ref(),
-            ) {
-                Ok(resolved) => {
-                    resolved_triples.push((knob.to_string(), emit.event.clone(), resolved))
-                }
-                // Left unresolved on error; the validation phase's
-                // EmitConfigRefInvalid check reports the specific contract
-                // clause that failed (unknown knob / non-string / no default).
-                Err(_) => {}
-            }
-        }
-    }
-    if resolved_triples.is_empty() {
-        return Vec::new();
-    }
-    // A knob resolved to `""` is an unfulfilled optional event slot ("empty means no event"):
-    // it declares no event and fires no emit, so both entries go.
-    let unfulfilled = |name: &str| {
-        resolved_triples
-            .iter()
-            .any(|(_, from, to)| from == name && to.is_empty())
-    };
-    if let Some(emits) = trait_def.emits.as_mut() {
-        emits.retain(|emit| !unfulfilled(&emit.event));
-        for emit in emits.iter_mut() {
-            if let Some((_, _, to)) = resolved_triples
-                .iter()
-                .find(|(_, from, _)| from == &emit.event)
-            {
-                emit.event = to.clone();
-            }
-        }
-    }
-    if let Some(events) = trait_def.state_machine.events.as_mut() {
-        events.retain(|ev| !unfulfilled(&ev.key));
-        for ev in events.iter_mut() {
-            if let Some((_, _, to)) = resolved_triples.iter().find(|(_, from, _)| from == &ev.key) {
-                ev.key = to.clone();
-            }
-        }
-    }
-    resolved_triples
-        .into_iter()
-        .map(|(knob, ..)| knob)
-        .collect()
-}
-
-/// Phase F.7: Apply post-substitution structural overrides to a resolved
-/// `TraitDefinition`. These differ from `apply_overrides_to_trait` in that
-/// they do NOT rewrite identifiers — they replace whole structural fields
-/// with caller-supplied values:
-///
-/// - **`listens`** — replace the trait's `listens` array entirely with the
-///   caller-supplied list. The common case in agent molecules is `[]`,
-///   which clears the upstream's external event listeners. The inliner
-///   accepts any caller list, including non-empty ones, but does not merge
-///   with the upstream — it's a full replacement.
-///
-/// - **`emits_scope`** — set the `scope` field on every existing emit to
-///   the caller-supplied value (`Internal` or `External`). The common case
-///   in agent molecules is `Internal`, which confines the trait's emits to
-///   the orbital's internal bus instead of broadcasting them. The inliner
-///   does NOT add new emit declarations; it only modifies the scope of
-///   what's already there.
-///
-/// Both overrides are applied AFTER `apply_overrides_to_trait` has run, so
-/// any rename / linkedEntity / events substitutions are already in effect
-/// by the time these structural changes apply.
-pub(crate) fn apply_post_subst_overrides_to_trait(
-    trait_def: &mut TraitDefinition,
-    listens: Option<&Vec<orbital_core_base::schema::ListenDefinition>>,
-    emits_scope: Option<&orbital_core_base::schema::EventScope>,
-) -> Result<(), InlineError> {
-    if let Some(new_listens) = listens {
-        let delivered = |l: &orbital_core_base::schema::ListenDefinition| {
-            l.triggers.as_ref().unwrap_or(&l.event).to_string()
-        };
-        let keyed: Vec<String> = trait_def
-            .listens
-            .iter()
-            .flatten()
-            .filter(|l| l.key.is_some())
-            .map(delivered)
-            .collect();
-        if let Some(dropped) = new_listens
-            .iter()
-            .find(|l| l.key.is_none() && keyed.contains(&delivered(l)))
-        {
-            return Err(InlineError::ListenKeyDropped {
-                trait_name: trait_def.name.clone(),
-                trigger: delivered(dropped),
-            });
-        }
-        let dropped: Vec<orbital_core_base::schema::ListenDefinition> = trait_def
-            .listens
-            .iter()
-            .flatten()
-            .filter(|l| !new_listens.iter().any(|n| delivered(n) == delivered(l)))
-            .cloned()
-            .collect();
-        if !dropped.is_empty() {
-            trait_def.dropped_listens = Some(dropped.into());
-        }
-        let mut new_listens = new_listens.clone();
-        stamp_call_site_triggers(&mut new_listens, trait_def);
-        trait_def.listens = Some(new_listens.into());
-    }
-    if let Some(scope) = emits_scope {
-        if let Some(emits) = trait_def.emits.as_mut() {
-            for emit in emits.iter_mut() {
-                emit.scope = Some(scope.clone());
-                // Call-site provenance: this scope is the COMPOSITION's own
-                // statement, not the atom's default — the dead-control check
-                // treats only this form as a consumer's deferral.
-                emit.scope_overridden = Some(true);
-            }
-        }
-    }
-    Ok(())
-}
-
-/// Call-site listens are authored where no stamper sees the composed trait: each one's `triggers` takes the id of the
-/// trait's own declared event of that name, the same edge the stamper draws for an inline trait, so a later id-based
-/// rename reaches them.
-fn stamp_call_site_triggers(
-    listens: &mut [orbital_core_base::schema::ListenDefinition],
-    trait_def: &TraitDefinition,
-) {
-    for listen in listens.iter_mut().filter(|l| l.triggers_id.is_none()) {
-        let Some(trigger) = listen.triggers.as_deref() else {
-            continue;
-        };
-        listen.triggers_id = trait_def
-            .state_machine
-            .events
-            .iter()
-            .flatten()
-            .find(|ev| ev.key == trigger)
-            .and_then(|ev| ev.id.as_ref().and_then(|id| orbital_core_base::schema::NonEmptyText::new(id.clone()).ok()));
-    }
 }
 
 /// Walk an SExpression and collect every string literal of the exact form
@@ -2405,7 +2197,7 @@ pub(crate) fn inline_traits(
                                     // are STRUCTURAL overrides applied
                                     // after the substitution pass; they do
                                     // not require identifier rewriting.
-                                    apply_post_subst_overrides_to_trait(
+                                    apply_post_subst_overrides(
                                         &mut trait_def,
                                         listens_override.as_ref(),
                                         emits_scope_override.as_ref(),
@@ -4551,89 +4343,6 @@ mod unbound_trait_knob_override_tests {
     }
 }
 
-#[cfg(test)]
-mod config_ref_emit_name_tests {
-    use orbital_core_base::json_value::{from_json_value};
-    use super::*;
-
-    /// A trait that emits `@config.onEventClick`, declared in its events registry too (as L1
-    /// lowering leaves it), with the knob defaulting to `""`: "empty means not clickable".
-    fn calendar_trait() -> TraitDefinition {
-        from_json_value(&serde_json::json!({
-            "name": "Calendar",
-            "linkedEntity": "Note",
-            "config": { "onEventClick": { "type": "event", "default": "" } },
-            "emits": [
-                { "event": "@config.onEventClick", "scope": "external" },
-                { "event": "DAY_SELECTED", "scope": "external" }
-            ],
-            "stateMachine": {
-                "states": [ { "name": "idle", "isInitial": true } ],
-                "events": [
-                    { "key": "@config.onEventClick", "name": "on event click" },
-                    { "key": "DAY_SELECTED", "name": "day selected" }
-                ],
-                "transitions": []
-            }
-        }))
-        .expect("trait deserializes")
-    }
-
-    #[test]
-    fn a_knob_resolved_to_empty_declares_no_event_and_no_emit() {
-        let mut td = calendar_trait();
-        let config = orbital_core_base::schema::SObject::from([(
-            "onEventClick".into(),
-            SExpression::String(String::new().into()),
-        )]);
-        resolve_config_ref_emit_names(&mut td, &config);
-        let emits: Vec<&str> = td
-            .emits
-            .as_ref()
-            .expect("emits")
-            .iter()
-            .map(|e| e.event.as_str())
-            .collect();
-        assert_eq!(emits, vec!["DAY_SELECTED"]);
-        let events: Vec<&str> = td
-            .state_machine
-            .events
-            .as_ref()
-            .expect("events")
-            .iter()
-            .map(|e| e.key.as_str())
-            .collect();
-        assert_eq!(events, vec!["DAY_SELECTED"]);
-    }
-
-    #[test]
-    fn control_a_knob_resolved_to_a_name_renames_both() {
-        let mut td = calendar_trait();
-        let config = orbital_core_base::schema::SObject::from([(
-            "onEventClick".into(),
-            SExpression::String(("OPEN_NOTE".to_string()).into()),
-        )]);
-        resolve_config_ref_emit_names(&mut td, &config);
-        let emits: Vec<&str> = td
-            .emits
-            .as_ref()
-            .expect("emits")
-            .iter()
-            .map(|e| e.event.as_str())
-            .collect();
-        assert_eq!(emits, vec!["OPEN_NOTE", "DAY_SELECTED"]);
-        let events: Vec<&str> = td
-            .state_machine
-            .events
-            .as_ref()
-            .expect("events")
-            .iter()
-            .map(|e| e.key.as_str())
-            .collect();
-        assert_eq!(events, vec!["OPEN_NOTE", "DAY_SELECTED"]);
-    }
-}
-
 /// The name a listen source resolves to after the call-site renames. The owner's own map
 /// decides first; the orbital-wide map covers a source that names an atom trait renamed at
 /// some call site. A source that names a trait declared in this orbital stays that trait:
@@ -4656,145 +4365,7 @@ fn renamed_listen_source<'a>(
 
 #[cfg(test)]
 mod call_site_listen_tests {
-    use orbital_core_base::json_value::{from_json_value};
     use super::*;
-
-    fn atom() -> TraitDefinition {
-        from_json_value(&serde_json::json!({
-            "name": "PersonaLlmApi",
-            "stateMachine": {
-                "states": [{ "name": "idle", "isInitial": true }],
-                "events": [{ "key": "LLM_EXTRACT", "name": "LLM_EXTRACT", "id": "evt_extract" }],
-                "transitions": [{ "from": "idle", "to": "idle", "event": "LLM_EXTRACT", "eventId": "evt_extract", "effects": [] }]
-            }
-        }))
-        .expect("trait")
-    }
-
-    fn listen(triggers: &str) -> orbital_core_base::schema::ListenDefinition {
-        from_json_value(&serde_json::json!({ "event": "EXTRACT", "triggers": triggers }))
-            .expect("listen")
-    }
-
-    #[test]
-    fn a_call_site_listen_takes_the_id_of_the_event_it_triggers_and_a_later_rename_reaches_it() {
-        let mut td = atom();
-        apply_post_subst_overrides_to_trait(&mut td, Some(&vec![listen("LLM_EXTRACT")]), None)
-            .unwrap();
-        assert_eq!(
-            td.listens.as_ref().unwrap()[0].triggers_id.as_deref(),
-            Some("evt_extract")
-        );
-        let mut renames = orbital_core_base::collections::IndexMap::default();
-        renames.insert("LLM_EXTRACT".to_string(), "ORIGINATOR_EXTRACT".to_string());
-        let scope =
-            resolve_event_scope_renames([&td], &renames).expect("stamped");
-        rewrite_trait_event_fields(&mut td, &scope, None)
-            .expect("the call-site listen is renamed by id");
-        assert_eq!(
-            td.listens.as_ref().unwrap()[0].triggers.as_deref(),
-            Some("ORIGINATOR_EXTRACT")
-        );
-    }
-
-    #[test]
-    fn control_a_call_site_listen_triggering_no_declared_event_stays_unstamped() {
-        let mut td = atom();
-        apply_post_subst_overrides_to_trait(&mut td, Some(&vec![listen("UNDECLARED")]), None)
-            .unwrap();
-        assert_eq!(td.listens.as_ref().unwrap()[0].triggers_id, None);
-    }
-
-    fn keyed_atom() -> TraitDefinition {
-        let mut td = atom();
-        td.listens = Some(
-            vec![from_json_value(&serde_json::json!({ "event": "SEND", "triggers": "LLM_EXTRACT", "key": "@payload.key" })).expect("listen")].into(),
-        );
-        td
-    }
-
-    #[test]
-    fn a_call_site_listen_that_restates_the_per_clause_keeps_it() {
-        let keyed: orbital_core_base::schema::ListenDefinition =
-            from_json_value(&serde_json::json!({ "event": "EXTRACT", "triggers": "LLM_EXTRACT", "key": "@payload.key" })).expect("listen");
-        let mut td = keyed_atom();
-        apply_post_subst_overrides_to_trait(&mut td, Some(&vec![keyed]), None).unwrap();
-        assert_eq!(
-            td.listens.as_ref().unwrap()[0].key,
-            Some(orbital_core_base::schema::SExpression::string(
-                "@payload.key"
-            ))
-        );
-    }
-
-    #[test]
-    fn a_call_site_listen_that_routes_a_keyed_trigger_without_per_is_refused() {
-        let mut td = keyed_atom();
-        let refused =
-            apply_post_subst_overrides_to_trait(&mut td, Some(&vec![listen("LLM_EXTRACT")]), None)
-                .unwrap_err();
-        assert_eq!(refused.structured_code(), "ORB_T_LISTEN_KEY_DROPPED");
-    }
-
-    #[test]
-    fn control_a_call_site_listen_on_a_trigger_the_atom_never_keyed_needs_no_per() {
-        let mut td = keyed_atom();
-        td.listens = Some(Vec::new().into());
-        apply_post_subst_overrides_to_trait(&mut td, Some(&vec![listen("LLM_EXTRACT")]), None)
-            .unwrap();
-        assert_eq!(td.listens.as_ref().unwrap()[0].key, None);
-        let mut other = keyed_atom();
-        apply_post_subst_overrides_to_trait(&mut other, Some(&vec![listen("OTHER")]), None)
-            .unwrap();
-    }
-
-    fn routed_atom() -> TraitDefinition {
-        let mut td: TraitDefinition = from_json_value(&serde_json::json!({
-            "name": "OrbStatsReader",
-            "stateMachine": {
-                "states": [{ "name": "idle", "isInitial": true }],
-                "events": [{ "key": "UPTIME_DONE", "name": "UPTIME_DONE", "id": "evt_done", "listened": true }],
-                "transitions": [{ "from": "idle", "to": "idle", "event": "UPTIME_DONE", "eventId": "evt_done", "effects": [] }]
-            }
-        }))
-        .expect("trait");
-        td.listens = Some(
-            vec![from_json_value(&serde_json::json!({ "event": "CLI_DONE", "triggers": "UPTIME_DONE", "source": { "kind": "trait", "trait": "OrbUptimeRunner" } })).expect("listen")].into(),
-        );
-        td
-    }
-
-    fn dropped_listens(td: &TraitDefinition) -> serde_json::Value {
-        serde_json::to_value(td).expect("trait json")["droppedListens"].clone()
-    }
-
-    #[test]
-    fn g_cross_436_a_call_site_listens_that_drops_a_route_records_it_with_its_source() {
-        let mut td = routed_atom();
-        apply_post_subst_overrides_to_trait(&mut td, Some(&vec![listen("OTHER")]), None).unwrap();
-        let dropped = dropped_listens(&td);
-        assert_eq!(dropped.as_array().map(Vec::len), Some(1));
-        assert_eq!(dropped[0]["event"], "CLI_DONE");
-        assert_eq!(dropped[0]["triggers"], "UPTIME_DONE");
-        assert_eq!(dropped[0]["source"]["trait"], "OrbUptimeRunner");
-    }
-
-    #[test]
-    fn g_cross_436_a_call_site_listens_that_drops_a_route_keeps_the_listened_flag() {
-        let mut td = routed_atom();
-        apply_post_subst_overrides_to_trait(&mut td, Some(&vec![listen("OTHER")]), None).unwrap();
-        let listened = td.state_machine.events.as_ref().expect("events")[0].listened;
-        assert_eq!(listened, Some(true));
-    }
-
-    #[test]
-    fn control_g_cross_436_a_call_site_listens_that_restates_the_route_records_nothing() {
-        let mut td = routed_atom();
-        let restated: orbital_core_base::schema::ListenDefinition =
-            from_json_value(&serde_json::json!({ "event": "CLI_DONE", "triggers": "UPTIME_DONE", "source": { "kind": "trait", "trait": "OrbUptimeRunner" } })).expect("listen");
-        apply_post_subst_overrides_to_trait(&mut td, Some(&vec![restated]), None).unwrap();
-        assert!(dropped_listens(&td).is_null());
-    }
 
     #[test]
     fn g_orbital_core_186_a_source_naming_a_kept_instance_is_not_captured_by_another_instances_rename() {

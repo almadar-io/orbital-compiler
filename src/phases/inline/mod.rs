@@ -55,10 +55,11 @@ use entity::{
 use page::inline_pages;
 use r#trait::{alias_kept_entities, inline_traits};
 pub(crate) use r#trait::sibling_trait_refs_of;
+use orbital_core_base::schema::override_fold::fold_declared_config_override;
 // Diagnostics collected while resolving `orbital X = Alias.orbitals.Y { … }`
 // references — re-exported so `phases::validation` (W4-R) can name them.
 use orbital::{
-    derive_materialized_id, effective_page_remap, fold_declared_config_override,
+    derive_materialized_id, effective_page_remap,
     materialized_primary_entity, materialized_trait_subs, only_closure, rename_relation_targets_in_fields,
     trait_refs_unmemoized,
     resolve_orbital_reference, SiblingImportInfo,
@@ -388,6 +389,9 @@ impl From<orbital_core_base::schema::instantiate::InstantiateError> for InlineEr
         match error {
             orbital_core_base::schema::instantiate::InstantiateError::UnknownEventRef { trait_name, event, site } => {
                 InlineError::UnknownEventRef { trait_name, event, site }
+            }
+            orbital_core_base::schema::instantiate::InstantiateError::ListenKeyDropped { trait_name, trigger } => {
+                InlineError::ListenKeyDropped { trait_name, trigger }
             }
         }
     }

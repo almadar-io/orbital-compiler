@@ -20,9 +20,9 @@
 use std::sync::Arc;
 use super::context::{parse_reference, InlineContext, ParsedReference};
 use super::r#trait::{
-    apply_overrides_to_trait, apply_post_subst_overrides_to_trait,
-    forwarded_sibling_config_from_tracked,
+    apply_overrides_to_trait, forwarded_sibling_config_from_tracked,
 };
+use orbital_core_base::schema::override_fold::{apply_post_subst_overrides, fold_declared_config_override};
 use orbital_core_base::schema::instantiate::{
     rename_entities_in_trait, rename_events_in_trait, resolve_event_scope_renames, rewrite_config_embed_tokens,
     rewrite_entity_field_paths, rewrite_entity_fields_in_config, rewrite_entity_fields_in_trait,
@@ -104,37 +104,6 @@ pub struct OrbitalRefDiagnostic {
 pub struct UsesConfigSite {
     pub path: String,
     pub alias: String,
-}
-
-/// Fold a call-site config override onto a declared `config {}` map: every
-/// DECLARED knob survives with its default replaced by the override's value
-/// when one is supplied; an override key naming an UNDECLARED knob is
-/// silently absent from the result (callers that need to diagnose it —
-/// `ORB_O_CONFIG_UNKNOWN_KEY` / `ORB_U_CONFIG_UNKNOWN_KEY` — compute that
-/// separately against the same `declared`/`overrides` pair). `None`
-/// declared ⇒ `None` (nothing to fold onto). One owner for every
-/// declared-config × call-site-override fold in this module: the
-/// orbital-level rung (`obj.config` onto `upstream.config`, used by
-/// `resolve_orbital_reference` itself) AND the schema (alias) rung
-/// (`use_decl.config` onto the alias's loaded app-level `config {}}`,
-/// built in `inline_orbital` alongside `ctx.add_alias_multi`). Two-path
-/// twin: JS's `foldUseConfigOverride` (`reference-resolver.ts`).
-pub(crate) fn fold_declared_config_override(
-    declared: Option<&orbital_core_base::collections::IndexMap<String, ConfigField>>,
-    overrides: Option<&orbital_core_base::collections::IndexMap<String, ConfigField>>,
-) -> Option<orbital_core_base::collections::IndexMap<String, ConfigField>> {
-    declared.map(|decl| {
-        decl.iter()
-            .map(|(k, field)| {
-                let mut field = field.clone();
-                if let Some(over) = overrides.and_then(|o| o.get(k)) {
-                    field.default = over.default.clone();
-                    field.ref_id = over.ref_id.clone();
-                }
-                (k.clone(), field)
-            })
-            .collect()
-    })
 }
 
 /// An upstream that is itself an extension already resolved its traits'
@@ -807,7 +776,7 @@ pub(crate) fn resolve_orbital_reference(
                 &mut recorder,
                 upstream.types.as_ref(),
             )?;
-            apply_post_subst_overrides_to_trait(td, ov.listens.as_ref(), ov.emits_scope.as_ref())?;
+            apply_post_subst_overrides(td, ov.listens.as_ref(), ov.emits_scope.as_ref())?;
             td.dispatch = ov.dispatch.or(td.dispatch);
             if let Some(config) = ov.config.as_ref() {
                 overridden_knobs.push((name.clone(), config.keys().cloned().collect()));
@@ -2842,31 +2811,6 @@ mod tests {
     use super::*;
     use orbital_core_base::schema::{OrbitalSchema, UseDeclaration};
     use serde_json::json;
-
-    /// G-ORB-622: the orbital-level fold replaces a declared knob's default with the call-site value; the `refId`
-    /// follows the value. Control: a knob the call site does not name keeps its default and id.
-    #[test]
-    fn a_folded_entity_knob_takes_the_call_sites_ref_id() {
-        let knob = |default: &str, ref_id: Option<&str>| -> ConfigField {
-            let mut field: ConfigField =
-                from_json_value(&json!({ "type": "entity", "default": default })).expect("config field deserializes");
-            field.ref_id = ref_id.map(str::to_string);
-            field
-        };
-        let declared = <orbital_core_base::collections::IndexMap<_, _>>::from_iter([
-            ("who".to_string(), knob("AtomRow", Some("ent_atom"))),
-            ("kept".to_string(), knob("AtomRow", Some("ent_atom"))),
-        ]);
-        let named = <orbital_core_base::collections::IndexMap<_, _>>::from_iter([("who".to_string(), knob("AppRow", Some("ent_app")))]);
-        let folded = fold_declared_config_override(Some(&declared), Some(&named)).expect("declared folds");
-        assert_eq!(folded["who"].default, Some(SExpression::string("AppRow")));
-        assert_eq!(folded["who"].ref_id.as_deref(), Some("ent_app"));
-        assert_eq!(folded["kept"].ref_id.as_deref(), Some("ent_atom"), "control: untouched knob");
-
-        let unstamped = <orbital_core_base::collections::IndexMap<_, _>>::from_iter([("who".to_string(), knob("AppRow", None))]);
-        let folded = fold_declared_config_override(Some(&declared), Some(&unstamped)).expect("declared folds");
-        assert_eq!(folded["who"].ref_id, None, "an unstamped call-site value drops the atom's id");
-    }
 
     /// Upstream orbital fixture: `A` embeds `@trait.B` and listens on it via
     /// `ListenSource::Trait`; `B` and `C` are plain siblings. No config, no
