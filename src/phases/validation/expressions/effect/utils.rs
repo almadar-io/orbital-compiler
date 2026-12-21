@@ -1,6 +1,5 @@
 //! Effect validation helpers: payload extraction + identifier checks.
 
-use orbital_core_base::schema::SExpression;
 use std::sync::OnceLock;
 
 /// The forms the kernel runs in effect position itself, each holding effects in its operands (`kernel/step_effects.rs`).
@@ -294,20 +293,4 @@ mod tests {
     }
 }
 
-/// Position of the entity-name literal in a `persist` call array: 2 for the
-/// 4-element form (`["persist", "create"|"upsert"|"update"|"delete", "Entity", data]`),
-/// 1 for the legacy 3-element form (`["persist", "Entity", data]`). Shared
-/// with the compiler's field-usage collector (`phases/inline/entity.rs`) so
-/// both readers agree on where the entity name and data literal sit — no
-/// second copy of this positional rule.
-pub(crate) fn persist_entity_index(arr: &[SExpression]) -> usize {
-    match arr.get(1) {
-        Some(SExpression::String(op))
-            if op == "create" || op == "upsert" || op == "update" || op == "delete" =>
-        {
-            2
-        }
-        _ => 1,
-    }
-}
 

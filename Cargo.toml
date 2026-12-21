@@ -26,6 +26,7 @@ libm = "0.2"
 pretty_assertions = "1.4"
 tempfile = "3.10"
 orbital-core-eval = { git = "https://github.com/almadar-io/orbital-core", branch = "main", features = ["test-hooks"] }
+orbital-core-base = { git = "https://github.com/almadar-io/orbital-core", branch = "main", features = ["test-hooks"] }
 orbital-test-support = { package = "orbital-integration-tests", git = "https://github.com/almadar-io/orbital-integration-tests", branch = "main" }
 
 [[bin]]

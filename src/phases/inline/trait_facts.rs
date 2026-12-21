@@ -2,7 +2,8 @@
 
 use super::context::InlineContext;
 use crate::phases::validation::render_ui::node_fields::render_node_contract;
-use crate::phases::validation::effect::{parse_fetch_include_literals, persist_entity_index, resolve_fetch_include_field};
+use crate::phases::validation::effect::{parse_fetch_include_literals, resolve_fetch_include_field};
+use orbital_core_base::persist_batch::persist_entity_index;
 use orbital_core_base::schema::{EntityDefinition, Orbital, SExpression, TraitDefinition, TraitReference, TraitUse};
 use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -40,7 +41,7 @@ impl TraitLinks {
     pub(crate) fn with_siblings(td: &TraitDefinition, siblings: Vec<String>) -> Self {
         let mut events = BTreeSet::new();
         if let Some(mut config) = td.config.clone() {
-            super::rewrite::map_fields_event_values(&mut config, &mut |value| {
+            orbital_core_base::schema::instantiate::map_fields_event_values(&mut config, &mut |value| {
                 let (event, source) = orbital_core_base::schema::split_event_address(value);
                 if source.is_none() && !event.is_empty() {
                     events.insert(event);

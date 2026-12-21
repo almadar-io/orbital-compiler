@@ -2,7 +2,8 @@
 
 use super::context::{parse_reference, InlineContext, ParsedReference};
 use std::sync::Arc;
-use super::rewrite::{rewrite_identifiers, stale_entity_rebind_subs};
+use super::rewrite::stale_entity_rebind_subs;
+use orbital_core_base::schema::instantiate::rewrite_identifiers;
 use super::InlineError;
 use orbital_core_base::schema::{
     ConfigField, NonEmptyText, PageAccess, PageDefinition, PageModifiers, PageRef, PageRefObject, TraitReference,

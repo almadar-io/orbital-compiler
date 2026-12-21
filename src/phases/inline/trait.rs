@@ -2,13 +2,14 @@
 //! sibling auto-pull, and source-scoped listener pruning.
 
 use super::context::{parse_reference, InlineContext, ParsedReference};
-use super::identity_normalize::rewrite_trait_embed_tokens;
 use super::rewrite::{
     apply_inline_config_defaults, coerce_trait_knob_conditions, mark_config_literal_lists,
-    record_config_provenance, resolve_event_scope_renames, rewrite_entity_field_paths,
-    rewrite_entity_ref_ids, rewrite_entity_typed_config_values, rewrite_identifiers,
-    rewrite_payload_entity_refs, rewrite_persist_data_keys, rewrite_trait_event_fields,
-    stale_entity_rebind_subs,
+    record_config_provenance, stale_entity_rebind_subs,
+};
+use orbital_core_base::schema::instantiate::{
+    resolve_event_scope_renames, rewrite_entity_field_paths, rewrite_entity_ref_ids,
+    rewrite_entity_typed_config_values, rewrite_identifiers, rewrite_payload_entity_refs,
+    rewrite_persist_data_keys, rewrite_trait_embed_tokens, rewrite_trait_event_fields,
 };
 use super::InlineError;
 use crate::phases::validation::config_type::config_declared_kind;
@@ -241,7 +242,7 @@ pub(crate) fn apply_overrides_to_trait(
     // follows the rename and the event renames before `@config` reaches effects.
     if trait_def.name != original_name {
         let new_name = trait_def.name.clone();
-        super::rewrite::map_config_event_addresses(trait_def, &mut |event, source| {
+        orbital_core_base::schema::instantiate::map_config_event_addresses(trait_def, &mut |event, source| {
             let orbital_core_base::schema::ListenSource::Trait { trait_name, .. } = source else {
                 return None;
             };
@@ -660,7 +661,7 @@ pub(crate) fn apply_overrides_to_trait(
                             .get(knob)
                             .cloned()
                             .or_else(|| field.default.clone())?;
-                        crate::phases::inline::rewrite::fold_event_typed_members(
+                        orbital_core_base::schema::instantiate::fold_event_typed_members(
                             &mut value,
                             Some(items),
                             &event_subs,
@@ -2895,7 +2896,7 @@ pub(crate) fn inline_traits(
                 .or_else(|| owner_subs.get(&trait_def.name));
             // A `Trait.EVENT` config value is the same address as a sourced
             // listen: it follows the host rename and the host's event renames.
-            crate::phases::inline::rewrite::map_config_event_addresses(
+            orbital_core_base::schema::instantiate::map_config_event_addresses(
                 trait_def,
                 &mut |event, source| {
                     let orbital_core_base::schema::ListenSource::Trait { trait_name, .. } = source
@@ -4672,8 +4673,8 @@ mod call_site_listen_tests {
         let mut renames = orbital_core_base::collections::IndexMap::default();
         renames.insert("LLM_EXTRACT".to_string(), "ORIGINATOR_EXTRACT".to_string());
         let scope =
-            super::super::rewrite::resolve_event_scope_renames([&td], &renames).expect("stamped");
-        super::super::rewrite::rewrite_trait_event_fields(&mut td, &scope, None)
+            resolve_event_scope_renames([&td], &renames).expect("stamped");
+        rewrite_trait_event_fields(&mut td, &scope, None)
             .expect("the call-site listen is renamed by id");
         assert_eq!(
             td.listens.as_ref().unwrap()[0].triggers.as_deref(),

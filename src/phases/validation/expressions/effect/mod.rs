@@ -36,7 +36,6 @@ pub(crate) use set::{
 pub(crate) use typed_args::needs_declaration;
 pub use typed_args::record_declared_shapes;
 pub use utils::effect_operators;
-pub(crate) use utils::persist_entity_index;
 
 pub(crate) use orbital_core_eval::type_scope::trait_scopes::{GuaranteedPayloads, TraitScopes};
 #[cfg(test)]

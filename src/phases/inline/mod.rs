@@ -38,7 +38,7 @@ mod trait_value_refs;
 // name-based inliner + validators (compiled-path twin of the runtime's
 // `resolveEntityTokensById`). Called from `phases::resolve_schema_with_path`.
 pub use identity_normalize::normalize_identity_tokens;
-use identity_normalize::rewrite_trait_embed_tokens;
+use orbital_core_base::schema::instantiate::rewrite_trait_embed_tokens;
 use std::sync::Arc;
 
 /// Rename records carry no wall-clock time: a resolve is a pure function of its input.
@@ -74,7 +74,7 @@ use splice::splice_lambda_trait_refs;
 #[cfg(test)]
 use r#trait::apply_overrides_to_trait;
 #[cfg(test)]
-use rewrite::{rewrite_entity_refs, rewrite_identifiers};
+use orbital_core_base::schema::instantiate::{rewrite_entity_refs, rewrite_identifiers};
 
 use crate::loader::{ExternalOrbitalLoader, ImportChain, LoaderConfig, LoaderError};
 use orbital_core_base::schema::{
@@ -381,6 +381,16 @@ pub enum InlineError {
 
     #[error("{0}")]
     LanguageData(#[from] orbital_core_base::language_data::LanguageDataError),
+}
+
+impl From<orbital_core_base::schema::instantiate::InstantiateError> for InlineError {
+    fn from(error: orbital_core_base::schema::instantiate::InstantiateError) -> Self {
+        match error {
+            orbital_core_base::schema::instantiate::InstantiateError::UnknownEventRef { trait_name, event, site } => {
+                InlineError::UnknownEventRef { trait_name, event, site }
+            }
+        }
+    }
 }
 
 impl InlineError {
@@ -2374,7 +2384,7 @@ fn address_imported_traits(orbitals: &mut [Orbital], imported: &ImportedTraitNam
                     }
                 });
             }
-            rewrite::map_config_event_addresses(td, &mut |event, source| {
+            orbital_core_base::schema::instantiate::map_config_event_addresses(td, &mut |event, source| {
                 let mut moved = source.clone();
                 resolve(&mut moved);
                 (moved != *source).then(|| (event.to_string(), moved))
@@ -4479,7 +4489,7 @@ fn carry_obligation(decl: ExpectDeclaration, r: &ObligationRenames<'_>) -> Optio
     let event = |e: String| r.events.and_then(|m| m.get(&e).cloned()).unwrap_or(e);
     let fields = |e: &mut orbital_core_base::schema::SExpression| {
         if let Some(subs) = r.fields {
-            rewrite::rewrite_entity_field_paths(e, subs);
+            orbital_core_base::schema::instantiate::rewrite_entity_field_paths(e, subs);
         }
     };
     let rename_trait = |t: String| -> Option<String> {
@@ -6836,9 +6846,9 @@ mod tests {
     fn rewrite_trait_event_fields(
         trait_def: &mut TraitDefinition,
         event_subs: &orbital_core_base::collections::IndexMap<String, String>,
-    ) -> Result<Vec<rewrite::EventIdRename>, InlineError> {
-        let scope = rewrite::resolve_event_scope_renames([&*trait_def], event_subs)?;
-        rewrite::rewrite_trait_event_fields(trait_def, &scope, None)?;
+    ) -> Result<Vec<orbital_core_base::schema::instantiate::EventIdRename>, InlineError> {
+        let scope = orbital_core_base::schema::instantiate::resolve_event_scope_renames([&*trait_def], event_subs)?;
+        orbital_core_base::schema::instantiate::rewrite_trait_event_fields(trait_def, &scope, None)?;
         Ok(scope.renames)
     }
 
@@ -7006,7 +7016,7 @@ mod tests {
         let renames = rewrite_trait_event_fields(&mut t, &subs).expect("stamped trait");
         assert_eq!(
             renames,
-            vec![rewrite::EventIdRename {
+            vec![orbital_core_base::schema::instantiate::EventIdRename {
                 id: "evt_open".to_string(),
                 from: "OPEN".to_string(),
                 to: "ADD_ITEM".to_string()
@@ -7318,7 +7328,7 @@ mod tests {
     fn field_remap_renames_the_data_keys_of_a_persist_to_the_bound_entity() {
         let subs: orbital_core_base::collections::IndexMap<String, String> = [("value".to_string(), "renamed".to_string())].into_iter().collect();
         let mut expr = persist_row("Final", "value");
-        rewrite::rewrite_persist_data_keys(&mut expr, &subs, "Final");
+        orbital_core_base::schema::instantiate::rewrite_persist_data_keys(&mut expr, &subs, "Final");
         assert_eq!(expr, persist_row("Final", "renamed"));
     }
 
@@ -7326,7 +7336,7 @@ mod tests {
     fn control_field_remap_keeps_the_data_keys_of_a_persist_to_another_entity() {
         let subs: orbital_core_base::collections::IndexMap<String, String> = [("value".to_string(), "renamed".to_string())].into_iter().collect();
         let mut expr = persist_row("Other", "value");
-        rewrite::rewrite_persist_data_keys(&mut expr, &subs, "Final");
+        orbital_core_base::schema::instantiate::rewrite_persist_data_keys(&mut expr, &subs, "Final");
         assert_eq!(expr, persist_row("Other", "value"));
     }
 

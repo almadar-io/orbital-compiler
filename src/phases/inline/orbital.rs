@@ -19,17 +19,16 @@
 
 use std::sync::Arc;
 use super::context::{parse_reference, InlineContext, ParsedReference};
-use super::identity_normalize::{rewrite_config_embed_tokens, rewrite_trait_embed_tokens};
 use super::r#trait::{
     apply_overrides_to_trait, apply_post_subst_overrides_to_trait,
     forwarded_sibling_config_from_tracked,
 };
-use super::rewrite::{
-    fold_event_typed_members,
-    rewrite_bare_field_name_config_default, rewrite_entity_field_paths, rewrite_entity_ref_ids,
-    rewrite_entity_typed_config_values, rewrite_identifiers, rewrite_payload_entity_refs,
-    resolve_event_scope_renames, rewrite_role_literals, rewrite_role_literals_in_config_lists,
-    rewrite_trait_event_fields, EventScopeRenames,
+use orbital_core_base::schema::instantiate::{
+    rename_entities_in_trait, rename_events_in_trait, resolve_event_scope_renames, rewrite_config_embed_tokens,
+    rewrite_entity_field_paths, rewrite_entity_fields_in_config, rewrite_entity_fields_in_trait,
+    rewrite_entity_typed_config_values, rewrite_role_literals_in_config_lists,
+    rewrite_role_literals_in_entity, rewrite_role_literals_in_trait, rewrite_trait_embed_tokens,
+    rewrite_trait_navigate_targets, EventScopeRenames,
 };
 use super::trait_facts::{trait_use, TraitFacts};
 use super::InlineError;
@@ -415,7 +414,7 @@ fn rename_imported_obligation(
     };
     let fields = |e: &mut SExpression| {
         if let Some(subs) = obj.fields.as_ref() {
-            super::rewrite::rewrite_entity_field_paths(e, subs);
+            rewrite_entity_field_paths(e, subs);
         }
     };
     let retrait = |t: &mut String| -> bool {
@@ -959,7 +958,7 @@ pub(crate) fn resolve_orbital_reference(
         // G-CROSS-046: a consumer address (`Local.UpstreamTrait.EVENT`) in the
         // override lands on the sibling import's materialized trait HERE, so the
         // copy every `@config.<knob>` effect substitutes below is already final.
-        super::rewrite::map_config_fields_event_addresses(folded, &mut |event, source| {
+        orbital_core_base::schema::instantiate::map_config_fields_event_addresses(folded, &mut |event, source| {
             let ListenSource::Orbital {
                 orbital,
                 trait_name,
@@ -2490,164 +2489,6 @@ pub(crate) fn bind_inherited_entity_expectations(
     }
 }
 
-pub(super) fn rename_entities_in_trait(
-    td: &mut TraitDefinition,
-    entity_subs: &orbital_core_base::collections::IndexMap<String, String>,
-    entity_ids: &orbital_core_base::collections::IndexMap<String, String>,
-) {
-    if entity_subs.is_empty() {
-        return;
-    }
-    if let Some(le) = td.linked_entity.clone() {
-        if let Some(to) = entity_subs.get(&le) {
-            td.linked_entity = Some(to.clone());
-            td.linked_entity_id = entity_ids.get(to).cloned();
-        }
-    }
-    let no_events: orbital_core_base::collections::IndexMap<String, String> = orbital_core_base::collections::IndexMap::default();
-    let live: orbital_core_base::collections::IndexMap<String, String> =
-        entity_subs.iter().filter(|(from, to)| from != to).map(|(f, t)| (f.clone(), t.clone())).collect();
-    let names_a_live_sub = |text: &str| {
-        live.contains_key(text)
-            || text.strip_prefix('@').is_some_and(|rest| live.contains_key(&rest[..rest.find('.').unwrap_or(rest.len())]))
-    };
-    if !live.is_empty() && super::rewrite::any_trait_expression(td, |e| e.any_string(names_a_live_sub)) {
-        td.state_machine.edit(|machine| {
-            for p in machine.propositions_mut() {
-                rewrite_identifiers(p, entity_subs, &no_events);
-            }
-            for t in machine.transitions.iter_mut() {
-                if let Some(guard) = t.guard.as_mut() {
-                    rewrite_identifiers(guard, entity_subs, &no_events);
-                }
-                if let Some(effects) = t.effects.as_mut() {
-                    for e in effects.iter_mut() {
-                        rewrite_identifiers(e, entity_subs, &no_events);
-                    }
-                }
-            }
-        });
-    }
-    if let Some(ticks) = td.ticks.as_mut() {
-        for tick in ticks.iter_mut() {
-            if let Some(guard) = tick.guard.as_mut() {
-                rewrite_identifiers(guard, entity_subs, &no_events);
-            }
-            for e in tick.effects.iter_mut() {
-                rewrite_identifiers(e, entity_subs, &no_events);
-            }
-        }
-    }
-    rewrite_payload_entity_refs(td, entity_subs);
-    rewrite_entity_ref_ids(td, entity_subs, entity_ids);
-    // G2 (`docs/Almadar_Compiler_Gaps.md` §82): a config knob declared
-    // `: entity` (`std-calendar-sync`'s `targetEntity`) holds an entity-name
-    // VALUE, not a token the identifier walk above reaches.
-    rewrite_entity_typed_config_values(td, entity_subs, entity_ids);
-}
-
-/// Rewrite every config default in `cfg` through the field-rename map — the
-/// two-rewriter pair (`rewrite_entity_field_paths` +
-/// `rewrite_bare_field_name_config_default`) `rewrite_entity_fields_in_trait`
-/// applies to a trait's OWN declared config. Factored out so the SAME pass
-/// can ALSO run a second time, AFTER the per-trait loop's config-forward
-/// steps resolve a knob's `@config.<parent>` reference into a literal value
-/// (§6 of that loop, three call sites: embedder rung, multi-hop fallback,
-/// no-embedder fallback) — those steps read from `parent_configs`, a
-/// snapshot taken BEFORE this loop's own field rewrite ran (comment above
-/// `parent_configs`'s declaration), so a forward can hand a trait a
-/// brand-new literal that still names the PRE-rename field, invisible to
-/// this trait's OWN earlier rewrite pass (G3, `docs/
-/// Almadar_Compiler_Gaps.md` §82: a JSX-hoisted `InlineTableViewRender6`'s
-/// `columns: @config.columns` forward pulled in `[{field: hourlyRate, key:
-/// hourlyRate, …}]` from its embedder's declared default, verbatim,
-/// AFTER `InlineTableViewRender6` itself had already been field-rewritten —
-/// field renames). Idempotent — re-running it on already-correct config is
-/// a no-op — so calling it twice in the loop is safe.
-fn rewrite_entity_fields_in_config(
-    cfg: &mut orbital_core_base::collections::IndexMap<String, ConfigField>,
-    field_subs: &orbital_core_base::collections::IndexMap<String, String>,
-) {
-    if field_subs.is_empty() {
-        return;
-    }
-    for f in cfg.values_mut() {
-        if let Some(default) = f.default.as_mut() {
-            rewrite_entity_field_paths(default, field_subs);
-            // G3: the knob's OWN default value IS the field-name reference
-            // for a `string`/`[string]`-shaped knob (`searchField`/
-            // `formFields`-style) — see the function doc for why this
-            // dispatches on VALUE SHAPE, not the (post-override-fold, often
-            // `"unknown"`) declared type.
-            rewrite_bare_field_name_config_default(default, field_subs);
-        }
-    }
-}
-
-/// Apply an `OrbitalRefObject.fields` rename (`{ up: local }`) to every
-/// `@entity.<field>` token a trait carries: transition guards/effects, tick
-/// guards/effects, listen guards/payloadMapping, and config-field defaults —
-/// matches the JS twin's `rewriteEntityFieldsInTrait` scope, plus the
-/// `entity_contract.requires`/`provides` rewrite `apply_overrides_to_trait`
-/// already does for the ordinary trait-ref `fields {}` surface (kept for
-/// parity with that call site; not present in the JS twin, which has no
-/// `entity_contract` concept).
-fn rewrite_entity_fields_in_trait(td: &mut TraitDefinition, field_subs: &orbital_core_base::collections::IndexMap<String, String>) {
-    if field_subs.is_empty() {
-        return;
-    }
-    for p in td.propositions_mut() {
-        rewrite_entity_field_paths(p, field_subs);
-    }
-    for t in td.state_machine.transitions.iter_mut() {
-        if let Some(guard) = t.guard.as_mut() {
-            rewrite_entity_field_paths(guard, field_subs);
-        }
-        if let Some(effects) = t.effects.as_mut() {
-            for e in effects.iter_mut() {
-                rewrite_entity_field_paths(e, field_subs);
-            }
-        }
-    }
-    if let Some(ticks) = td.ticks.as_mut() {
-        for tick in ticks.iter_mut() {
-            if let Some(guard) = tick.guard.as_mut() {
-                rewrite_entity_field_paths(guard, field_subs);
-            }
-            for e in tick.effects.iter_mut() {
-                rewrite_entity_field_paths(e, field_subs);
-            }
-        }
-    }
-    if let Some(listens) = td.listens.as_mut() {
-        for l in listens.iter_mut() {
-            if let Some(guard) = l.guard.as_mut() {
-                rewrite_entity_field_paths(guard, field_subs);
-            }
-            if let Some(pm) = l.payload_mapping.as_mut() {
-                for v in pm.values_mut() {
-                    rewrite_entity_field_paths(v, field_subs);
-                }
-            }
-        }
-    }
-    if let Some(cfg) = td.config.as_mut() {
-        rewrite_entity_fields_in_config(cfg, field_subs);
-    }
-    if let Some(contract) = td.entity_contract.as_mut() {
-        for f in contract.requires.iter_mut() {
-            if let Some(to) = field_subs.get(f) {
-                *f = to.clone();
-            }
-        }
-        for f in contract.provides.iter_mut() {
-            if let Some(to) = field_subs.get(f) {
-                *f = to.clone();
-            }
-        }
-    }
-}
-
 /// Rename `entity`-level fields on the entity itself: field keys plus any
 /// `@entity.<field>` token in its access policies. JS twin:
 /// `rewriteEntityFieldsInEntity`.
@@ -2695,94 +2536,6 @@ fn rewrite_entity_fields_in_entity(
                 };
             }
         }
-    }
-}
-
-/// Stage B `roles {}`: rewrite role literals across an entity's four access
-/// policies — the same four `rewrite_entity_fields_in_entity` covers, just
-/// for role-literal comparisons instead of `@entity.<field>` reads. Applied
-/// to the primary entity, every auxiliary entity, and (via
-/// `rewrite_role_literals_in_trait`) a trait's `source_entity_definition`
-/// copy.
-fn rewrite_role_literals_in_entity(
-    entity: &mut EntityDefinition,
-    role_fields: &orbital_core_base::collections::IndexMap<String, Vec<String>>,
-    roles: &orbital_core_base::collections::IndexMap<String, Vec<String>>,
-) {
-    if roles.is_empty() {
-        return;
-    }
-    if let Some(p) = entity.read_policy.as_mut() {
-        rewrite_role_literals(p, role_fields, roles);
-    }
-    if let Some(p) = entity.create_policy.as_mut() {
-        rewrite_role_literals(p, role_fields, roles);
-    }
-    if let Some(p) = entity.update_policy.as_mut() {
-        rewrite_role_literals(p, role_fields, roles);
-    }
-    if let Some(p) = entity.delete_policy.as_mut() {
-        rewrite_role_literals(p, role_fields, roles);
-    }
-}
-
-/// Stage B `roles {}`: rewrite role literals across a trait's whole
-/// guard/effect surface — transition + tick guards/effects, listen
-/// guard/payloadMapping, config-field defaults, and (recursively)
-/// `source_entity_definition`'s own four access policies. Same scope
-/// `rewrite_entity_fields_in_trait` covers for the `fields {}` surface.
-fn rewrite_role_literals_in_trait(
-    td: &mut TraitDefinition,
-    role_fields: &orbital_core_base::collections::IndexMap<String, Vec<String>>,
-    roles: &orbital_core_base::collections::IndexMap<String, Vec<String>>,
-) {
-    if roles.is_empty() {
-        return;
-    }
-    for p in td.propositions_mut() {
-        rewrite_role_literals(p, role_fields, roles);
-    }
-    for t in td.state_machine.transitions.iter_mut() {
-        if let Some(guard) = t.guard.as_mut() {
-            rewrite_role_literals(guard, role_fields, roles);
-        }
-        if let Some(effects) = t.effects.as_mut() {
-            for e in effects.iter_mut() {
-                rewrite_role_literals(e, role_fields, roles);
-            }
-        }
-    }
-    if let Some(ticks) = td.ticks.as_mut() {
-        for tick in ticks.iter_mut() {
-            if let Some(guard) = tick.guard.as_mut() {
-                rewrite_role_literals(guard, role_fields, roles);
-            }
-            for e in tick.effects.iter_mut() {
-                rewrite_role_literals(e, role_fields, roles);
-            }
-        }
-    }
-    if let Some(listens) = td.listens.as_mut() {
-        for l in listens.iter_mut() {
-            if let Some(guard) = l.guard.as_mut() {
-                rewrite_role_literals(guard, role_fields, roles);
-            }
-            if let Some(pm) = l.payload_mapping.as_mut() {
-                for v in pm.values_mut() {
-                    rewrite_role_literals(v, role_fields, roles);
-                }
-            }
-        }
-    }
-    if let Some(cfg) = td.config.as_mut() {
-        for f in cfg.values_mut() {
-            if let Some(default) = f.default.as_mut() {
-                rewrite_role_literals(default, role_fields, roles);
-            }
-        }
-    }
-    if let Some(src) = td.source_entity_definition.as_mut() {
-        rewrite_role_literals_in_entity(Arc::make_mut(src), role_fields, roles);
     }
 }
 
@@ -3008,8 +2761,8 @@ fn rewrite_listen_sources(
         rewrite(&mut moved);
         (moved != *source).then(|| (event.to_string(), moved))
     };
-    super::rewrite::map_config_event_addresses(td, &mut move_address);
-    super::rewrite::map_effect_event_addresses(td, &mut move_address);
+    orbital_core_base::schema::instantiate::map_config_event_addresses(td, &mut move_address);
+    orbital_core_base::schema::instantiate::map_effect_event_addresses(td, &mut move_address);
 }
 
 /// The one rewrite of a `listens` address (a listen source, or the source part
@@ -3073,227 +2826,6 @@ fn rewrite_import_source(
             }
         }
         ListenSource::Any => {}
-    }
-}
-
-/// Apply an `OrbitalRefObject.events` rename (`{ UP: LOCAL }`) to every
-/// event-bearing position a trait carries: `(emit …)` effect forms and
-/// event-valued render-ui props (via `rewrite_identifiers`'s `event_subs`
-/// arm), the structured event-key fields (`stateMachine.events[*].key`,
-/// `transitions[*].event`, `emits[*].event`, `listens[*].event/triggers` —
-/// via `rewrite_trait_event_fields`), a declared config knob typed `event`
-/// whose literal default names a renamed event (the JS twin's
-/// `renameEventsInDeclaredConfig` main branch — its struct-member/array form
-/// is not replicated here, a documented gap since no W3-R test exercises it),
-/// and (G3, `docs/Almadar_Compiler_Gaps.md` §82) a SOURCED listen's `event`
-/// field (the upstream key a cross-trait/cross-orbital `listens` reads,
-/// distinct from `triggers`, the LOCAL key it fires) when the source trait
-/// is itself one of THIS import's kept traits — `event_subs` is scoped to
-/// one orbital reference, so within it every trait shares the SAME renamed
-/// vocabulary, unlike the ordinary (non-import) trait-ref path's
-/// `rewrite_trait_event_fields`, which deliberately leaves a sourced
-/// listen's `event` alone because there the source trait's rename is an
-/// INDEPENDENT call site's own `events {}` (reconciled instead via
-/// `event_renames_by_trait` in `inline_traits`). `kept_final_names` is
-/// `subs`'s value set (every kept trait's post-prefix name) — a listen
-/// sourced from a SIBLING trait (Stage B, never prefixed, never subject to
-/// this rename) is correctly excluded since its name can never collide with
-/// a `{local_name}{upstream_name}` value.
-fn rename_events_in_trait(
-    td: &mut TraitDefinition,
-    event_subs: &orbital_core_base::collections::IndexMap<String, String>,
-    subs: &orbital_core_base::collections::IndexMap<String, String>,
-    event_scope: &EventScopeRenames,
-) -> Result<(), InlineError> {
-    if event_subs.is_empty() {
-        return Ok(());
-    }
-    {
-        let kept_final_names: HashSet<&str> = subs.values().map(String::as_str).collect();
-        super::rewrite::map_config_event_addresses(td, &mut |event, source| {
-            let trait_name = match source {
-                ListenSource::Trait { trait_name, .. }
-                | ListenSource::Orbital { trait_name, .. } => trait_name,
-                ListenSource::Any => return None,
-            };
-            if !kept_final_names.contains(trait_name.as_str()) {
-                return None;
-            }
-            event_subs.get(event).map(|to| (to.clone(), source.clone()))
-        });
-    }
-    let no_entities: orbital_core_base::collections::IndexMap<String, String> = orbital_core_base::collections::IndexMap::default();
-    for p in td.propositions_mut() {
-        rewrite_identifiers(p, &no_entities, event_subs);
-    }
-    for t in td.state_machine.transitions.iter_mut() {
-        if let Some(guard) = t.guard.as_mut() {
-            rewrite_identifiers(guard, &no_entities, event_subs);
-        }
-        if let Some(effects) = t.effects.as_mut() {
-            for e in effects.iter_mut() {
-                rewrite_identifiers(e, &no_entities, event_subs);
-            }
-        }
-    }
-    if let Some(ticks) = td.ticks.as_mut() {
-        for tick in ticks.iter_mut() {
-            if let Some(guard) = tick.guard.as_mut() {
-                rewrite_identifiers(guard, &no_entities, event_subs);
-            }
-            for e in tick.effects.iter_mut() {
-                rewrite_identifiers(e, &no_entities, event_subs);
-            }
-        }
-    }
-    let kept_final_names: HashSet<&str> = subs.values().map(String::as_str).collect();
-    rewrite_trait_event_fields(td, event_scope, Some(&kept_final_names))?;
-    if let Some(cfg) = td.config.as_mut() {
-        for f in cfg.values_mut() {
-            if f.field_type == "event" {
-                if let Some(SExpression::String(s)) = f.default.as_ref() {
-                    if let Some(to) = event_subs.get(s.as_str()) {
-                        f.default = Some(SExpression::string(to.clone()));
-                    }
-                }
-            }
-            // (f): the STRUCT-MEMBER twin of the scalar fold above — a knob
-            // declared `[RecordAction]` whose element schema types a member
-            // `event` holds event-name REFERENCES too. Exact port of
-            // `trait.rs:404-445`'s member-fold, reused (not copied) via the
-            // shared `fold_event_typed_members`.
-            if f.items.is_some() {
-                if let Some(default) = f.default.as_mut() {
-                    fold_event_typed_members(default, f.items.as_deref(), event_subs);
-                }
-            }
-        }
-    }
-    Ok(())
-}
-
-/// Segments of a URL path, ignoring empty leading/trailing slashes.
-fn navigate_path_segments(path: &str) -> Vec<&str> {
-    path.split('/').filter(|s| !s.is_empty()).collect()
-}
-
-/// The prefix a `str/concat`-built navigate target can be compared against: a
-/// page path with its trailing `:param` segment stripped. Only a TRAILING
-/// param segment yields a prefix; a mid-path param has none. Mirrors
-/// `navigateParamStrippedPrefix` (`reference-resolver.ts:1564`).
-fn navigate_param_stripped_prefix(path: &str) -> Option<String> {
-    let segments = navigate_path_segments(path);
-    let last = segments.last()?;
-    if !last.starts_with(':') {
-        return None;
-    }
-    Some(format!("/{}/", segments[..segments.len() - 1].join("/")))
-}
-
-/// The local prefix a `str/concat`-built navigate target's literal head
-/// rewrites to, given the upstream→local page-path map. Mirrors
-/// `rewriteConcatPrefix` (`reference-resolver.ts:1578`).
-fn rewrite_concat_prefix(
-    literal_prefix: &str,
-    path_map: &orbital_core_base::collections::IndexMap<String, String>,
-) -> Option<String> {
-    let normalized = if literal_prefix.ends_with('/') {
-        literal_prefix.to_string()
-    } else {
-        format!("{literal_prefix}/")
-    };
-    for (upstream_path, final_path) in path_map {
-        let Some(stripped) = navigate_param_stripped_prefix(upstream_path) else {
-            continue;
-        };
-        if stripped != normalized {
-            continue;
-        }
-        if let Some(final_stripped) = navigate_param_stripped_prefix(final_path) {
-            return Some(final_stripped);
-        }
-    }
-    None
-}
-
-/// Rewrite `(navigate "<upstream>")` literals — all three arities
-/// (`(navigate path)`, `(navigate path payload)`, `(navigate path payload
-/// crumb)`) — plus the `(navigate (str/concat "<prefix>" …) …)` form, against
-/// an upstream→local page-path map. New: no existing Rust helper rewrites
-/// navigate targets (the JS twin's `rewriteNavigateTargets`,
-/// `reference-resolver.ts:1595`, is the only prior implementation — ported
-/// here node-shape-for-node-shape since the compiled path had none yet).
-fn rewrite_navigate_targets(expr: &mut SExpression, path_map: &orbital_core_base::collections::IndexMap<String, String>) {
-    let SExpression::Array(items) = expr else {
-        if let SExpression::Object(map) = expr {
-            for v in map.values_mut() {
-                rewrite_navigate_targets(v, path_map);
-            }
-        }
-        return;
-    };
-    let is_navigate = items.len() >= 2
-        && matches!(items.first(), Some(SExpression::String(op)) if op == "navigate");
-    if is_navigate {
-        if let SExpression::String(target) = &items[1] {
-            if let Some(to) = path_map.get(target.as_str()) {
-                items[1] = SExpression::string(to.clone());
-                for item in items.iter_mut().skip(2) {
-                    rewrite_navigate_targets(item, path_map);
-                }
-                return;
-            }
-        }
-        let concat_prefix = match &items[1] {
-            SExpression::Array(concat) if concat.len() >= 2 => match (&concat[0], &concat[1]) {
-                (SExpression::String(cop), SExpression::String(prefix))
-                    if cop == "str/concat" && prefix.starts_with('/') =>
-                {
-                    Some(prefix.clone())
-                }
-                _ => None,
-            },
-            _ => None,
-        };
-        if let Some(prefix) = concat_prefix {
-            if let Some(rewritten) = rewrite_concat_prefix(&prefix, path_map) {
-                if let SExpression::Array(concat) = &mut items[1] {
-                    concat[1] = SExpression::string(rewritten);
-                }
-            }
-            for item in items.iter_mut().skip(2) {
-                rewrite_navigate_targets(item, path_map);
-            }
-            return;
-        }
-    }
-    for item in items.iter_mut() {
-        rewrite_navigate_targets(item, path_map);
-    }
-}
-
-/// Apply {@link rewrite_navigate_targets} across a trait's whole effect
-/// surface — transitions and ticks only; `navigate` is an effect, never a
-/// guard.
-fn rewrite_trait_navigate_targets(td: &mut TraitDefinition, path_map: &orbital_core_base::collections::IndexMap<String, String>) {
-    if path_map.is_empty() {
-        return;
-    }
-    td.state_machine.edit(|machine| {
-        for t in machine.transitions.iter_mut() {
-            if let Some(effects) = t.effects.as_mut() {
-                for e in effects.iter_mut() {
-                    rewrite_navigate_targets(e, path_map);
-                }
-            }
-        }
-    });
-    if let Some(ticks) = td.ticks.as_mut() {
-        for tick in ticks.iter_mut() {
-            for e in tick.effects.iter_mut() {
-                rewrite_navigate_targets(e, path_map);
-            }
-        }
     }
 }
 

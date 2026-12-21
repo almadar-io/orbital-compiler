@@ -36,7 +36,6 @@
 
 // shared
 pub mod error;
-pub(crate) mod value_walk;
 
 // entities — entity shape, mutation and the row store
 

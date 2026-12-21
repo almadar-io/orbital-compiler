@@ -19,7 +19,9 @@
 //! name already equal to the token) is left untouched, so a schema without a
 //! rename is byte-identical through this pass.
 
-use super::rewrite::{rewrite_identifiers, rewrite_payload_entity_refs};
+use orbital_core_base::schema::instantiate::{
+    rename_entities_in_trait, rewrite_identifiers, rewrite_payload_entity_refs, rewrite_trait_embed_tokens,
+};
 use std::sync::Arc;
 use orbital_core_base::schema::{
     ConfigField, EntityRef, Orbital, OrbitalSchema, PageRef, SExpression, TraitDefinition,
@@ -334,94 +336,6 @@ fn normalize_trait_embed_tokens(
     rewrite_trait_embed_tokens(td, &trait_subs);
 }
 
-/// Apply a `@trait.<from>` → `@trait.<to>` substitution map across every token
-/// position a trait body carries: transition effects, tick effects, AND
-/// config-field defaults (std-browse's `bodyContent`/`denseBodyContent` shape —
-/// `apply_inline_config_defaults`/`rewrite_config_bindings` substitute defaults
-/// into effect trees, so a rename that skips them leaves dangling tokens in the
-/// default and in every substituted copy). Shared by the id-driven
-/// normalization above and the name-driven uniquify rename in `inline/mod.rs`
-/// (whose Reference-trait siblings carry no embed id to normalize by).
-pub(super) fn rewrite_trait_embed_tokens(
-    td: &mut TraitDefinition,
-    trait_subs: &orbital_core_base::collections::IndexMap<String, String>,
-) {
-    let names_an_embed = |text: &str| {
-        orbital_core_base::schema::trait_ref_name(text).is_some_and(|name| trait_subs.contains_key(name))
-    };
-    td.state_machine.edit_if(
-        |machine| {
-            machine
-                .transitions
-                .iter()
-                .filter_map(|t| t.effects.as_ref())
-                .flatten()
-                .any(|e| e.any_string(names_an_embed))
-                .then_some(())
-        },
-        |machine, ()| {
-            for transition in machine.transitions.iter_mut() {
-                if let Some(effects) = transition.effects.as_mut() {
-                    for effect in effects.iter_mut() {
-                        rewrite_trait_embed_in_sexpr(effect, trait_subs);
-                    }
-                }
-            }
-        },
-    );
-    if let Some(ticks) = td.ticks.as_mut() {
-        for tick in ticks.iter_mut() {
-            for effect in tick.effects.iter_mut() {
-                rewrite_trait_embed_in_sexpr(effect, trait_subs);
-            }
-        }
-    }
-    if let Some(config) = td.config.as_mut() {
-        for cf in config.values_mut() {
-            if let Some(default) = cf.default.as_mut() {
-                rewrite_trait_embed_in_sexpr(default, trait_subs);
-            }
-        }
-    }
-}
-
-/// Rewrite `@trait.<from>` embed roots to `@trait.<to>` in an S-expression tree.
-/// Boundary-checked (next char `.`/`[`/end) so `@trait.FooBar` is not matched by
-/// a `Foo` sub.
-/// `@trait.<X>` embeds inside config defaults (a composed trait's call-site
-/// `config {}` override, e.g. an `AppLayout`'s `contentTrait`).
-pub(super) fn rewrite_config_embed_tokens(
-    config: &mut orbital_core_base::collections::IndexMap<String, ConfigField>,
-    trait_subs: &orbital_core_base::collections::IndexMap<String, String>,
-) {
-    for cf in config.values_mut() {
-        if let Some(default) = cf.default.as_mut() {
-            rewrite_trait_embed_in_sexpr(default, trait_subs);
-        }
-    }
-}
-
-fn rewrite_trait_embed_in_sexpr(expr: &mut SExpression, subs: &orbital_core_base::collections::IndexMap<String, String>) {
-    match expr {
-        SExpression::String(s) => {
-            if let Some(renamed) = orbital_core_base::schema::trait_ref_parts(s).and_then(|(name, suffix)| subs.get(name).map(|to| format!("@trait.{to}{suffix}"))) {
-                *s = renamed.into();
-            }
-        }
-        SExpression::Array(items) => {
-            for item in items.iter_mut() {
-                rewrite_trait_embed_in_sexpr(item, subs);
-            }
-        }
-        SExpression::Object(map) => {
-            for v in map.values_mut() {
-                rewrite_trait_embed_in_sexpr(v, subs);
-            }
-        }
-        SExpression::Null | SExpression::Bool(_) | SExpression::Number(_) => {}
-    }
-}
-
 /// Rewrite a page/orbital trait `ref` string to the current declaration name of
 /// the inline trait its `ref_id` points at (own-orbital refs only — an imported
 /// `ref_id` is absent from `trait_id_to_name` and passes through untouched).
@@ -477,7 +391,7 @@ mod tests {
         let other = t.state_machine.clone();
         let mut subs = orbital_core_base::collections::IndexMap::default();
         subs.insert("Task".to_string(), "Task".to_string());
-        super::super::orbital::rename_entities_in_trait(&mut t, &subs, &Default::default());
+        rename_entities_in_trait(&mut t, &subs, &Default::default());
         assert!(orbital_core_base::value::Shared::ptr_eq(&t.state_machine, &other));
     }
 
