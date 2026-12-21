@@ -47,7 +47,7 @@ pub fn validate_all_emit_payloads(schema: &OrbitalSchema, ctx: &mut ValidationCo
 
     for (oi, orbital) in schema.orbitals.iter().enumerate() {
         for (ti, trait_ref) in orbital.traits.iter().enumerate() {
-            let linked_trait = trait_ref.linked();
+            let linked_trait = orbital_core_eval::link::linked(trait_ref);
             let Some(trait_def) = &linked_trait else {
                 continue;
             };
@@ -221,7 +221,7 @@ fn validate_listen_payload_types(schema: &OrbitalSchema, ctx: &mut ValidationCon
     };
     for (li, listener_orbital) in schema.orbitals.iter().enumerate() {
         for (lti, listener_ref) in listener_orbital.traits.iter().enumerate() {
-            let linked_listener = listener_ref.linked();
+            let linked_listener = orbital_core_eval::link::linked(listener_ref);
             let Some(listener) = &linked_listener else {
                 continue;
             };
@@ -243,7 +243,7 @@ fn validate_listen_payload_types(schema: &OrbitalSchema, ctx: &mut ValidationCon
                 };
                 for (ei, emitter_orbital) in schema.orbitals.iter().enumerate() {
                     for emitter_ref in &emitter_orbital.traits {
-                        let linked_emitter = emitter_ref.linked();
+                        let linked_emitter = orbital_core_eval::link::linked(emitter_ref);
                         let Some(emitter) = &linked_emitter else {
                             continue;
                         };

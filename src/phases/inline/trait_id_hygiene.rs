@@ -6,7 +6,7 @@
 use super::event_id_hygiene::{for_each_linked_trait, for_each_trait_ref_mut};
 use super::InlineError;
 use orbital_core_base::identity::{derive_id, LedgerEntry};
-use orbital_core_base::schema::instantiate::edit_linked;
+use orbital_core_eval::link::edit_linked;
 use std::sync::Arc;
 use orbital_core_base::schema::{ListenSource, Orbital, OrbitalSchema, PageRef, TraitDefinition, TraitReference};
 use std::collections::HashMap;

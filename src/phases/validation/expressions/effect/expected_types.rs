@@ -16,7 +16,7 @@ pub fn expected_types(schema: &OrbitalSchema) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
     for (oi, orbital) in schema.orbitals.iter().enumerate() {
         for (ti, trait_ref) in orbital.traits.iter().enumerate() {
-            let linked_trait = trait_ref.linked();
+            let linked_trait = orbital_core_eval::link::linked(trait_ref);
             let Some(trait_def) = &linked_trait else {
                 continue;
             };

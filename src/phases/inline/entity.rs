@@ -312,7 +312,7 @@ pub(crate) fn collect_trait_referenced_entity_fields(
         if !visited.insert(sibling.clone()) {
             continue;
         }
-        if let Some(child_def) = ctx.get_trait(alias, sibling).ok().and_then(|tr| tr.linked()) {
+        if let Some(child_def) = ctx.get_trait(alias, sibling).ok().and_then(|tr| orbital_core_eval::link::linked(&tr)) {
             fields.extend(collect_trait_referenced_entity_fields(
                 &child_def,
                 imported_entity,
@@ -340,7 +340,7 @@ pub(crate) fn collect_trait_written_entity_fields(
         if !visited.insert(sibling.clone()) {
             continue;
         }
-        if let Some(child_def) = ctx.get_trait(alias, sibling).ok().and_then(|tr| tr.linked()) {
+        if let Some(child_def) = ctx.get_trait(alias, sibling).ok().and_then(|tr| orbital_core_eval::link::linked(&tr)) {
             fields.extend(collect_trait_written_entity_fields(&child_def, imported_entity, alias, ctx, visited));
         }
     }
@@ -375,7 +375,7 @@ pub(crate) fn trait_referenced_fields_of_entity_recursive(
         if !visited.insert(sibling.clone()) {
             continue;
         }
-        if let Some(child_def) = ctx.get_trait(alias, sibling).ok().and_then(|tr| tr.linked()) {
+        if let Some(child_def) = ctx.get_trait(alias, sibling).ok().and_then(|tr| orbital_core_eval::link::linked(&tr)) {
             let child_is_own = !rebound_away
                 && child_def.linked_entity.as_deref() == Some(candidate.name.as_str());
             let (child_references, child_fields) = trait_referenced_fields_of_entity_recursive(
@@ -676,7 +676,7 @@ pub(crate) fn drop_unreferenced_merged_fields(orbitals: &mut [Orbital]) {
                 EntityRef::Inline(ed) => Some(ed.name.as_str()),
                 _ => None,
             };
-            for td in o.traits.iter().filter_map(|t| t.linked()) {
+            for td in o.traits.iter().filter_map(|t| orbital_core_eval::link::linked(t)) {
                 let facts = TraitFacts::build(&td);
                 let bound = td.linked_entity.as_deref().or(primary);
                 for ed in &entities {

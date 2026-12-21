@@ -265,7 +265,7 @@ impl<'a> Resolver<'a> {
             // never cross an orbital boundary.
             let embed_graph = EmbedGraph::build(&orbital.traits);
             for trait_ref in &orbital.traits {
-                if let Some(trait_def) = trait_ref.linked() {
+                if let Some(trait_def) = orbital_core_eval::link::linked(trait_ref) {
                     let mut resolved = self.resolve_trait(&trait_def)?;
                     self.stamp_entity_fields(orbital, &mut resolved)?;
                     resolved.orbital_name = orbital.name.clone();

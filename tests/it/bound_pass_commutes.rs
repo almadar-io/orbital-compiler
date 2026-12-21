@@ -3,7 +3,7 @@
 
 use orbital_compiler::phases::{compose_schema, enrich_schema, ComposeConfig, EnrichmentConfig};
 use orbital_core_base::json_value::from_json_value;
-use orbital_core_base::schema::instantiate::link;
+use orbital_core_eval::link::link;
 use orbital_core_base::schema::{OrbitalSchema, TraitReference};
 use serde_json::json;
 

@@ -47,7 +47,7 @@ pub fn parse_file(path: impl AsRef<Path>) -> Result<OrbitalSchema, ParseError> {
 /// Parse a JSON string into OrbitalSchema
 pub fn parse_json(json: &str) -> Result<OrbitalSchema, ParseError> {
     let mut schema: OrbitalSchema = orbital_core_base::json_value::program_from_json(json.as_bytes())?;
-    orbital_core_base::stamp::ensure_stamped(&mut schema)?;
+    orbital_core_eval::stamp::ensure_stamped(&mut schema)?;
     Ok(schema)
 }
 

@@ -22,9 +22,10 @@ use super::context::{parse_reference, InlineContext, ParsedReference};
 use super::r#trait::{
     apply_overrides_to_trait, forwarded_sibling_config_from_tracked,
 };
-use orbital_core_base::schema::override_fold::{apply_post_subst_overrides, fold_declared_config_override};
+use orbital_core_eval::link::edit_linked;
+use orbital_core_eval::link::override_fold::{apply_post_subst_overrides, fold_declared_config_override};
 use orbital_core_base::schema::instantiate::{
-    edit_linked, rename_entities_in_trait, rename_events_in_trait, resolve_event_scope_renames, rewrite_config_embed_tokens,
+    rename_entities_in_trait, rename_events_in_trait, resolve_event_scope_renames, rewrite_config_embed_tokens,
     rewrite_entity_field_paths, rewrite_entity_fields_in_config, rewrite_entity_fields_in_trait,
     rewrite_entity_typed_config_values, rewrite_role_literals_in_config_lists,
     rewrite_role_literals_in_entity, rewrite_role_literals_in_trait, rewrite_trait_embed_tokens,
@@ -649,7 +650,7 @@ pub(crate) fn resolve_orbital_reference(
         // Upstream is fully inlined (see doc comment above) — every trait is
         // `Inline` by construction; a stray `Reference` is skipped rather
         // than propagated half-resolved.
-        let Some(td) = tr.linked() else {
+        let Some(td) = orbital_core_eval::link::linked(tr) else {
             continue;
         };
         let keep = match &only_set {
@@ -672,7 +673,7 @@ pub(crate) fn resolve_orbital_reference(
         let consumer_embeds: HashSet<String> = orbital
             .traits
             .iter()
-            .filter_map(|tr| tr.linked().map(|td| trait_use(&td).trait_refs))
+            .filter_map(|tr| orbital_core_eval::link::linked(tr).map(|td| trait_use(&td).trait_refs))
             .flatten()
             .collect();
         let embedded_by_consumer = |name: &str| {
@@ -751,7 +752,7 @@ pub(crate) fn resolve_orbital_reference(
             let in_upstream = upstream
                 .traits
                 .iter()
-                .any(|tr| tr.linked().is_some_and(|td| &td.name == name));
+                .any(|tr| orbital_core_eval::link::linked(tr).is_some_and(|td| &td.name == name));
             if !in_upstream || removed_names.contains(name) {
                 continue;
             }
@@ -2056,7 +2057,7 @@ pub(crate) fn resolve_orbital_reference(
         let mut final_names: Vec<&str> = kept.iter().map(|td| td.name.as_str()).collect();
         final_names.extend(sibling_names.iter().map(String::as_str));
         for sibling in &siblings {
-            let linked = sibling.linked();
+            let linked = orbital_core_eval::link::linked(sibling);
             let listens: Option<&[orbital_core_base::schema::ListenDefinition]> = match sibling {
                 TraitReference::Inline(_) | TraitReference::Bound { .. } => linked.as_ref().and_then(|td| td.listens.as_deref()).map(Vec::as_slice),
                 TraitReference::Reference { binding, .. } => binding.listens.as_deref(),
@@ -2346,7 +2347,7 @@ fn check_composition_names(upstream: &Orbital, obj: &OrbitalRefObject, orbital: 
 }
 
 pub(crate) fn trait_refs_unmemoized(tr: &TraitReference) -> Vec<String> {
-    tr.linked().map(|td| trait_use(&td).trait_refs).unwrap_or_default()
+    orbital_core_eval::link::linked(tr).map(|td| trait_use(&td).trait_refs).unwrap_or_default()
 }
 
 pub(crate) fn only_closure(upstream: &Orbital, only: &[String], refs: &dyn Fn(&TraitReference) -> Vec<String>) -> HashSet<String> {

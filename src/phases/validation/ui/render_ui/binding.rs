@@ -55,7 +55,7 @@ pub(super) fn validate_all_render_ui_bindings(schema: &OrbitalSchema, ctx: &mut 
             .collect();
 
         for (ti, trait_ref) in orbital.traits.iter().enumerate() {
-            let linked_trait = trait_ref.linked();
+            let linked_trait = orbital_core_eval::link::linked(trait_ref);
             let Some(trait_def) = &linked_trait else {
                 continue;
             };

@@ -21,8 +21,9 @@
 
 use super::InlineError;
 use orbital_core_base::schema::instantiate::{
-    edit_linked, rewrite_identifiers, rewrite_payload_entity_refs, rewrite_trait_embed_tokens,
+    rewrite_identifiers, rewrite_payload_entity_refs, rewrite_trait_embed_tokens,
 };
+use orbital_core_eval::link::edit_linked;
 use std::sync::Arc;
 use orbital_core_base::schema::{
     ConfigField, EntityRef, Orbital, OrbitalSchema, PageRef, SExpression, TraitDefinition,
@@ -171,7 +172,7 @@ fn collect_event_id_names(orbital: &Orbital) -> orbital_core_base::collections::
     let mut out = orbital_core_base::collections::IndexMap::default();
     let mut poisoned = HashSet::new();
     for tr in &orbital.traits {
-        if let Some(td) = tr.linked() {
+        if let Some(td) = orbital_core_eval::link::linked(tr) {
             for ev in td.state_machine.events.iter().flatten() {
                 if let Some(id) = &ev.id {
                     insert_unambiguous(&mut out, &mut poisoned, id, &ev.key);

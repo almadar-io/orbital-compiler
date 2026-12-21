@@ -122,7 +122,7 @@ pub fn orbital_event_names(orbital: &Orbital) -> HashSet<String> {
         .traits
         .iter()
         .filter_map(|tr| match tr {
-            TraitReference::Inline(_) | TraitReference::Bound { .. } => tr.linked(),
+            TraitReference::Inline(_) | TraitReference::Bound { .. } => orbital_core_eval::link::linked(tr),
             TraitReference::Reference { .. } => None,
         })
         .flat_map(|td| {
@@ -164,7 +164,7 @@ fn validate_call_service_event_addresses(
 ) {
     for (oi, orbital) in schema.orbitals.iter().enumerate() {
         for tr in &orbital.traits {
-            let Some(td) = tr.linked() else {
+            let Some(td) = orbital_core_eval::link::linked(tr) else {
                 continue;
             };
             for (ti, transition) in td.state_machine.transitions.iter().enumerate() {
@@ -290,7 +290,7 @@ impl EventRefIndex {
         let mut inputs_by_trait: HashMap<(String, String), Vec<String>> = HashMap::new();
         for orbital in &schema.orbitals {
             for tr in &orbital.traits {
-                if let Some(td) = tr.linked() {
+                if let Some(td) = orbital_core_eval::link::linked(tr) {
                     inputs_by_trait
                         .entry((orbital.name.clone(), td.name.clone()))
                         .or_default();
@@ -714,7 +714,7 @@ pub fn validate_all_config_types(schema: &OrbitalSchema, ctx: &mut ValidationCon
             let path_prefix = super::trait_path(oi, &orbital.name, ti, trait_ref);
             match trait_ref {
                 TraitReference::Inline(_) | TraitReference::Bound { .. } => {
-                    let Some(trait_def) = trait_ref.linked() else {
+                    let Some(trait_def) = orbital_core_eval::link::linked(trait_ref) else {
                         continue;
                     };
                     if let Some(config) = &trait_def.config {

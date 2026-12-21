@@ -116,7 +116,7 @@ pub(crate) fn validate_browser_calls(schema: &OrbitalSchema) -> ValidationResult
     let inputs = orbital_core_base::external_inputs::external_inputs_of(schema);
     for (i, orbital) in schema.orbitals.iter().enumerate() {
         for (j, trait_ref) in orbital.traits.iter().enumerate() {
-            let Some(trait_def) = trait_ref.linked() else { continue };
+            let Some(trait_def) = orbital_core_eval::link::linked(trait_ref) else { continue };
             let path = crate::phases::validation::trait_path(i, &orbital.name, j, trait_ref);
             let scope = orbital_core_base::tab_call::WatchScope {
                 caller_orbital: Some(orbital.name.as_str()),

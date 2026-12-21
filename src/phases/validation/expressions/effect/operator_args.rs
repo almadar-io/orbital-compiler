@@ -2856,7 +2856,7 @@ mod tests {
             let declared = orbital_core_eval::type_scope::declared_types::DeclaredTypes::new(schema);
             for orbital in &schema.orbitals {
                 for trait_ref in &orbital.traits {
-                    let linked_trait = trait_ref.linked();
+                    let linked_trait = orbital_core_eval::link::linked(trait_ref);
                     let Some(trait_def) = &linked_trait else {
                         continue;
                     };

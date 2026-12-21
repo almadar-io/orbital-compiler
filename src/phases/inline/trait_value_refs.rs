@@ -13,7 +13,7 @@ use std::sync::Arc;
 use crate::loader::{ExternalOrbitalLoader, ImportChain};
 use orbital_core_base::value::Value;
 use orbital_core_base::schema::behavior_value::{is_behavior_specifier, OrbitalValueRef, TraitValueRef};
-use orbital_core_base::schema::instantiate::edit_linked;
+use orbital_core_eval::link::edit_linked;
 use orbital_core_base::schema::quote::UNQUOTE_HEAD;
 use orbital_core_base::schema::{
     EntityRef, FieldDefinition, FieldType, OrbitalSchema, SExpression, TraitDefinition, TraitReference,

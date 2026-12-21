@@ -278,8 +278,7 @@ pub fn inline_traits(
     use orbital_core_base::schema::TraitReference;
     schema.orbitals.iter().enumerate().flat_map(|(i, orbital)| {
         orbital.traits.iter().enumerate().filter_map(move |(j, trait_ref)| match trait_ref {
-            TraitReference::Inline(_) | TraitReference::Bound { .. } => trait_ref
-                .linked()
+            TraitReference::Inline(_) | TraitReference::Bound { .. } => orbital_core_eval::link::linked(trait_ref)
                 .map(|trait_def| (trait_def, trait_path(i, &orbital.name, j, trait_ref))),
             TraitReference::Reference { .. } => None,
         })
@@ -504,7 +503,7 @@ fn collect_names(schema: &OrbitalSchema, ctx: &mut ValidationContext) {
         for trait_ref in &orbital.traits {
             match trait_ref {
                 TraitReference::Inline(_) | TraitReference::Bound { .. } => {
-                    if let Some(trait_def) = trait_ref.linked() {
+                    if let Some(trait_def) = orbital_core_eval::link::linked(trait_ref) {
                         ctx.trait_names.insert(trait_def.name.clone());
                         if let Some(id) = &trait_def.id {
                             ctx.trait_ids.insert(id.clone());

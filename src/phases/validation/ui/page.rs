@@ -138,7 +138,7 @@ fn collect_reachability_signals(schema: &OrbitalSchema) -> ReachabilitySignals {
 
     for orbital in &schema.orbitals {
         for trait_ref in &orbital.traits {
-            let Some(td) = trait_ref.linked() else {
+            let Some(td) = orbital_core_eval::link::linked(trait_ref) else {
                 continue;
             };
             if let Some(config) = &td.config {
@@ -215,7 +215,7 @@ fn schema_uses_pages_sigil(schema: &OrbitalSchema) -> bool {
         || schema.orbitals.iter().any(|orbital| {
             config_uses(orbital.config.as_ref())
                 || orbital.traits.iter().any(|tr| {
-                    let Some(td) = tr.linked() else {
+                    let Some(td) = orbital_core_eval::link::linked(tr) else {
                         return false;
                     };
                     config_uses(td.config.as_ref())

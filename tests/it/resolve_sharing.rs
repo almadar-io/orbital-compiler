@@ -146,7 +146,7 @@ fn without_ids(value: serde_json::Value) -> serde_json::Value {
 /// directories name the same sibling.
 fn orbital_json(schema: &OrbitalSchema, name: &str, program: &Path) -> serde_json::Value {
     let mut schema = schema.clone();
-    orbital_core_base::schema::instantiate::link(&mut schema).expect("links");
+    orbital_core_eval::link::link(&mut schema).expect("links");
     let orbital: &Orbital = schema
         .orbitals
         .iter()

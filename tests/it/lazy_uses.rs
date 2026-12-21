@@ -644,7 +644,7 @@ fn a_program_without_lazy_imports_resolves_the_same_in_its_compiled_and_split_fo
     let (mut split, lazy) = orbital_compiler::phases::lazy::resolve_program_with_path(parse_file(&s.path).expect("parses"), &options, Some(&s.path))
         .expect("resolves split");
     assert!(lazy.is_empty());
-    orbital_core_base::schema::normalize_fn_shapes(&mut split);
+    orbital_core_eval::link::normalize_fn_shapes(&mut split);
     let (compiled, split) = (serde_json::to_value(&compiled).unwrap(), serde_json::to_value(&split).unwrap());
     assert!(compiled == split, "first difference at {}", first_difference(&compiled, &split, String::new()).unwrap_or_default());
 }

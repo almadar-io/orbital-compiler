@@ -38,7 +38,8 @@ mod trait_value_refs;
 // name-based inliner + validators (compiled-path twin of the runtime's
 // `resolveEntityTokensById`). Called from `phases::resolve_schema_with_path`.
 pub use identity_normalize::normalize_identity_tokens;
-use orbital_core_base::schema::instantiate::{edit_bodies, edit_linked, rewrite_trait_embed_tokens, swap_event_ids};
+use orbital_core_base::schema::instantiate::{rewrite_trait_embed_tokens, swap_event_ids};
+use orbital_core_eval::link::{edit_bodies, edit_linked};
 use std::sync::Arc;
 
 /// Rename records carry no wall-clock time: a resolve is a pure function of its input.
@@ -55,7 +56,7 @@ use entity::{
 use page::inline_pages;
 use r#trait::{alias_kept_entities, inline_traits};
 pub(crate) use r#trait::sibling_trait_refs_of;
-use orbital_core_base::schema::override_fold::fold_declared_config_override;
+use orbital_core_eval::link::override_fold::fold_declared_config_override;
 // Diagnostics collected while resolving `orbital X = Alias.orbitals.Y { … }`
 // references — re-exported so `phases::validation` (W4-R) can name them.
 use orbital::{
@@ -844,7 +845,7 @@ struct InlinedImport {
 struct ImportMemo {
     inlined: HashMap<PathBuf, InlinedImport>,
     /// Per canonical file: what its orbitals and every file it imports read, computed once on the file's first overridden use.
-    reads: HashMap<PathBuf, std::rc::Rc<orbital_core_base::schema::config_use::ClosureKnobReads>>,
+    reads: HashMap<PathBuf, std::rc::Rc<orbital_core_eval::config_use::ClosureKnobReads>>,
 }
 
 /// Everything a file's orbitals, app-level config and nested imports read, through the loader's cache.
@@ -853,7 +854,7 @@ fn closure_reads(
     from: &str,
     source_path: Option<&Path>,
     chain: &mut ImportChain,
-    reads: &mut orbital_core_base::schema::config_use::ClosureKnobReads,
+    reads: &mut orbital_core_eval::config_use::ClosureKnobReads,
     seen: &mut HashSet<PathBuf>,
 ) -> Result<(), InlineError> {
     let (file, nested) = {
@@ -1010,7 +1011,7 @@ fn inline_in_scope(
     // the id side-maps (`trait_embed_ids`/`entity_ref_ids`) always cover their
     // tokens by the time the cross-orbital dedup rename runs — the invariant
     // that lets the name-fallback rewriters be deleted. No-op when stamped.
-    orbital_core_base::stamp::ensure_stamped(schema)?;
+    orbital_core_eval::stamp::ensure_stamped(schema)?;
 
     // V4-W4 identity normalization (compiled-path twin of the runtime's id-first
     // resolution). Rewrite every id-carrying reference token — entity tokens
@@ -1212,7 +1213,7 @@ fn inline_in_scope(
         // carry the same one, so they are uniquified like pulled siblings.
         if let Some(authored) = authored {
             for tr in &orbital.traits {
-                if let Some(td) = tr.linked() {
+                if let Some(td) = orbital_core_eval::link::linked(tr) {
                     if !authored.contains(&td.name) && !pulled.contains(&td.name) {
                         pulled.push(td.name.clone());
                     }
@@ -1300,7 +1301,7 @@ fn inline_in_scope(
     orbital::bind_inherited_entity_expectations(schema, orbital_ref_diagnostics.as_mut_slice())?;
 
     // Before sigil types, so `@entity <knob>` sees the binding.
-    host_entity::bind_unlinked_traits_to_host_entity(schema)?;
+    orbital_core_eval::link::bind_unlinked_traits_to_host_entity(schema)?;
 
     // Sigil type constructors (`@payload <knob>`, `@entity <knob>`, `@user`)
     // resolve here: after every orbital has inlined, so a knob's value is the
@@ -1323,7 +1324,7 @@ fn inline_in_scope(
     // EXEC-GRANTS-2: composition stamps an import's grants onto every orbital it brings, but a grant belongs on the
     // orbital whose `os/` call uses it. With every trait inlined and every knob folded, drop the stamped entries no
     // call of their orbital uses; what the program wrote on an orbital stays.
-    orbital_core_base::os_grants::prune_composed_unused_grants(schema, &written_os_grants)?;
+    orbital_core_eval::os_grants::prune_composed_unused_grants(schema, &written_os_grants)?;
 
     // Emit the config→knob provenance into `_metadata.configProvenance` so a
     // consumer (Studio contextual edit) can trace a substituted render-ui
@@ -1371,7 +1372,7 @@ fn inline_in_scope(
         schema.orbitals.iter().all(|o| o.reference.is_none()),
         "orbital.reference must be cleared by inline_orbital's resolve_orbital_reference call"
     );
-    orbital_core_base::stamp::refresh_trait_embed_ids(schema)?;
+    orbital_core_eval::stamp::refresh_trait_embed_ids(schema)?;
     orbital_core_base::policy::bind_user_relations(schema);
 
     Ok(())
@@ -1699,7 +1700,7 @@ fn trait_references_entity(tr: &TraitReference, entity: &str) -> bool {
             || text.strip_prefix('@').unwrap_or(text).strip_prefix(entity).is_some_and(|rest| rest.starts_with('.'))
     };
     let in_expr = |e: &orbital_core_base::schema::SExpression| e.any_string(names);
-    let Some(td) = tr.linked() else {
+    let Some(td) = orbital_core_eval::link::linked(tr) else {
         return true;
     };
     td.linked_entity.as_deref() == Some(entity)
@@ -2759,7 +2760,7 @@ fn inline_orbital(
                 let closure = match imports.reads.get(&canonical) {
                     Some(closure) => std::rc::Rc::clone(closure),
                     None => {
-                        let mut closure = orbital_core_base::schema::config_use::ClosureKnobReads::default();
+                        let mut closure = orbital_core_eval::config_use::ClosureKnobReads::default();
                         closure_reads(loader, &use_decl.from, source_path, chain, &mut closure, &mut HashSet::new())?;
                         let closure = std::rc::Rc::new(closure);
                         imports.reads.insert(canonical.clone(), std::rc::Rc::clone(&closure));
@@ -3112,7 +3113,7 @@ fn inline_orbital(
                                 .as_deref()
                                 .and_then(|rid| ctx.get_trait_by_ref_id(&alias, rid))
                                 .or_else(|| ctx.get_trait(&alias, &name).ok())
-                                .and_then(|tr| tr.linked());
+                                .and_then(|tr| orbital_core_eval::link::linked(&tr));
                             let required_data = resolved_trait_def
                                 .as_ref()
                                 .and_then(|td| td.entity_contract.as_ref())
@@ -3395,7 +3396,7 @@ fn inline_orbital(
                         .as_deref()
                         .and_then(|rid| ctx.get_trait_by_ref_id(&alias, rid))
                         .or_else(|| ctx.get_trait(&alias, &name).ok())
-                        .and_then(|tr| tr.linked());
+                        .and_then(|tr| orbital_core_eval::link::linked(&tr));
 
                     let mut union_reference =
                         |mut entity: EntityDefinition, mut referenced: HashSet<String>| {
@@ -3706,7 +3707,7 @@ fn inline_orbital(
                         .as_deref()
                         .and_then(|rid| ctx.get_trait_by_ref_id(&alias, rid))
                         .or_else(|| ctx.get_trait(&alias, &name).ok());
-                    let source_def = source_trait.as_ref().and_then(|tr| tr.linked());
+                    let source_def = source_trait.as_ref().and_then(|tr| orbital_core_eval::link::linked(&tr));
 
                     // Inherit forward: fill only the params THIS reference
                     // left unset, from the source's own still-unconsumed
@@ -3818,7 +3819,7 @@ fn inline_orbital(
                 Ok(ParsedReference::Trait { alias, name }) => Some((alias, name, ref_id.clone())),
                 _ => None,
             },
-            TraitReference::Inline(_) | TraitReference::Bound { .. } => tr.linked().and_then(|td| {
+            TraitReference::Inline(_) | TraitReference::Bound { .. } => orbital_core_eval::link::linked(tr).and_then(|td| {
                 td.source_behavior
                     .as_ref()
                     .map(|sb| (sb.alias.to_string(), sb.original_name.to_string(), None))
@@ -3981,7 +3982,7 @@ fn mount_pulled_receivers(orbital: &mut Orbital, receiver_mounts: &[(String, Str
     let ids: orbital_core_base::collections::IndexMap<String, String> = orbital
         .traits
         .iter()
-        .filter_map(|t| t.linked().and_then(|def| def.id.clone().map(|id| (def.name.clone(), id))))
+        .filter_map(|t| orbital_core_eval::link::linked(t).and_then(|def| def.id.clone().map(|id| (def.name.clone(), id))))
         .collect();
     for page in orbital.pages.iter_mut().flatten() {
         let orbital_core_base::schema::types::PageRef::Inline(page) = page else {
@@ -4338,7 +4339,7 @@ fn collect_declared_ids(schema: &OrbitalSchema) -> HashSet<String> {
         }
     }
     fn decl_trait(tr: &TraitReference, out: &mut HashSet<String>) {
-        if let Some(td) = tr.linked() {
+        if let Some(td) = orbital_core_eval::link::linked(tr) {
             if let Some(id) = &td.id {
                 out.insert(id.clone());
             }
@@ -4439,7 +4440,7 @@ fn collect_referenced_ids(schema: &OrbitalSchema) -> HashSet<String> {
         }
         TraitReference::Bound { binding, .. } => {
             add(&binding.linked_entity_id, out);
-            if let Some(td) = tr.linked() {
+            if let Some(td) = orbital_core_eval::link::linked(tr) {
                 walk_trait_definition(&td, out);
             }
         }
@@ -4537,7 +4538,7 @@ fn carry_obligation(decl: ExpectDeclaration, r: &ObligationRenames<'_>) -> Optio
         .source
         .traits
         .iter()
-        .find_map(|tr| tr.linked().filter(|td| td.name == r.trait_name).and_then(|td| td.linked_entity.clone()));
+        .find_map(|tr| orbital_core_eval::link::linked(tr).filter(|td| td.name == r.trait_name).and_then(|td| td.linked_entity.clone()));
     let event = |e: String| r.events.and_then(|m| m.get(&e).cloned()).unwrap_or(e);
     let fields = |e: &mut orbital_core_base::schema::SExpression| {
         if let Some(subs) = r.fields {
@@ -7147,7 +7148,7 @@ mod tests {
             }]
         }))
         .expect("schema");
-        orbital_core_base::stamp::ensure_stamped(&mut schema).expect("a fixture trait stamps");
+        orbital_core_eval::stamp::ensure_stamped(&mut schema).expect("a fixture trait stamps");
         match schema.orbitals.remove(0).traits.remove(0) {
             TraitReference::Inline(td) => Arc::unwrap_or_clone(td),
             TraitReference::Reference { .. } | TraitReference::Bound { .. } => unreachable!("fixture trait is inline"),

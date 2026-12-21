@@ -6,15 +6,16 @@ use super::rewrite::{
     apply_inline_config_defaults, coerce_trait_knob_conditions, mark_config_literal_lists,
     record_config_provenance, stale_entity_rebind_subs,
 };
-use orbital_core_base::schema::override_fold::{
+use orbital_core_eval::link::override_fold::{
     apply_post_subst_overrides, canonicalize_unbound_trait_override, fold_call_site_knob,
     resolve_config_ref_emit_names,
 };
 use orbital_core_base::schema::instantiate::{
-    edit_linked, resolve_event_scope_renames, rewrite_entity_field_paths, rewrite_entity_ref_ids,
+    resolve_event_scope_renames, rewrite_entity_field_paths, rewrite_entity_ref_ids,
     rewrite_entity_typed_config_values, rewrite_identifiers, rewrite_payload_entity_refs,
     rewrite_persist_data_keys, rewrite_trait_embed_tokens, rewrite_trait_event_fields,
 };
+use orbital_core_eval::link::edit_linked;
 use super::InlineError;
 use crate::phases::validation::config_type::config_declared_kind;
 use orbital_core_base::schema::{
@@ -969,7 +970,7 @@ pub(super) fn forwarded_sibling_config(
     schema_config: Option<&orbital_core_base::collections::IndexMap<String, ConfigField>>,
 ) -> Option<orbital_core_base::collections::IndexMap<String, ConfigField>> {
     let declared_trait_of =
-        |name: &str| -> Option<Arc<TraitDefinition>> { result.iter().find_map(|tr| tr.linked().filter(|td| td.name == name)) };
+        |name: &str| -> Option<Arc<TraitDefinition>> { result.iter().find_map(|tr| orbital_core_eval::link::linked(tr).filter(|td| td.name == name)) };
     // Innermost-first: `parent_name` itself, then its own parent (via
     // `parent_of`), and so on out to the top-level trait. Bounded by
     // `result.len()` (the chain can never be longer than the traits
@@ -1413,7 +1414,7 @@ pub(crate) fn sibling_trait_refs_of(
                     continue;
                 }
                 for candidate in &orbital.traits {
-                    let Some(candidate) = candidate.linked() else {
+                    let Some(candidate) = orbital_core_eval::link::linked(&candidate) else {
                         continue;
                     };
                     let listens = candidate
@@ -1518,7 +1519,7 @@ fn inherit_embedder_dispatch(
     if child.dispatch.is_some() {
         return;
     }
-    child.dispatch = traits.iter().find_map(|tr| tr.linked().filter(|td| td.name == embedder).and_then(|td| td.dispatch));
+    child.dispatch = traits.iter().find_map(|tr| orbital_core_eval::link::linked(tr).filter(|td| td.name == embedder).and_then(|td| td.dispatch));
 }
 
 /// `(alias, entity)` pairs an explicit ref of the alias stays bound to. A sibling ref that rebinds such an
@@ -1623,7 +1624,7 @@ pub(crate) fn inline_traits(
     let host_routes: HashSet<(String, String)> = traits
         .iter()
         .flat_map(|entry| {
-            let linked = entry.linked();
+            let linked = orbital_core_eval::link::linked(&entry);
             let listens = match entry {
                 TraitReference::Inline(_) | TraitReference::Bound { .. } => linked
                     .as_ref()
@@ -1717,7 +1718,7 @@ pub(crate) fn inline_traits(
         let Ok(ParsedReference::Trait { alias, name }) = parse_reference(ref_str) else {
             continue;
         };
-        let Some(atom_def) = ctx.get_trait(&alias, &name).ok().and_then(|tr| tr.linked()) else {
+        let Some(atom_def) = ctx.get_trait(&alias, &name).ok().and_then(|tr| orbital_core_eval::link::linked(&tr)) else {
             continue;
         };
         if let Some(atom_local) = atom_def.linked_entity.clone() {
@@ -2391,7 +2392,7 @@ pub(crate) fn inline_traits(
         let consumer_declared_provenance: HashMap<String, (String, String)> = result
             .iter()
             .filter_map(|tr| {
-                tr.linked().and_then(|td| {
+                orbital_core_eval::link::linked(tr).and_then(|td| {
                     td.source_behavior
                         .as_ref()
                         .map(|sb| (td.name.clone(), (sb.alias.to_string(), sb.original_name.to_string())))
@@ -2494,7 +2495,7 @@ pub(crate) fn inline_traits(
             let parent_source = result
                 .iter()
                 .find_map(|tr| {
-                    tr.linked().filter(|td| td.name == parent_name).map(|td| {
+                    orbital_core_eval::link::linked(tr).filter(|td| td.name == parent_name).map(|td| {
                         td.source_behavior
                             .as_ref()
                             .filter(|sb| sb.alias == alias)
@@ -2678,7 +2679,7 @@ pub(crate) fn inline_traits(
     // after dedup; the id must follow the surviving declaration.
     let local_inline_trait_ids: HashMap<String, Option<String>> = result
         .iter()
-        .filter_map(|tr| tr.linked().map(|td| (td.name.clone(), td.id.clone())))
+        .filter_map(|tr| orbital_core_eval::link::linked(tr).map(|td| (td.name.clone(), td.id.clone())))
         .collect();
 
     for trait_ref in result.iter_mut() {

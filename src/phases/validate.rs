@@ -324,7 +324,7 @@ fn validate_trait_reference(trait_ref: &TraitReference, path: &str, ctx: &mut Va
             }
         }
         TraitReference::Bound { .. } => {
-            if let Some(trait_def) = trait_ref.linked() {
+            if let Some(trait_def) = orbital_core_eval::link::linked(trait_ref) {
                 validate_trait(&trait_def, path, ctx);
             }
         }

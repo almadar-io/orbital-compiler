@@ -20,7 +20,7 @@
 //! knob still holds its own default and nothing has declared that event.
 
 use super::InlineError;
-use orbital_core_base::schema::instantiate::edit_linked;
+use orbital_core_eval::link::edit_linked;
 use orbital_core_base::json_value::{from_json_value};
 use orbital_core_base::schema::{
     ConfigField, EntityRef, ExpectDeclaration, FieldDefinition, FieldType, NonEmptyText, OrbitalSchema,
@@ -69,7 +69,7 @@ pub(crate) fn build_payload_index(schema: &OrbitalSchema) -> HashMap<String, orb
     let mut idx: HashMap<String, orbital_core_base::value::Shared<Vec<PayloadField>>> = HashMap::new();
     for orbital in &schema.orbitals {
         for trait_ref in &orbital.traits {
-            let Some(td) = trait_ref.linked() else {
+            let Some(td) = orbital_core_eval::link::linked(trait_ref) else {
                 continue;
             };
             for emit in td.emits.as_deref().map(Vec::as_slice).unwrap_or(&[]) {

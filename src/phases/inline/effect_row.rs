@@ -18,7 +18,7 @@
 
 use super::InlineError;
 use orbital_core_base::effect_row::{EffectRowBuilder, EffectSite};
-use orbital_core_base::schema::instantiate::edit_linked;
+use orbital_core_eval::link::edit_linked;
 use orbital_core_base::schema::{Orbital, TraitDefinition, TraitReference};
 use std::sync::Arc;
 

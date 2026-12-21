@@ -23,7 +23,7 @@
 use std::sync::Arc;
 use super::rewrite::trait_ref_name;
 use super::InlineError;
-use orbital_core_base::schema::instantiate::edit_linked;
+use orbital_core_eval::link::edit_linked;
 use crate::phases::validation::render_ui::is_render_ui_effect;
 use orbital_core_base::schema::{
     ConfigField, EmitDefinition, Orbital, PageRef, SExpression, StringOrArray, TraitDefinition, TraitReference, TraitUse,
@@ -52,7 +52,7 @@ pub(crate) fn splice_lambda_trait_refs(
     let mut id_to_name: orbital_core_base::collections::IndexMap<String, String> = orbital_core_base::collections::IndexMap::default();
     let mut embed_ids_by_name: HashMap<String, Option<orbital_core_base::collections::IndexMap<String, String>>> = HashMap::new();
     for tr in &orbital.traits {
-        if let Some(td) = tr.linked() {
+        if let Some(td) = orbital_core_eval::link::linked(tr) {
             let td = &*td;
             templates.insert(
                 td.name.clone(),
@@ -505,7 +505,7 @@ fn remove_consumed_wrappers(orbital: &mut Orbital, spliced: &HashSet<String>) ->
     loop {
         let mut still_referenced: HashSet<String> = HashSet::new();
         for tr in &orbital.traits {
-            if let Some(td) = tr.linked() {
+            if let Some(td) = orbital_core_eval::link::linked(tr) {
                 still_referenced.extend(TraitUse::of(&td).trait_refs);
             }
         }
@@ -548,7 +548,7 @@ fn remove_consumed_wrappers(orbital: &mut Orbital, spliced: &HashSet<String>) ->
         }
         let removable: HashSet<String> = removable.into_iter().map(String::from).collect();
         for tr in &orbital.traits {
-            if let Some(td) = tr.linked() {
+            if let Some(td) = orbital_core_eval::link::linked(tr) {
                 if removable.contains(&td.name) {
                     removed_ids.extend(td.id.clone());
                 }

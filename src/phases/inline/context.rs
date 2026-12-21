@@ -382,7 +382,7 @@ impl InlineContext {
     ) -> Option<(std::sync::Arc<orbital_core_base::schema::TraitDefinition>, std::rc::Rc<super::trait_facts::TraitFacts>)> {
         match tr {
             TraitReference::Inline(td) => Some((std::sync::Arc::clone(td), self.trait_facts(alias, td))),
-            TraitReference::Bound { .. } => tr.linked().map(|td| {
+            TraitReference::Bound { .. } => orbital_core_eval::link::linked(tr).map(|td| {
                 let facts = std::rc::Rc::new(super::trait_facts::TraitFacts::build_shared(&td));
                 (td, facts)
             }),
@@ -558,7 +558,7 @@ impl InlineContext {
     ) -> Option<EntityDefinition> {
         let entry = self.aliases.get(alias)?;
         let (orbital, matched) = Self::find_orbital_for_trait(entry, trait_name, trait_ref_id)?;
-        let linked = matched.linked();
+        let linked = orbital_core_eval::link::linked(&matched);
         let bound = match matched {
             TraitReference::Inline(_) | TraitReference::Bound { .. } => linked.as_ref().and_then(|def| def.linked_entity.as_deref()),
             TraitReference::Reference { binding, .. } => binding.linked_entity.as_deref(),

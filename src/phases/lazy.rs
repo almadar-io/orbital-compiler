@@ -259,8 +259,7 @@ fn referenced_entities(orbital: &Orbital) -> Vec<String> {
     let traits = orbital.traits.iter().flat_map(|t| match t {
         TraitReference::Inline(def) => def.linked_entity.iter().cloned().chain(def.entity_ref_ids.iter().flat_map(|m| m.keys().cloned())).collect::<Vec<_>>(),
         TraitReference::Reference { binding, .. } => binding.linked_entity.iter().cloned().collect(),
-        TraitReference::Bound { .. } => t
-            .linked()
+        TraitReference::Bound { .. } => orbital_core_eval::link::linked(t)
             .iter()
             .flat_map(|def| def.linked_entity.iter().cloned().chain(def.entity_ref_ids.iter().flat_map(|m| m.keys().cloned())).collect::<Vec<_>>())
             .collect(),
@@ -448,7 +447,7 @@ pub fn record_lazy_pages(importer: &mut OrbitalSchema, plan: &LazyPlan, resolved
         .collect::<Result<Vec<_>, _>>()?;
     let mut traits: Vec<LazyTrait> = Vec::new();
     for def in resolved.orbitals.iter().flat_map(|o| o.traits.iter()).filter_map(|t| match t {
-        TraitReference::Inline(_) | TraitReference::Bound { .. } => t.linked(),
+        TraitReference::Inline(_) | TraitReference::Bound { .. } => orbital_core_eval::link::linked(t),
         TraitReference::Reference { .. } => None,
     }) {
         traits.push(LazyTrait {

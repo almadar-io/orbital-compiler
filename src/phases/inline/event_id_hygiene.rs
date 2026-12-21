@@ -25,7 +25,8 @@
 
 use super::InlineError;
 use orbital_core_base::identity::{derive_id, IdKind, LedgerEntry, LedgerOwner};
-use orbital_core_base::schema::instantiate::{edit_linked, swap_event_ids, IdSlot};
+use orbital_core_base::schema::instantiate::{swap_event_ids, IdSlot};
+use orbital_core_eval::link::edit_linked;
 use std::sync::Arc;
 use orbital_core_base::schema::{
     Orbital, OrbitalSchema, PageRef, SExpression, TraitDefinition, TraitReference,
@@ -125,7 +126,7 @@ pub(super) fn for_each_linked_trait(orbital: &Orbital, f: &mut impl FnMut(&Trait
         match tr {
             TraitReference::Inline(td) => f(td),
             TraitReference::Bound { .. } => {
-                if let Some(td) = tr.linked() {
+                if let Some(td) = orbital_core_eval::link::linked(tr) {
                     f(&td);
                 }
             }

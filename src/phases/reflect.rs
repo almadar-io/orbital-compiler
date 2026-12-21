@@ -80,7 +80,7 @@ fn fold_schema(
             if result.is_err() {
                 break;
             }
-            orbital_core_base::schema::instantiate::edit_linked(t, |td| {
+            orbital_core_eval::link::edit_linked(t, |td| {
                 if folds_anything(td) {
                     result = fold_trait(Arc::make_mut(td), from, described);
                 }

@@ -50,7 +50,7 @@ pub fn compose_schema(
     }
 
     let mut composed = Ok(());
-    orbital_core_base::schema::instantiate::edit_bodies(schema, |trait_def| {
+    orbital_core_eval::link::edit_bodies(schema, |trait_def| {
         if composed.is_ok() {
             composed = compose_trait(Arc::make_mut(trait_def));
         }

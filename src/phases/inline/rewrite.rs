@@ -4,9 +4,10 @@ use orbital_core_eval::evaluator::{parse_iso, IsoShape};
 use super::InlineError;
 use std::sync::Arc;
 use orbital_core_base::schema::instantiate::{
-    any_trait_expression, declares_a_shape, edit_linked, entity_text, rewrite_recorded_shapes, rewrite_trait_expressions,
+    any_trait_expression, declares_a_shape, entity_text, rewrite_recorded_shapes, rewrite_trait_expressions,
     RecordedShapeMemo,
 };
+use orbital_core_eval::link::edit_linked;
 #[cfg(test)]
 use orbital_core_base::schema::instantiate::{rewrite_entity_field_paths, rewrite_identifiers, rewrite_payload_entity_refs};
 use orbital_core_base::schema::{
@@ -341,7 +342,7 @@ pub(crate) fn apply_inline_config_defaults(
     }
     // Standalone atom (no call site): `@config.<knob>` emit-name refs
     // resolve to the declared defaults collected above (Option B).
-    orbital_core_base::schema::override_fold::resolve_config_ref_emit_names(trait_def, cfg);
+    orbital_core_eval::link::override_fold::resolve_config_ref_emit_names(trait_def, cfg);
 }
 
 /// A `trait`-typed config knob's raw value is a render-only composition
@@ -592,7 +593,7 @@ pub(crate) fn rewrite_trait_config_bindings(
         rewrite_config_bindings(expr, cfg, declared)
     });
     if !guarded.is_empty() {
-        note_config_gated_os_uses(orbital_core_base::os_grants::config_gated_uses(trait_def, &guarded, &knobs));
+        note_config_gated_os_uses(orbital_core_eval::os_grants::config_gated_uses(trait_def, &guarded, &knobs));
     }
 }
 

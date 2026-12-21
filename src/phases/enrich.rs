@@ -48,7 +48,7 @@ pub fn enrich_schema(schema: &mut OrbitalSchema, config: &EnrichmentConfig) {
     for orbital in &mut schema.orbitals {
         enrich_orbital(orbital);
     }
-    orbital_core_base::schema::instantiate::edit_bodies(schema, |trait_def| {
+    orbital_core_eval::link::edit_bodies(schema, |trait_def| {
         if needs_initial_state(trait_def, config) {
             enrich_trait(Arc::make_mut(trait_def));
         }
@@ -113,7 +113,7 @@ fn build_cross_references(schema: &OrbitalSchema, ctx: &mut EnrichmentContext) {
                     }
                 }
                 TraitReference::Bound { .. } => {
-                    if let (Some(linked), Some(name)) = (trait_ref.linked().and_then(|td| td.linked_entity.clone()), trait_ref.trait_name()) {
+                    if let (Some(linked), Some(name)) = (orbital_core_eval::link::linked(trait_ref).and_then(|td| td.linked_entity.clone()), trait_ref.trait_name()) {
                         ctx.entity_used_by_traits.entry(linked).or_default().push(name.to_string());
                     }
                 }

@@ -283,7 +283,7 @@ pub(crate) fn resolve_schema_with_inline(
     // inline/compose/resolve/codegen never see a ledger-less schema and the
     // name-fallback rewriters are dead. `.lolo`-emitted and factory-stamped
     // schemas already carry a ledger and pass through untouched (zero churn).
-    orbital_core_base::stamp::ensure_stamped(&mut schema).map_err(InlineError::from)?;
+    orbital_core_eval::stamp::ensure_stamped(&mut schema).map_err(InlineError::from)?;
 
     let session = inline.session.clone().unwrap_or_default();
     let inline = &inline::InlineConfig { session: Some(session), ..inline.clone() };
@@ -323,7 +323,7 @@ pub(crate) fn resolve_schema_with_inline(
 
     tracing::info_span!(target: ns::COMPILER, "callbacks").in_scope(|| raw_callbacks_as_lambdas(&mut schema));
 
-    tracing::info_span!(target: ns::COMPILER, "share").in_scope(|| orbital_core_base::schema::instantiate::share_uses(&mut schema))?;
+    tracing::info_span!(target: ns::COMPILER, "share").in_scope(|| orbital_core_eval::link::share_uses(&mut schema))?;
 
     schema.resolved = Some(orbital_core_base::schema::ResolvedMark {
         orb: env!("CARGO_PKG_VERSION").to_string(),
@@ -351,7 +351,7 @@ fn prelower_imports(schema: &OrbitalSchema, inline: &inline::InlineConfig, sourc
 /// path does.
 fn raw_callbacks_as_lambdas(schema: &mut OrbitalSchema) {
     use orbital_core_eval::lower::raw_callbacks_as_lambdas as wrap;
-    orbital_core_base::schema::instantiate::edit_bodies(schema, |td| {
+    orbital_core_eval::link::edit_bodies(schema, |td| {
         let td = std::sync::Arc::make_mut(td);
         td.state_machine.edit(|machine| {
             for transition in &mut machine.transitions {
@@ -401,7 +401,7 @@ fn resolve_compiled_program_as_written(
     // Canonicalize flat `fn` lambdas post-inline so raw `.orb` input (which skips
     // the lolo lowerer) is normalized before validation + codegen, and inlined
     // reference traits are caught too.
-    orbital_core_base::schema::normalize_fn_shapes(&mut schema);
+    orbital_core_eval::link::normalize_fn_shapes(&mut schema);
     Ok(schema)
 }
 

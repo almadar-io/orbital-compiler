@@ -795,7 +795,7 @@ fn print_why_each_settle_loop_of_a_program_compiles_or_not() {
     let mut schema =
         orbital_core_base::json_value::program_from_json(&std::fs::read(&path).expect("reads"))
             .expect("a resolved program");
-    orbital_core_base::schema::normalize_fn_shapes(&mut schema);
+    orbital_core_eval::link::normalize_fn_shapes(&mut schema);
     for (at, source, lowered, trace) in
         orbital_compiler::phases::validation::effect::step_units(&schema)
     {

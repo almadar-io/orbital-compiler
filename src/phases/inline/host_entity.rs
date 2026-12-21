@@ -1,14 +1,5 @@
-//! Inline's call of `OrbitalSchema::bind_unlinked_traits_to_host_entity`, and
-//! its end-to-end tests through `inline_schema` (parity fixture
-//! `dispatch-mode`).
-
-use orbital_core_base::schema::OrbitalSchema;
-
-pub(super) fn bind_unlinked_traits_to_host_entity(
-    schema: &mut OrbitalSchema,
-) -> Result<(), orbital_core_base::schema::instantiate::InstantiateError> {
-    schema.bind_unlinked_traits_to_host_entity()
-}
+//! End-to-end tests of `orbital_core_eval::link::bind_unlinked_traits_to_host_entity` through `inline_schema`
+//! (parity fixture `dispatch-mode`).
 
 #[cfg(test)]
 mod tests {

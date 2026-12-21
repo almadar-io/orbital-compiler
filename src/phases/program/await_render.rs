@@ -38,7 +38,7 @@ pub fn predict_await_renders(schema: &OrbitalSchema) -> AwaitRenderMap {
         .iter()
         .flat_map(|o| o.traits.iter())
         .filter_map(|t| match t {
-            TraitReference::Inline(_) | TraitReference::Bound { .. } => t.linked(),
+            TraitReference::Inline(_) | TraitReference::Bound { .. } => orbital_core_eval::link::linked(t),
             TraitReference::Reference { .. } => None,
         })
         .collect();
@@ -455,7 +455,7 @@ pub fn set_await_renders(schema: &mut OrbitalSchema) -> Result<(), orbital_core_
     }
     for orbital in &mut schema.orbitals {
         for reference in &mut orbital.traits {
-            orbital_core_base::schema::instantiate::edit_linked(reference, |def| {
+            orbital_core_eval::link::edit_linked(reference, |def| {
                 if !predictions.keys().any(|(name, _)| *name == def.name) {
                     return;
                 }

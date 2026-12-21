@@ -285,7 +285,7 @@ impl LocalTypes {
         for reference in orbital.traits.iter_mut() {
             match reference {
                 TraitReference::Inline(_) | TraitReference::Bound { .. } => {
-                    orbital_core_base::schema::instantiate::edit_linked(reference, |definition| {
+                    orbital_core_eval::link::edit_linked(reference, |definition| {
                         self.trait_definition(std::sync::Arc::make_mut(definition))
                     })?
                 }

@@ -2192,7 +2192,8 @@ fn a_single_import_keeps_its_atom_internal_child_name() {
 
 mod os_grants_follow_the_importing_orbital {
     use super::*;
-    use orbital_core_base::os_grants::{os_grant_findings, OsGrantFindingCode, OsGrantPass};
+    use orbital_core_base::os_grants::{OsGrantFindingCode, OsGrantPass};
+    use orbital_core_eval::os_grants::os_grant_findings;
     use orbital_core_base::schema::OrbitalSchema;
 
     const NET: &str = r#"{ "net": [ { "target": "api.stripe.com:443", "kinds": ["tcp"] } ] }"#;

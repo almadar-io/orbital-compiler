@@ -58,7 +58,7 @@ pub fn record_declared_shapes(schema: &mut OrbitalSchema) -> Result<(), crate::p
             let mut aliases = view.types.clone().unwrap_or_default();
             aliases.extend(orbital.types.clone().unwrap_or_default());
             for (j, trait_ref) in orbital.traits.iter().enumerate() {
-                let linked_trait = trait_ref.linked();
+                let linked_trait = orbital_core_eval::link::linked(trait_ref);
                 let Some(trait_def) = &linked_trait else {
                     continue;
                 };
@@ -157,7 +157,7 @@ pub fn record_declared_shapes(schema: &mut OrbitalSchema) -> Result<(), crate::p
         recorded
     };
     for shapes in recorded {
-        orbital_core_base::schema::instantiate::edit_linked(&mut schema.orbitals[shapes.orbital].traits[shapes.trait_at], |target| {
+        orbital_core_eval::link::edit_linked(&mut schema.orbitals[shapes.orbital].traits[shapes.trait_at], |target| {
             let target = Arc::make_mut(target);
             for (k, guard, effects) in shapes.transitions {
                 let out = &mut target.state_machine.transitions[k];
