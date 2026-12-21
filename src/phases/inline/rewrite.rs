@@ -143,6 +143,7 @@ pub(crate) fn try_resolve_type_param_sentinels(
     let trait_name = trait_def.name.clone();
     let mut unclosed: Option<InlineError> = None;
     let type_args = trait_def.type_args.take();
+    let mut changed = type_args.is_some();
     let declared: Vec<orbital_core_base::schema::TraitTypeParamDef> =
         trait_def.type_params.clone().unwrap_or_default();
     let mut subs: HashMap<String, ParamSub> = HashMap::new();
@@ -162,7 +163,6 @@ pub(crate) fn try_resolve_type_param_sentinels(
             subs.insert(p.name.to_string(), sub);
         }
     }
-    let mut changed = false;
     let bindings: orbital_core_base::collections::IndexMap<String, FieldDefinition> = subs
         .iter()
         .filter_map(|(name, sub)| param_sub_field(sub).map(|f| (name.clone(), f)))
@@ -267,6 +267,7 @@ pub(crate) fn try_resolve_type_param_sentinels(
         }
     }
     if let (false, Some(config)) = (bindings.is_empty(), trait_def.config.as_mut()) {
+        let before = serde_json::to_value(&*config).ok();
         for knob in config.values_mut() {
             if let Some(items) = knob.items.as_deref_mut() {
                 items.substitute_type_vars(&bindings);
@@ -275,6 +276,7 @@ pub(crate) fn try_resolve_type_param_sentinels(
                 member.substitute_type_vars(&bindings);
             }
         }
+        changed |= before.is_none() || before != serde_json::to_value(&*config).ok();
     }
     if let Some(emits) = trait_def.emits.as_mut() {
         emits.edit(|emits| {
@@ -887,12 +889,16 @@ pub(crate) fn resolve_orbital_type_param_sentinels(orbital: &mut Orbital) -> Res
             TraitReference::Inline(_) | TraitReference::Bound { .. } => {
                 let mut outcome = Ok(());
                 edit_linked(tr, |trait_def| {
-                    let trait_def = Arc::make_mut(trait_def);
-                    let entity_def = trait_def
+                    let mut copy = (**trait_def).clone();
+                    let entity_def = copy
                         .linked_entity
                         .as_deref()
                         .and_then(|name| entities.get(name));
-                    outcome = try_resolve_type_param_sentinels(trait_def, entity_def, &entities, &types_by_name).map(|_| ());
+                    outcome = try_resolve_type_param_sentinels(&mut copy, entity_def, &entities, &types_by_name).map(|changed| {
+                        if changed {
+                            *Arc::make_mut(trait_def) = copy;
+                        }
+                    });
                 })?;
                 outcome?;
             }
@@ -3121,5 +3127,42 @@ mod config_default_skip_tests {
         assert_eq!(run("static").1, 0, "no read, no provenance (as before the skip)");
         assert_eq!(run("@config.title").1, 1);
         assert_eq!(run("Hi @config.title").0, 1, "an embedded token still takes the rewrite path");
+    }
+}
+
+#[cfg(test)]
+mod untouched_trait_sharing_tests {
+    use super::*;
+    use orbital_core_base::json_value::from_json_value;
+    use serde_json::json;
+
+    fn trait_json(name: &str, payload_type: &str) -> serde_json::Value {
+        json!({
+            "name": name, "linkedEntity": "Row",
+            "stateMachine": {
+                "states": [{"name": "idle", "isInitial": true}],
+                "events": [{"key": "GO", "payloadSchema": [{"name": "v", "type": payload_type}]}],
+                "transitions": [{"from": "idle", "to": "idle", "event": "GO"}]
+            }
+        })
+    }
+
+    #[test]
+    fn a_trait_with_no_sentinel_keeps_its_arc_and_a_sentinel_trait_is_rewritten() {
+        let plain: Arc<TraitDefinition> = Arc::new(from_json_value(&trait_json("Plain", "string")).expect("trait"));
+        let sentinel: Arc<TraitDefinition> = Arc::new(from_json_value(&trait_json("Sentinel", "$e")).expect("trait"));
+        let held = (plain.clone(), sentinel.clone());
+        let mut orbital: Orbital = from_json_value(&json!({
+            "name": "O",
+            "entity": {"name": "Row", "persistence": "runtime", "fields": [{"name": "id", "type": "string", "required": true}]},
+            "traits": []
+        }))
+        .expect("orbital");
+        orbital.traits = vec![TraitReference::Inline(plain), TraitReference::Inline(sentinel)];
+        resolve_orbital_type_param_sentinels(&mut orbital).expect("resolves");
+        let TraitReference::Inline(after_plain) = &orbital.traits[0] else { panic!("inline") };
+        let TraitReference::Inline(after_sentinel) = &orbital.traits[1] else { panic!("inline") };
+        assert!(Arc::ptr_eq(after_plain, &held.0));
+        assert!(!Arc::ptr_eq(after_sentinel, &held.1));
     }
 }

@@ -2374,6 +2374,26 @@ fn address_imported_traits(orbitals: &mut [Orbital], imported: &ImportedTraitNam
         for tr in orbital.traits.iter_mut() {
             match tr {
                 TraitReference::Inline(_) | TraitReference::Bound { .. } => edit_linked(tr, |td| {
+                    let moves = |source: &ListenSource| {
+                        let mut moved = source.clone();
+                        resolve(&mut moved);
+                        moved != *source
+                    };
+                    let mut touched = td.listens.iter().flatten().any(|l| l.source.as_ref().is_some_and(&moves));
+                    if !touched && td.config.is_some() {
+                        let mut probe = (**td).clone();
+                        orbital_core_base::schema::instantiate::map_config_event_addresses(&mut probe, &mut |event, source| {
+                            let mut moved = source.clone();
+                            resolve(&mut moved);
+                            (moved != *source).then(|| {
+                                touched = true;
+                                (event.to_string(), moved)
+                            })
+                        });
+                    }
+                    if !touched {
+                        return;
+                    }
                     let td = Arc::make_mut(td);
                     if let Some(listens) = td.listens.as_mut() {
                         listens.edit(|listens| {
@@ -2509,8 +2529,10 @@ fn inline_orbital(
     for reference in &mut orbital.traits {
         match reference {
             TraitReference::Inline(_) | TraitReference::Bound { .. } => edit_linked(reference, |definition| {
-                orbital_core_base::schema::capture_trait_source_declaration(Arc::make_mut(definition))
-                    .expect("a trait definition serializes to JSON");
+                if definition.source_declaration.is_none() && definition.id.is_some() {
+                    orbital_core_base::schema::capture_trait_source_declaration(Arc::make_mut(definition))
+                        .expect("a trait definition serializes to JSON");
+                }
             })?,
             TraitReference::Reference { .. } => {}
         }
@@ -2541,6 +2563,9 @@ fn inline_orbital(
                 for trait_ref in orbital.traits.iter_mut() {
                     match trait_ref {
                         TraitReference::Inline(_) | TraitReference::Bound { .. } => edit_linked(trait_ref, |trait_def| {
+                        if trait_def.config.as_ref().is_none_or(|config| config.is_empty()) {
+                            return;
+                        }
                         let trait_def = Arc::make_mut(trait_def);
                         // §157 `config-knobs`, §12 three-level chain: an
                         // uncomposed orbital (no `uses[]`) still has traits
@@ -11961,5 +11986,51 @@ mod import_override_key_tests {
         assert_eq!(count, 2);
         assert_ne!(both[0], both[1]);
         assert_eq!(both[1], run(true, &[("B", "two")]).1[0]);
+    }
+}
+
+#[cfg(test)]
+mod untouched_trait_sharing_tests {
+    use orbital_core_base::json_value::from_json_value;
+    use super::*;
+    use serde_json::json;
+
+    fn trait_with(name: &str, source: Option<&str>) -> Arc<TraitDefinition> {
+        let mut def = json!({
+            "name": name, "linkedEntity": "Row",
+            "stateMachine": {
+                "states": [{"name": "idle", "isInitial": true}],
+                "events": [{"key": "GO"}],
+                "transitions": [{"from": "idle", "to": "idle", "event": "GO"}]
+            }
+        });
+        if let Some(source) = source {
+            def["listens"] = json!([{"event": "PING", "triggers": "GO", "source": {"kind": "trait", "trait": source}}]);
+        }
+        Arc::new(from_json_value(&def).expect("trait"))
+    }
+
+    #[test]
+    fn address_imported_traits_keeps_the_arc_of_a_trait_it_does_not_address() {
+        let (plain, addressed) = (trait_with("Plain", None), trait_with("Listener", Some("Saver")));
+        let held = (plain.clone(), addressed.clone());
+        let mut orbital: Orbital = from_json_value(&json!({
+            "name": "Consumer",
+            "entity": {"name": "Row", "persistence": "runtime", "fields": [{"name": "id", "type": "string", "required": true}]},
+            "traits": []
+        }))
+        .expect("orbital");
+        orbital.traits = vec![TraitReference::Inline(plain), TraitReference::Inline(addressed)];
+        let imported: ImportedTraitNames = HashMap::from([(
+            "Consumer".to_string(),
+            HashMap::from([("Saver".to_string(), ("ThingsSaver".to_string(), "id_1".to_string()))]),
+        )]);
+        let mut orbitals = [orbital];
+        address_imported_traits(&mut orbitals, &imported).expect("addresses");
+        let (TraitReference::Inline(a), TraitReference::Inline(b)) = (&orbitals[0].traits[0], &orbitals[0].traits[1]) else {
+            panic!("inline")
+        };
+        assert!(Arc::ptr_eq(a, &held.0));
+        assert!(!Arc::ptr_eq(b, &held.1));
     }
 }

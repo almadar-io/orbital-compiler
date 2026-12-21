@@ -167,6 +167,15 @@ impl LocalTypes {
             .for_each(|field| self.field_definition(field));
     }
 
+    /// Conservative: every rewrite swaps a declared local name for its qualified form, so a trait whose serialized
+    /// text never contains one of those names is unchanged by `trait_definition`.
+    pub(crate) fn trait_needs_qualify(&self, definition: &TraitDefinition) -> bool {
+        match serde_json::to_string(definition) {
+            Ok(text) => self.names.iter().any(|name| text.contains(name.as_str())),
+            Err(_) => true,
+        }
+    }
+
     /// Every type-reference position of a trait cloned out of the behavior that declares the types.
     pub(crate) fn trait_definition(&self, definition: &mut TraitDefinition) {
         if let Some(source) = definition.source_entity_definition.as_mut() {
@@ -286,12 +295,57 @@ impl LocalTypes {
             match reference {
                 TraitReference::Inline(_) | TraitReference::Bound { .. } => {
                     orbital_core_eval::link::edit_linked(reference, |definition| {
-                        self.trait_definition(std::sync::Arc::make_mut(definition))
+                        if self.trait_needs_qualify(definition) {
+                            self.trait_definition(std::sync::Arc::make_mut(definition))
+                        }
                     })?
                 }
                 TraitReference::Reference { .. } => {}
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod sharing_tests {
+    use super::*;
+    use orbital_core_base::json_value::from_json_value;
+    use serde_json::json;
+    use std::sync::Arc;
+
+    fn atom(payload_type: &str) -> Arc<TraitDefinition> {
+        Arc::new(
+            from_json_value(&json!({
+                "name": "T", "linkedEntity": "Row",
+                "stateMachine": {
+                    "states": [{"name": "idle", "isInitial": true}],
+                    "events": [{"key": "GO", "payloadSchema": [{"name": "v", "type": payload_type}]}],
+                    "transitions": [{"from": "idle", "to": "idle", "event": "GO"}]
+                }
+            }))
+            .expect("trait"),
+        )
+    }
+
+    #[test]
+    fn a_trait_naming_no_local_type_keeps_its_arc() {
+        let types = BTreeMap::from([("Badge".to_string(), Vec::new())]);
+        let local = LocalTypes::declared_by("Atom", &types);
+        let (plain, named) = (atom("string"), atom("Badge"));
+        let held = (plain.clone(), named.clone());
+        let mut orbital: Orbital = from_json_value(&json!({
+            "name": "O",
+            "entity": {"name": "Row", "persistence": "runtime", "fields": [{"name": "id", "type": "string", "required": true}]},
+            "traits": []
+        }))
+        .expect("orbital");
+        orbital.traits = vec![TraitReference::Inline(plain), TraitReference::Inline(named)];
+        local.orbital(&mut orbital).expect("qualifies");
+        let (TraitReference::Inline(a), TraitReference::Inline(b)) = (&orbital.traits[0], &orbital.traits[1]) else {
+            panic!("inline")
+        };
+        assert!(Arc::ptr_eq(a, &held.0));
+        assert!(!Arc::ptr_eq(b, &held.1));
     }
 }
