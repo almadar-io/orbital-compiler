@@ -4408,17 +4408,8 @@ fn collect_referenced_ids(schema: &OrbitalSchema) -> HashSet<String> {
     };
 
     for orbital in &schema.orbitals {
-        match &orbital.entity {
-            EntityRef::Extends(e) => add(&e.extends_id, &mut out),
-            EntityRef::Inline(entity) => {
-                for f in &entity.fields {
-                    field_relations(f, &mut out);
-                }
-            }
-            EntityRef::Reference(_) => {}
-        }
-        for aux in orbital.auxiliary_entities.iter().flatten() {
-            match aux {
+        for entity in orbital.entity_refs() {
+            match entity {
                 EntityRef::Extends(e) => add(&e.extends_id, &mut out),
                 EntityRef::Inline(entity) => {
                     for f in &entity.fields {
