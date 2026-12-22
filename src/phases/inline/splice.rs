@@ -26,7 +26,8 @@ use super::InlineError;
 use orbital_core_eval::link::edit_linked;
 use crate::phases::validation::render_ui::is_render_ui_effect;
 use orbital_core_base::schema::{
-    ConfigField, EmitDefinition, Orbital, PageRef, SExpression, StringOrArray, TraitDefinition, TraitReference, TraitUse,
+    trait_ref_parts, ConfigField, EmitDefinition, Orbital, PageRef, SExpression, StringOrArray, TraitDefinition,
+    TraitReference, TraitUse,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -155,13 +156,13 @@ fn expr_names_template(
     id_to_name: &orbital_core_base::collections::IndexMap<String, String>,
 ) -> bool {
     match expr {
-        SExpression::String(s) => s.strip_prefix("@trait.").is_some_and(|token| {
+        SExpression::String(s) => trait_ref_parts(s).is_some_and(|(token, rest)| {
             let name = embed
                 .and_then(|m| m.get(token))
                 .and_then(|id| id_to_name.get(id))
                 .map(String::as_str)
                 .unwrap_or(token);
-            templates.contains_key(name)
+            rest.is_empty() && templates.contains_key(name)
         }),
         SExpression::Array(items) => items.iter().any(|i| expr_names_template(i, embed, templates, id_to_name)),
         SExpression::Object(map) => map.values().any(|v| expr_names_template(v, embed, templates, id_to_name)),
@@ -281,12 +282,9 @@ fn splice_expr(
 ) -> Result<(), InlineError> {
     match expr {
         SExpression::String(s) if in_lambda || !scope.is_empty() => {
-            let Some(token) = s.strip_prefix("@trait.") else {
+            let Some((token, "")) = trait_ref_parts(s) else {
                 return Ok(());
             };
-            if token.is_empty() || token.contains('.') {
-                return Ok(());
-            }
             // V4 leverage-ids (id-primary, name-fallback): resolve the embed
             // token by the owning trait's `trait_embed_ids` id first — token
             // → embed id → the renamed sibling's CURRENT name — so a token that
@@ -471,8 +469,8 @@ fn template_reads_scope(
 ) -> bool {
     match expr {
         SExpression::String(s) => {
-            if let Some(token) = s.strip_prefix("@trait.") {
-                let Some(Some((template, _))) = templates.get(token) else {
+            if let Some((token, rest)) = trait_ref_parts(s) {
+                let Some(Some((template, _))) = templates.get(token).filter(|_| rest.is_empty()) else {
                     return false;
                 };
                 if seen.iter().any(|v| v == token) {
