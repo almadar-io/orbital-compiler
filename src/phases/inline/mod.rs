@@ -1751,7 +1751,7 @@ fn uniquify_cross_orbital_pulled_siblings(
     // row cannot carry two curNames.
     let mut id_claimed: HashSet<String> = HashSet::new();
     let mut taken: HashSet<String> = name_orbital_count.keys().cloned().collect();
-    let mut qualified_renames: Vec<(String, orbital_core_base::collections::IndexMap<String, String>)> = Vec::new();
+    let mut qualified_renames: Vec<(String, orbital_core_base::collections::IndexMap<String, RenamedTrait>)> = Vec::new();
     for (orbital_idx, pulled) in pulled_by_orbital {
         let orbital_name = orbitals[*orbital_idx].name.clone();
         let colliding: Vec<(String, String)> = pulled
@@ -1777,18 +1777,25 @@ fn uniquify_cross_orbital_pulled_siblings(
     follow_qualified_listens(orbitals, &qualified_renames)
 }
 
+/// Where a renamed trait went: its new name and the id it now carries.
+struct RenamedTrait {
+    name: String,
+    id: Option<String>,
+}
+
 /// Renames each `(old, new)` of `names` declared inline in `orbitals[orbital_idx]`, with its ledger row, its sibling
-/// listens, `@trait.<name>` embeds and page references; returns old name -> new name.
+/// listens, `@trait.<name>` embeds and page references; returns old name -> the renamed trait.
 fn prefix_orbital_traits(
     orbitals: &mut [Orbital],
     ledger: Option<&mut orbital_core_base::identity::IdentityLedger>,
     id_claimed: &mut HashSet<String>,
     orbital_idx: usize,
     names: &[(String, String)],
-) -> Result<orbital_core_base::collections::IndexMap<String, String>, InlineError> {
+) -> Result<orbital_core_base::collections::IndexMap<String, RenamedTrait>, InlineError> {
     let orbital_idx = &orbital_idx;
     let orbital_name = orbitals[*orbital_idx].name.clone();
     let mut renames: orbital_core_base::collections::IndexMap<String, String> = orbital_core_base::collections::IndexMap::default();
+    let mut renamed: orbital_core_base::collections::IndexMap<String, RenamedTrait> = orbital_core_base::collections::IndexMap::default();
     {
         let mut id_renames: orbital_core_base::collections::IndexMap<String, String> = orbital_core_base::collections::IndexMap::default();
         // (source_id, new_name, derived_copy_id) — applied to the ledger after
@@ -1797,6 +1804,23 @@ fn prefix_orbital_traits(
         for (old_name, new_name) in names {
             let new_name = new_name.clone();
             let orbital = &mut orbitals[*orbital_idx];
+            // The new id is settled before any trait is edited, so a listener declared above its source follows it too.
+            let source_id = orbital
+                .traits
+                .iter()
+                .find(|tr| !matches!(tr, TraitReference::Reference { .. }) && tr.trait_name() == Some(old_name.as_str()))
+                .and_then(|tr| tr.trait_decl_id().map(str::to_string));
+            let new_id = source_id.map(|source_id| {
+                if id_claimed.insert(source_id.clone()) {
+                    ledger_ops.push((source_id.clone(), new_name.clone(), None));
+                    source_id
+                } else {
+                    let copy_id = orbital_core_base::identity::derive_id(&source_id, &orbital_name);
+                    id_renames.insert(source_id.clone(), copy_id.clone());
+                    ledger_ops.push((source_id, new_name.clone(), Some(copy_id.clone())));
+                    copy_id
+                }
+            });
             for tr in orbital.traits.iter_mut() {
                 match tr {
                     TraitReference::Inline(_) | TraitReference::Bound { .. } => edit_linked(tr, |td| {
@@ -1810,17 +1834,7 @@ fn prefix_orbital_traits(
                         let td = Arc::make_mut(td);
                         if td.name == *old_name {
                             td.name = new_name.clone();
-                            if let Some(source_id) = td.id.clone() {
-                                if id_claimed.insert(source_id.clone()) {
-                                    ledger_ops.push((source_id, new_name.clone(), None));
-                                } else {
-                                    let copy_id =
-                                        orbital_core_base::identity::derive_id(&source_id, &orbital_name);
-                                    td.id = Some(copy_id.clone());
-                                    id_renames.insert(source_id.clone(), copy_id.clone());
-                                    ledger_ops.push((source_id, new_name.clone(), Some(copy_id)));
-                                }
-                            }
+                            td.id = new_id.clone();
                         }
                         // A sibling-listening parent in the same orbital points its
                         // `listens` source at the old sibling name; track the rename.
@@ -1829,11 +1843,14 @@ fn prefix_orbital_traits(
                                 for listen in listens.iter_mut() {
                                     if let Some(orbital_core_base::schema::ListenSource::Trait {
                                         trait_name,
-                                        ..
+                                        trait_id,
                                     }) = listen.source.as_mut()
                                     {
                                         if trait_name == old_name {
                                             *trait_name = new_name.clone();
+                                            if trait_id.is_some() {
+                                                trait_id.clone_from(&new_id);
+                                            }
                                         }
                                     }
                                 }
@@ -1843,6 +1860,7 @@ fn prefix_orbital_traits(
                     TraitReference::Reference { .. } => {}
                 }
             }
+            renamed.insert(old_name.clone(), RenamedTrait { name: new_name.clone(), id: new_id });
             renames.insert(old_name.clone(), new_name);
         }
         if !ledger_ops.is_empty() {
@@ -1935,20 +1953,19 @@ fn prefix_orbital_traits(
             }
         }
     }
-    Ok(renames)
+    Ok(renamed)
 }
 
 /// A listen in any orbital that names a renamed trait by its orbital (`PostOrbital.LoadingSpinner`) follows it.
 fn follow_qualified_listens(
     orbitals: &mut [Orbital],
-    qualified_renames: &[(String, orbital_core_base::collections::IndexMap<String, String>)],
+    qualified_renames: &[(String, orbital_core_base::collections::IndexMap<String, RenamedTrait>)],
 ) -> Result<(), InlineError> {
     let renamed_to = |source: &str, trait_name: &str| {
         qualified_renames
             .iter()
             .find(|(name, _)| name == source)
             .and_then(|(_, renames)| renames.get(trait_name))
-            .cloned()
     };
     for orbital in orbitals.iter_mut() {
         for tr in orbital.traits.iter_mut() {
@@ -1964,11 +1981,14 @@ fn follow_qualified_listens(
                     if let Some(listens) = Arc::make_mut(td).listens.as_mut() {
                         listens.edit(|listens| {
                             for listen in listens.iter_mut() {
-                                if let Some(orbital_core_base::schema::ListenSource::Orbital { orbital: source, trait_name, .. }) =
+                                if let Some(orbital_core_base::schema::ListenSource::Orbital { orbital: source, trait_name, trait_id, .. }) =
                                     listen.source.as_mut()
                                 {
                                     if let Some(to) = renamed_to(source, trait_name) {
-                                        *trait_name = to;
+                                        trait_name.clone_from(&to.name);
+                                        if trait_id.is_some() {
+                                            trait_id.clone_from(&to.id);
+                                        }
                                     }
                                 }
                             }
