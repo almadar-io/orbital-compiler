@@ -10993,7 +10993,7 @@ fn move_copy_merges_to_owners(orbitals: &mut [Orbital]) {
         .collect();
     let mut moves: Vec<(usize, orbital_core_base::schema::FieldDefinition)> = Vec::new();
     for (i, orbital) in orbitals.iter().enumerate() {
-        for aux in orbital.auxiliary_entities.iter().flatten() {
+        for aux in orbital.entity_refs().skip(1) {
             let EntityRef::Inline(copy) = aux else {
                 continue;
             };
