@@ -1812,7 +1812,9 @@ fn prefix_orbital_traits(
                                     {
                                         if trait_name == old_name {
                                             *trait_name = new_name.clone();
-                                            trait_id.clone_from(&new_id);
+                                            if trait_id.is_some() {
+                                                trait_id.clone_from(&new_id);
+                                            }
                                         }
                                     }
                                 }
@@ -1948,7 +1950,9 @@ fn follow_qualified_listens(
                                 {
                                     if let Some(to) = renamed_to(source, trait_name) {
                                         trait_name.clone_from(&to.name);
-                                        trait_id.clone_from(&to.id);
+                                        if trait_id.is_some() {
+                                            trait_id.clone_from(&to.id);
+                                        }
                                     }
                                 }
                             }
