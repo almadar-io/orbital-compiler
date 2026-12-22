@@ -507,8 +507,7 @@ fn merge_wrapper_emits(
     let mut emits = host.emits.take().unwrap_or_default();
     for (wrapper, emit) in incoming {
         if let Some(existing) = emits.iter().find(|e| e.event == emit.event) {
-            let same = serde_json::to_value(existing).ok() == serde_json::to_value(&emit).ok();
-            if !same {
+            if *existing != emit {
                 let event = emit.event.clone();
                 host.emits = Some(emits);
                 return Err(InlineError::EmitMergeConflict {
