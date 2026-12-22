@@ -1,6 +1,7 @@
 mod atomic_propagation;
 mod bound_at_uses_site;
 mod bound_pass_commutes;
+mod local_types_share;
 mod browser_services_stamp;
 mod colliding_auxiliary_drop;
 mod composed_trait_own_event_address;

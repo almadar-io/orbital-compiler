@@ -1122,6 +1122,7 @@ fn inline_in_scope(
         .iter()
         .filter_map(|o| o.os_grants.clone().map(|g| (o.name.clone(), g)))
         .collect();
+    let loop_span = tracing::info_span!(target: orbital_core_base::logging::ns::COMPILER, "inline loop").entered();
     for (idx, orbital) in schema.orbitals.iter_mut().enumerate() {
         let mut pulled: Vec<String> = Vec::new();
         let mut provenance: Vec<ConfigProvenanceRecord> = Vec::new();
@@ -1263,6 +1264,8 @@ fn inline_in_scope(
             all_provenance.insert(orbital.name.clone(), provenance);
         }
     }
+    drop(loop_span);
+    let _post_span = tracing::info_span!(target: orbital_core_base::logging::ns::COMPILER, "inline post").entered();
     if let Some(e) = first_error {
         return Err(e);
     }

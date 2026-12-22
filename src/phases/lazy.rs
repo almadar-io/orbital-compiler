@@ -523,6 +523,7 @@ pub fn resolve_program_with_path(
     let mut plan = join_lazy(&mut schema);
     let inline = program_inline(options);
     let mut schema = resolve_schema_with_inline(schema, options, &inline, source_path)?;
+    tracing::info_span!(target: ns::COMPILER, "session drop").in_scope(|| drop(inline));
     tracing::info_span!(target: ns::COMPILER, "fold").in_scope(|| super::reflect::fold_program(&mut schema, &mut [], source_path))?;
     if options.split_pages {
         plan_page_parts(&schema, &mut plan);
