@@ -3,10 +3,9 @@
 //! Validates effects: call_service, set, fetch, emit, persist, etc.
 //! Ported from `builder/packages/shared/src/orbitals/validation/effect-validator.ts`.
 
-use super::{PageInitPayload, ValidationContext, ValidationResult};
-use crate::embedded::ServiceRegistryData;
+use super::{ValidationContext, ValidationResult};
 use orbital_core_base::schema::{EntityDefinition, OrbitalSchema, TraitDefinition};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 mod browser_calls;
 mod emit_declaration;
@@ -25,7 +24,7 @@ mod utils;
 pub(crate) use browser_calls::{validate_browser_calls, validate_dispatch_residence};
 #[cfg(test)]
 pub(crate) use emit_declaration::validate_effect;
-pub(crate) use emit_declaration::{collect_declared_emits, nested_effects, scope_let_locals};
+pub(crate) use emit_declaration::{nested_effects, scope_let_locals};
 pub(crate) use fetch::{parse_fetch_include_literals, resolve_fetch_include_field};
 pub(crate) use operator_args::{validate_operator_arg_types, validate_operator_arg_types_under};
 pub(crate) use set::{
@@ -53,11 +52,7 @@ pub fn validate_all_effects(schema: &OrbitalSchema, ctx: &mut ValidationContext)
             schema,
             &trait_def,
             &path,
-            &ctx.entity_names,
             &ctx.entity_definitions,
-            &ctx.service_names,
-            &ctx.page_init_payloads,
-            &ctx.service_registry,
             &guaranteed,
             &declared,
         );
@@ -72,18 +67,11 @@ pub fn validate_trait_effects(
     schema: &OrbitalSchema,
     trait_def: &TraitDefinition,
     path: &str,
-    known_entities: &HashSet<String>,
     entity_definitions: &HashMap<String, EntityDefinition>,
-    known_services: &HashSet<String>,
-    page_init_payloads: &HashMap<String, PageInitPayload>,
-    service_registry: &ServiceRegistryData,
     guaranteed: &GuaranteedPayloads,
     declared: &orbital_core_eval::type_scope::declared_types::DeclaredTypes<'_>,
 ) -> ValidationResult {
     let mut result = ValidationResult::new();
-
-    // Collect declared emits for this trait
-    let declared_emits = collect_declared_emits(trait_def);
 
     // SET-EMITS-PAYLOAD backstop inputs: the linked entity's field types and
     // the trait's declared payload field types. Both are `{ name -> type }`
@@ -106,13 +94,13 @@ pub fn validate_trait_effects(
             result.merge(set::validate_comparison_operands(
                 guard,
                 &format!("{}.stateMachine.transitions[{}].guard", path, i),
-                &entity_field_types,
+                entity_field_types,
                 &scoped_payload,
             ));
             result.merge(validate_operator_arg_types(
                 guard,
                 &format!("{}.stateMachine.transitions[{}].guard", path, i),
-                &entity_field_types,
+                entity_field_types,
                 &scoped_payload,
                 &scoped_shapes,
                 Some(schema),
@@ -125,17 +113,14 @@ pub fn validate_trait_effects(
                 let effect_result = emit_declaration::validate_effect_in(
                     effect,
                     &effect_path,
-                    known_entities,
                     entity_definitions,
-                    known_services,
-                    page_init_payloads,
-                    service_registry,
-                    Some(&declared_emits),
-                    &entity_field_types,
-                    &scoped_payload,
                     &scoped_shapes.payload,
-                    Some(schema),
-                    Some(&scoped_shapes),
+                    &ExprReturnCtx {
+                        entity: entity_field_types,
+                        payload: &scoped_payload,
+                        types: Some(&scoped_shapes),
+                        schema: Some(schema),
+                    },
                     transition.guard.as_ref(),
                 );
                 result.merge(effect_result);
@@ -143,14 +128,14 @@ pub fn validate_trait_effects(
                 result.merge(set::validate_comparison_operands(
                     effect,
                     &effect_path,
-                    &entity_field_types,
+                    entity_field_types,
                     &scoped_payload,
                 ));
                 result.merge(validate_operator_arg_types_under(
                     effect,
                     transition.guard.as_ref(),
                     &effect_path,
-                    &entity_field_types,
+                    entity_field_types,
                     &scoped_payload,
                     &scoped_shapes,
                     Some(schema),
@@ -160,7 +145,7 @@ pub fn validate_trait_effects(
                     effect,
                     &effect_path,
                     &trait_def.name,
-                    &entity_field_types,
+                    entity_field_types,
                 ));
             }
         }
@@ -173,9 +158,9 @@ pub fn validate_trait_effects(
                 result.merge(validate_operator_arg_types(
                     guard,
                     &format!("{}.ticks[{}].guard", path, i),
-                    &entity_field_types,
-                    &payload_field_types,
-                    &tick_types,
+                    entity_field_types,
+                    payload_field_types,
+                    tick_types,
                     Some(schema),
                 ));
             }
@@ -184,17 +169,14 @@ pub fn validate_trait_effects(
                 let effect_result = emit_declaration::validate_effect_in(
                     effect,
                     &effect_path,
-                    known_entities,
                     entity_definitions,
-                    known_services,
-                    page_init_payloads,
-                    service_registry,
-                    Some(&declared_emits),
-                    &entity_field_types,
-                    &payload_field_types,
                     &tick_types.payload,
-                    Some(schema),
-                    Some(&tick_types),
+                    &ExprReturnCtx {
+                        entity: entity_field_types,
+                        payload: payload_field_types,
+                        types: Some(tick_types),
+                        schema: Some(schema),
+                    },
                     tick.guard.as_ref(),
                 );
                 result.merge(effect_result);
@@ -202,16 +184,16 @@ pub fn validate_trait_effects(
                 result.merge(set::validate_comparison_operands(
                     effect,
                     &effect_path,
-                    &entity_field_types,
-                    &payload_field_types,
+                    entity_field_types,
+                    payload_field_types,
                 ));
                 result.merge(validate_operator_arg_types_under(
                     effect,
                     tick.guard.as_ref(),
                     &effect_path,
-                    &entity_field_types,
-                    &payload_field_types,
-                    &tick_types,
+                    entity_field_types,
+                    payload_field_types,
+                    tick_types,
                     Some(schema),
                 ));
 
@@ -219,20 +201,13 @@ pub fn validate_trait_effects(
                     effect,
                     &effect_path,
                     &trait_def.name,
-                    &entity_field_types,
+                    entity_field_types,
                 ));
             }
         }
     }
 
     result
-}
-
-/// Information about a declared emit
-#[derive(Clone)]
-pub(crate) struct DeclaredEmit {
-    #[allow(dead_code)] // collected + constructed by tests; not read by validators yet
-    pub(crate) payload_fields: Vec<String>,
 }
 
 #[cfg(test)]

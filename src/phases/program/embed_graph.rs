@@ -54,20 +54,11 @@ impl EmbedGraph {
                 TraitReference::Inline(td) => {
                     (td.name.as_str(), td.config.clone().unwrap_or_default())
                 }
-                TraitReference::Reference {
-                    binding:
-                        orbital_core_base::schema::TraitBinding {
-                            name: Some(name),
-                            config,
-                            ..
-                        },
-                    ..
-                } => (name.as_str(), config.clone().unwrap_or_default()),
-                // No pre-resolution identity — see module doc.
-                TraitReference::Reference {
-                    binding: orbital_core_base::schema::TraitBinding { name: None, .. },
-                    ..
-                } => continue,
+                TraitReference::Reference { binding, .. } => match &binding.name {
+                    Some(name) => (name.as_str(), binding.config.clone().unwrap_or_default()),
+                    // No pre-resolution identity — see module doc.
+                    None => continue,
+                },
                 TraitReference::Bound { .. } => match (trait_ref.trait_name(), orbital_core_eval::link::linked(trait_ref)) {
                     (Some(name), Some(td)) => (name, td.config.clone().unwrap_or_default()),
                     _ => continue,

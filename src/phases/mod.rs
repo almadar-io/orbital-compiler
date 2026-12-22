@@ -409,18 +409,13 @@ fn resolve_compiled_program_as_written(
     Ok(schema)
 }
 
-/// Phase 4b: the comprehensive pass against the installed services registry
-/// and the packages the compile discovered.
-fn validate_for_compile(
-    schema: &OrbitalSchema,
-    options: &CompilerOptions,
-) -> ComprehensiveValidationResult {
+/// Phase 4b: the comprehensive pass against the installed services registry.
+fn validate_for_compile(schema: &OrbitalSchema) -> ComprehensiveValidationResult {
     validate_comprehensive_full(
         schema,
         None,
         SchemaLanguage::English,
         crate::embedded::baked_service_registry().clone(),
-        options.inline.loader_config.packages.clone(),
     )
 }
 
@@ -440,7 +435,7 @@ pub fn compile_schema_with_path(
         // Run comprehensive validation if enabled
         if options.comprehensive_validation {
             let result = tracing::info_span!(target: ns::COMPILER, "comprehensive validation")
-                .in_scope(|| validate_for_compile(&schema, options));
+                .in_scope(|| validate_for_compile(&schema));
             // Comprehensive validation is advisory here: its errors are reported, not fatal.
             for error in &result.errors {
                 tracing::warn!(target: ns::COMPILER, code = %error.code, path = %error.path, "{}", error.message);
@@ -598,12 +593,12 @@ mod tests {
     #[test]
     fn a_tab_watch_event_address_is_checked_against_the_declared_inputs_in_every_validation() {
         let misspelled = watch_program("Watcher.SEN");
-        let result = validate_for_compile(&misspelled, &CompilerOptions::default());
+        let result = validate_for_compile(&misspelled);
         assert!(has_event_address_error(&result), "{:?}", result.errors);
         assert!(has_event_address_error(&validate_comprehensive_without_services(&misspelled)));
         let declared = watch_program("Watcher.SEEN");
         assert!(!has_event_address_error(&validate_comprehensive_without_services(&declared)));
-        assert!(!has_event_address_error(&validate_for_compile(&declared, &CompilerOptions::default())));
+        assert!(!has_event_address_error(&validate_for_compile(&declared)));
     }
 
     fn program_importing_a_missing_file() -> OrbitalSchema {

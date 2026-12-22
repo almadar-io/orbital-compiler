@@ -363,7 +363,7 @@ fn shape_from_json(value: &serde_json::Value) -> Option<SkeletonNode> {
             columns: None,
             fields: None,
         },
-        serde_json::Value::Object(_) => from_json_value(&value).ok()?,
+        serde_json::Value::Object(_) => from_json_value(value).ok()?,
         _ => return None,
     };
     Some(SkeletonNode::Shape { shape })

@@ -24,7 +24,7 @@
 //!
 //! let schema = parse_schema(json)?;
 //! let result = validate_comprehensive_full(
-//!     &schema, None, SchemaLanguage::English, installed_registry, packages,
+//!     &schema, None, SchemaLanguage::English, installed_registry,
 //! );
 //!
 //! if !result.is_valid() {
@@ -120,15 +120,6 @@ pub(crate) fn trait_path(
     )
 }
 
-/// Required payload fields for a page's INIT event
-#[derive(Debug, Clone, Default)]
-pub struct PageInitPayload {
-    /// Required field names
-    pub required_fields: Vec<String>,
-    /// All field names (required + optional)
-    pub all_fields: Vec<String>,
-}
-
 /// Schema language for i18n-aware validation
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum SchemaLanguage {
@@ -147,7 +138,7 @@ impl SchemaLanguage {
 }
 
 /// Validation context that accumulates errors across all validators
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct ValidationContext {
     /// Collected validation result
     pub result: ValidationResult,
@@ -155,53 +146,14 @@ pub struct ValidationContext {
     pub entity_names: HashSet<String>,
     /// Entity definitions keyed by name (for relation field validation)
     pub entity_definitions: std::collections::HashMap<String, EntityDefinition>,
-    /// All trait names (custom + std library)
-    pub trait_names: HashSet<String>,
-    /// All inline-trait ids (V4). A page trait ref whose stale `reference` name
-    /// no longer matches `trait_names` (after a cross-orbital dedup rename) is
-    /// still valid when its `ref_id` resolves here — the id-aware page check
-    /// that lets `rewrite_page_trait_refs` be deleted.
-    pub trait_ids: HashSet<String>,
-    /// All page paths for duplicate detection
-    pub page_paths: HashSet<String>,
-    /// All service names for duplicate detection
-    pub service_names: HashSet<String>,
     /// Schema language for i18n-aware validation (GAP-V001)
     pub schema_language: SchemaLanguage,
-    /// Page path -> INIT payload requirements (for navigate validation)
-    pub page_init_payloads: std::collections::HashMap<String, PageInitPayload>,
     /// Extra patterns from project-local patterns.json
     pub extra_patterns: Option<ExtraPatterns>,
     /// Services registry projections (action names + per-action param
     /// contracts), loaded from services-registry.json for call-service
     /// validation — one struct so the two can never drift.
     pub service_registry: crate::embedded::ServiceRegistryData,
-    /// Installed behavior packages (discovered node-style, same set
-    /// `CompilerOptions`/`LoaderConfig` carry). Behavior packages are
-    /// installed, not baked (Almadar_Behavior_Packages.md Phase 2) — a
-    /// validator that needs to read a std/io `.orb`'s content (e.g. the
-    /// scope-boundary check's std-emits lookup) resolves it against this
-    /// list rather than an embedded registry.
-    pub packages: Vec<orbital_core_base::behavior_packages::BehaviorPackage>,
-}
-
-impl Default for ValidationContext {
-    fn default() -> Self {
-        Self {
-            result: ValidationResult::default(),
-            entity_names: HashSet::new(),
-            entity_definitions: std::collections::HashMap::new(),
-            trait_names: HashSet::new(),
-            trait_ids: HashSet::new(),
-            page_paths: HashSet::new(),
-            service_names: HashSet::new(),
-            schema_language: SchemaLanguage::default(),
-            page_init_payloads: std::collections::HashMap::new(),
-            extra_patterns: None,
-            service_registry: crate::embedded::ServiceRegistryData::default(),
-            packages: Vec::new(),
-        }
-    }
 }
 
 impl ValidationContext {
@@ -347,14 +299,11 @@ pub fn validate_comprehensive_without_services(schema: &OrbitalSchema) -> Valida
         None,
         SchemaLanguage::English,
         crate::embedded::ServiceRegistryData::default(),
-        Vec::new(),
     )
 }
 
-/// Run comprehensive validation with all options including service action
-/// registry and installed behavior packages (see `ValidationContext::
-/// packages`; empty when the caller has none discovered — validators that
-/// consult it are best-effort and skip silently on an empty list).
+/// Run comprehensive validation with all options including the service action
+/// registry.
 // `validate_comprehensive_full_with_phase_f` (the `phase_f_strict: bool`
 // toggle) was removed 2026-09-02 along with the legacy `warning()` severity
 // alias: the toggle only selected between two spellings of the same blocking
@@ -364,13 +313,11 @@ pub fn validate_comprehensive_full(
     extra_patterns: Option<ExtraPatterns>,
     schema_language: SchemaLanguage,
     service_registry: crate::embedded::ServiceRegistryData,
-    packages: Vec<orbital_core_base::behavior_packages::BehaviorPackage>,
 ) -> ValidationResult {
     let mut ctx = ValidationContext::new();
     ctx.extra_patterns = extra_patterns;
     ctx.schema_language = schema_language;
     ctx.service_registry = service_registry;
-    ctx.packages = packages;
 
     let mut linked = schema.clone();
     if let Err(refused) = orbital_core_eval::link::link(&mut linked) {
@@ -468,14 +415,6 @@ pub fn validate_comprehensive_full(
 
 /// Collect all names for cross-reference validation (Phase 1)
 fn collect_names(schema: &OrbitalSchema, ctx: &mut ValidationContext) {
-    use orbital_core_base::schema::TraitReference;
-
-    // Build a map of trait name -> trait definition for looking up page traits
-    let mut trait_map: std::collections::HashMap<String, std::sync::Arc<orbital_core_base::schema::TraitDefinition>> =
-        std::collections::HashMap::new();
-
-    // Collect entity names, trait names, page paths, and service names from orbitals
-    // Note: Traits are now only defined inline within orbitals, not at schema level.
     for orbital in &schema.orbitals {
         // Entity name and definition (only for inline entities, not references)
         if let Some(entity) = orbital.entity.as_inline() {
@@ -505,74 +444,6 @@ fn collect_names(schema: &OrbitalSchema, ctx: &mut ValidationContext) {
         for name in crate::phases::inline::expected_entity_names(orbital) {
             ctx.entity_names.insert(name.to_string());
         }
-
-        // Inline trait names and build trait map
-        for trait_ref in &orbital.traits {
-            match trait_ref {
-                TraitReference::Inline(_) | TraitReference::Bound { .. } => {
-                    if let Some(trait_def) = orbital_core_eval::link::linked(trait_ref) {
-                        ctx.trait_names.insert(trait_def.name.clone());
-                        if let Some(id) = &trait_def.id {
-                            ctx.trait_ids.insert(id.clone());
-                        }
-                        trait_map.insert(trait_def.name.clone(), trait_def);
-                    }
-                }
-                TraitReference::Reference { .. } => {}
-            }
-        }
-
-        // Page paths (only for inline pages, not references)
-        if let Some(pages) = &orbital.pages {
-            for page_ref in pages {
-                if let Some(page) = page_ref.as_inline() {
-                    ctx.page_paths.insert(page.path.clone());
-
-                    // Every inline page is registered so navigate reachability
-                    // (`validate_navigate`) sees the COMPLETE declared-page set —
-                    // its "fires only when pages exist but none match" intent
-                    // needs every page, not only payload-bearing ones. A page
-                    // with no INIT payload contributes empty required/all fields,
-                    // so the payload-requirement branch simply no-ops for it.
-                    // (Restores navigate-typo detection after the redundant L1
-                    // check was removed for RABIT-DEMOTE-EDIT-WORKSPACE-INVISIBLE.)
-                    let init_payload = collect_page_init_payload(page, &trait_map);
-                    ctx.page_init_payloads
-                        .insert(page.path.clone(), init_payload);
-                }
-            }
-        }
-
-        // `expects page "/articles/:slug"` — a route a SIBLING declares, which
-        // this program may not contain (a single-orbital slice never does).
-        // Registering the pattern is what makes reachability decidable without
-        // the whole organism present; the INIT payload stays empty because the
-        // provider owns it, so the payload-requirement branch no-ops exactly as
-        // it does for a declared page that has no INIT. `entry` keeps a real
-        // declaration's payload authoritative when both are present.
-        for expectation in orbital.expects.iter().flatten() {
-            if let orbital_core_base::schema::ExpectDeclaration::Page { path, protocol: None, .. } = expectation {
-                ctx.page_paths.insert(path.clone());
-                ctx.page_init_payloads.entry(path.clone()).or_default();
-            }
-        }
-
-        // Service names (only for inline services, not references)
-        if let Some(services) = &orbital.services {
-            for service_ref in services {
-                if let orbital_core_base::schema::ServiceRef::Inline(service_def) = service_ref {
-                    ctx.service_names.insert(service_def.name().to_string());
-                }
-            }
-        }
-    }
-
-    // `uses lazy` pages: declared routes whose behavior loads on navigation.
-    // Like an `expects page`, the path is known and the INIT payload belongs
-    // to the behavior that owns it.
-    for lazy in schema.lazy_pages.iter().flatten() {
-        ctx.page_paths.insert(lazy.path.to_string());
-        ctx.page_init_payloads.entry(lazy.path.to_string()).or_default();
     }
 
     ctx.entity_definitions = entity_definitions_of(schema);
@@ -604,57 +475,6 @@ pub(crate) fn entity_definitions_of(schema: &OrbitalSchema) -> std::collections:
         definitions.remove(name);
     }
     definitions
-}
-
-/// Collect INIT payload requirements for a page from its traits
-fn collect_page_init_payload(
-    page: &orbital_core_base::schema::PageDefinition,
-    trait_map: &std::collections::HashMap<String, std::sync::Arc<orbital_core_base::schema::TraitDefinition>>,
-) -> PageInitPayload {
-    use orbital_core_base::schema::TraitReference;
-
-    let mut payload = PageInitPayload::default();
-
-    if let Some(page_traits) = &page.traits {
-        for trait_ref in page_traits {
-            // Get the trait definition (either inline or from the map)
-            let trait_def = match trait_ref {
-                TraitReference::Inline(def) => Some(std::sync::Arc::clone(def)),
-                TraitReference::Reference {
-                    reference, binding, ..
-                } => {
-                    let trait_name = reference.as_ref().or(binding.name.as_ref());
-                    trait_name.and_then(|n| trait_map.get(n).cloned())
-                }
-                TraitReference::Bound { .. } => trait_ref.trait_name().and_then(|n| trait_map.get(n).cloned()),
-            };
-
-            if let Some(trait_def) = trait_def {
-                // Check for INIT event definitions in the state machine
-                // The events[].payload defines what payload fields are expected
-                if let Some(events) = &trait_def.state_machine.events {
-                    for event in events {
-                        if event.key == "INIT" {
-                            if let Some(payload_fields) = &event.payload_schema {
-                                for field in payload_fields {
-                                    if !payload.all_fields.contains(&field.name) {
-                                        payload.all_fields.push(field.name.clone());
-                                    }
-                                    if field.required.unwrap_or(false)
-                                        && !payload.required_fields.contains(&field.name)
-                                    {
-                                        payload.required_fields.push(field.name.clone());
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    payload
 }
 
 #[cfg(test)]

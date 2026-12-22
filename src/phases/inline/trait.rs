@@ -4,7 +4,7 @@
 use super::context::{parse_reference, InlineContext, ParsedReference};
 use super::rewrite::apply_inline_config_defaults;
 use orbital_core_eval::link::{instantiate, instantiate_in, instantiate_outcome, InstantiateContext};
-use orbital_core_eval::link::overrides::{apply_overrides_to_trait, bind_deferred_use, override_outcome};
+use orbital_core_eval::link::overrides::{apply_overrides_to_trait, bind_deferred_use, override_outcome, Overrides};
 use orbital_core_eval::link::ShareRefusal;
 #[cfg(test)]
 use orbital_core_eval::link::overrides::local_payload_fields_for_knob;
@@ -317,11 +317,7 @@ pub(super) fn forwarded_sibling_config(
         held.iter().filter_map(|td| td.config.as_ref()).collect();
     forwarded_sibling_config_from(
         sibling.config.as_ref(),
-        &chain,
-        orbital_config,
-        None,
-        None,
-        schema_config,
+        &ForwardRungs { embedder_chain: &chain, orbital_config, schema_config, ..Default::default() },
     )
 }
 
@@ -355,6 +351,7 @@ pub(super) fn forwarded_sibling_config(
 ///     to itself and is indistinguishable from "not declared".
 ///   - anything else (a concrete value, or a dotted `@config.<k>.<path>`
 ///     form left for the binding validator) is the answer; the walk stops.
+///
 /// Reaching the end of the chain without a concrete value falls through to
 /// `orbital_config`, then — §B4-R5, the two extra rungs a trait-form
 /// reference (`Alias.traits.X`) needs that no other caller does —
@@ -380,24 +377,11 @@ pub(super) fn forwarded_sibling_config(
 /// the value — the provenance `validate_orbital_config_forwarding`'s
 /// dead-knob check reads once the literal token itself is gone from
 /// `default` (`ConfigField::forwarded_from`'s doc comment).
-#[allow(clippy::too_many_arguments)]
 pub(super) fn forwarded_sibling_config_from(
     declared: Option<&orbital_core_base::collections::IndexMap<String, ConfigField>>,
-    embedder_chain: &[&orbital_core_base::collections::IndexMap<String, ConfigField>],
-    orbital_config: Option<&orbital_core_base::collections::IndexMap<String, ConfigField>>,
-    upstream_orbital_config: Option<&orbital_core_base::collections::IndexMap<String, ConfigField>>,
-    upstream_schema_config: Option<&orbital_core_base::collections::IndexMap<String, ConfigField>>,
-    schema_config: Option<&orbital_core_base::collections::IndexMap<String, ConfigField>>,
+    rungs: &ForwardRungs<'_>,
 ) -> Option<orbital_core_base::collections::IndexMap<String, ConfigField>> {
-    forwarded_sibling_config_from_tracked(
-        declared,
-        embedder_chain,
-        orbital_config,
-        upstream_orbital_config,
-        upstream_schema_config,
-        schema_config,
-        None,
-    )
+    forwarded_sibling_config_from_tracked(declared, rungs, None)
 }
 
 /// {@link forwarded_sibling_config_from}, with an optional out-set of the
@@ -408,50 +392,12 @@ pub(super) fn forwarded_sibling_config_from(
 /// the resolving. Used by the orbital-import splice
 /// (`rewrite_role_literals_in_config_lists`) to leave the consumer's own,
 /// possibly multi-orbital data alone.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn forwarded_sibling_config_from_tracked(
     declared: Option<&orbital_core_base::collections::IndexMap<String, ConfigField>>,
-    embedder_chain: &[&orbital_core_base::collections::IndexMap<String, ConfigField>],
-    orbital_config: Option<&orbital_core_base::collections::IndexMap<String, ConfigField>>,
-    upstream_orbital_config: Option<&orbital_core_base::collections::IndexMap<String, ConfigField>>,
-    upstream_schema_config: Option<&orbital_core_base::collections::IndexMap<String, ConfigField>>,
-    schema_config: Option<&orbital_core_base::collections::IndexMap<String, ConfigField>>,
-    schema_only_keys: Option<&mut HashSet<String>>,
-) -> Option<orbital_core_base::collections::IndexMap<String, ConfigField>> {
-    forwarded_sibling_config_keeping(
-        declared,
-        embedder_chain,
-        orbital_config,
-        upstream_orbital_config,
-        upstream_schema_config,
-        schema_config,
-        schema_only_keys,
-        None,
-    )
-}
-
-/// {@link forwarded_sibling_config_from_tracked}, leaving every `@config.<knob>` forward
-/// whose knob `keep` names untouched: that knob stays the importer's to set.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn forwarded_sibling_config_keeping(
-    declared: Option<&orbital_core_base::collections::IndexMap<String, ConfigField>>,
-    embedder_chain: &[&orbital_core_base::collections::IndexMap<String, ConfigField>],
-    orbital_config: Option<&orbital_core_base::collections::IndexMap<String, ConfigField>>,
-    upstream_orbital_config: Option<&orbital_core_base::collections::IndexMap<String, ConfigField>>,
-    upstream_schema_config: Option<&orbital_core_base::collections::IndexMap<String, ConfigField>>,
-    schema_config: Option<&orbital_core_base::collections::IndexMap<String, ConfigField>>,
+    rungs: &ForwardRungs<'_>,
     mut schema_only_keys: Option<&mut HashSet<String>>,
-    keep: Option<&dyn Fn(&str) -> bool>,
 ) -> Option<orbital_core_base::collections::IndexMap<String, ConfigField>> {
     let declared = declared?;
-    let rungs = ForwardRungs {
-        embedder_chain,
-        orbital_config,
-        upstream_orbital_config,
-        upstream_schema_config,
-        schema_config,
-        keep,
-    };
     let mut out: orbital_core_base::collections::IndexMap<String, ConfigField> =
         orbital_core_base::collections::IndexMap::default();
     for (key, field) in declared.iter() {
@@ -488,7 +434,7 @@ pub(super) fn forwarded_sibling_config_keeping(
                     value,
                     declared,
                     Some(key.as_str()),
-                    &rungs,
+                    rungs,
                     &mut tokens,
                     &mut schema_only,
                 ) else {
@@ -519,16 +465,18 @@ pub(super) fn forwarded_sibling_config_keeping(
 
 /// The rungs a `@config.<knob>` forward walks, innermost first: the embedder
 /// chain, the owning orbital, the upstream orbital and app (§8 trait-form
-/// references only), then the consumer's app config.
-struct ForwardRungs<'a> {
-    embedder_chain: &'a [&'a orbital_core_base::collections::IndexMap<String, ConfigField>],
-    orbital_config: Option<&'a orbital_core_base::collections::IndexMap<String, ConfigField>>,
-    upstream_orbital_config:
+/// references only), then the consumer's app config. A knob `keep` names is
+/// left as written: it stays the importer's to set.
+#[derive(Default)]
+pub(super) struct ForwardRungs<'a> {
+    pub(super) embedder_chain: &'a [&'a orbital_core_base::collections::IndexMap<String, ConfigField>],
+    pub(super) orbital_config: Option<&'a orbital_core_base::collections::IndexMap<String, ConfigField>>,
+    pub(super) upstream_orbital_config:
         Option<&'a orbital_core_base::collections::IndexMap<String, ConfigField>>,
-    upstream_schema_config:
+    pub(super) upstream_schema_config:
         Option<&'a orbital_core_base::collections::IndexMap<String, ConfigField>>,
-    schema_config: Option<&'a orbital_core_base::collections::IndexMap<String, ConfigField>>,
-    keep: Option<&'a dyn Fn(&str) -> bool>,
+    pub(super) schema_config: Option<&'a orbital_core_base::collections::IndexMap<String, ConfigField>>,
+    pub(super) keep: Option<&'a dyn Fn(&str) -> bool>,
 }
 
 struct ForwardHit<'a> {
@@ -747,7 +695,7 @@ pub(crate) fn sibling_trait_refs_of(
                     continue;
                 }
                 for candidate in &orbital.traits {
-                    let Some(candidate) = orbital_core_eval::link::linked(&candidate) else {
+                    let Some(candidate) = orbital_core_eval::link::linked(candidate) else {
                         continue;
                     };
                     let listens = candidate
@@ -812,6 +760,62 @@ type SiblingPull = (
     bool,
 );
 
+fn inherit_embedder_dispatch(
+    child: &mut TraitDefinition,
+    traits: &[TraitReference],
+    embedder: &str,
+) {
+    if child.dispatch.is_some() {
+        return;
+    }
+    child.dispatch = traits.iter().find(|tr| !matches!(tr, TraitReference::Reference { .. }) && tr.trait_name() == Some(embedder)).and_then(orbital_core_eval::link::linked).and_then(|td| td.dispatch);
+}
+
+/// `(alias, entity)` pairs an explicit ref of the alias stays bound to. A sibling ref that rebinds such an
+/// entity is its own instance, not a rename of the alias's entity: the ref that keeps it still names it.
+pub(crate) fn alias_kept_entities(
+    traits: &[TraitReference],
+    ctx: &InlineContext,
+) -> HashSet<(String, String)> {
+    let mut kept = HashSet::new();
+    for trait_ref in traits {
+        let TraitReference::Reference {
+            reference: Some(ref_str),
+            ref_id,
+            binding,
+        } = trait_ref
+        else {
+            continue;
+        };
+        let linked_entity = &binding.linked_entity;
+        let Ok(ParsedReference::Trait { alias, name }) = parse_reference(ref_str) else {
+            continue;
+        };
+        let Some(natural) = ctx.get_bound_entity_for_trait_orbital(&alias, &name, ref_id.as_deref()) else {
+            continue;
+        };
+        if linked_entity.as_ref().is_none_or(|to| to == &natural.name) {
+            kept.insert((alias, natural.name));
+        }
+    }
+    kept
+}
+
+/// The declared configs around one orbital's traits, outside their embedders.
+#[derive(Clone, Copy)]
+pub(crate) struct ConfigScopes<'a> {
+    /// The orbital's own `config {}`, already final (see `inline_orbital`).
+    pub(crate) orbital_config: Option<&'a orbital_core_base::collections::IndexMap<String, ConfigField>>,
+    /// The schema's app-level `config {}`.
+    pub(crate) schema_config: Option<&'a orbital_core_base::collections::IndexMap<String, ConfigField>>,
+    /// §B4-R5: per-alias upstream app config, folded with that alias's `uses { config }`
+    /// override; consulted only by the `Alias.traits.X` reference arm.
+    pub(crate) alias_schema_configs: &'a orbital_core_base::collections::IndexMap<
+        String,
+        orbital_core_base::collections::IndexMap<String, ConfigField>,
+    >,
+}
+
 /// Inline trait references.
 ///
 /// For each `TraitReference::Reference { ref, linkedEntity, config, .. }`,
@@ -843,47 +847,6 @@ type SiblingPull = (
 /// `name` override on at least one reference. The error fires AFTER the
 /// rename has been applied, so users with two distinct `name` overrides
 /// (e.g. `CartItemAddItem` and `CartItemEditItem`) are unaffected.
-#[allow(clippy::too_many_arguments)]
-fn inherit_embedder_dispatch(
-    child: &mut TraitDefinition,
-    traits: &[TraitReference],
-    embedder: &str,
-) {
-    if child.dispatch.is_some() {
-        return;
-    }
-    child.dispatch = traits.iter().find(|tr| !matches!(tr, TraitReference::Reference { .. }) && tr.trait_name() == Some(embedder)).and_then(orbital_core_eval::link::linked).and_then(|td| td.dispatch);
-}
-
-/// `(alias, entity)` pairs an explicit ref of the alias stays bound to. A sibling ref that rebinds such an
-/// entity is its own instance, not a rename of the alias's entity: the ref that keeps it still names it.
-pub(crate) fn alias_kept_entities(
-    traits: &[TraitReference],
-    ctx: &InlineContext,
-) -> HashSet<(String, String)> {
-    let mut kept = HashSet::new();
-    for trait_ref in traits {
-        let TraitReference::Reference {
-            reference: Some(ref_str),
-            ref_id,
-            binding: TraitBinding { linked_entity, .. },
-        } = trait_ref
-        else {
-            continue;
-        };
-        let Ok(ParsedReference::Trait { alias, name }) = parse_reference(ref_str) else {
-            continue;
-        };
-        let Some(natural) = ctx.get_bound_entity_for_trait_orbital(&alias, &name, ref_id.as_deref()) else {
-            continue;
-        };
-        if linked_entity.as_ref().is_none_or(|to| to == &natural.name) {
-            kept.insert((alias, natural.name));
-        }
-    }
-    kept
-}
-
 pub(crate) fn inline_traits(
     traits: &[TraitReference],
     ctx: &InlineContext,
@@ -893,24 +856,9 @@ pub(crate) fn inline_traits(
     // entity node (see `apply_overrides_to_trait`).
     entity_ids: &orbital_core_base::collections::IndexMap<String, String>,
     recorder: &mut Vec<ConfigProvenanceRecord>,
-    // The two outer §4.5 config-forward rungs a pulled sibling's `@config.X`
-    // falls through to when the embedder doesn't (yet) resolve it: this
-    // orbital's own declared `config {}` (already final by the time this
-    // runs — see `inline_orbital`), then the schema's app-level `config {}`.
-    orbital_config: Option<&orbital_core_base::collections::IndexMap<String, ConfigField>>,
-    schema_config: Option<&orbital_core_base::collections::IndexMap<String, ConfigField>>,
-    // §B4-R5: per-alias upstream app config, already folded with that
-    // alias's `uses { config }` call-site override (`inline_orbital`'s
-    // `alias_schema_configs`, built by the shared `fold_declared_config_override`
-    // — one owner with `resolve_orbital_reference`'s own orbital-rung fold).
-    // Consulted only by the `Alias.traits.X` trait-form reference arm, as
-    // the outer of the two extra rungs a trait's own unresolved `@config.X`
-    // default falls through to when the consumer's chain doesn't resolve it.
-    alias_schema_configs: &orbital_core_base::collections::IndexMap<
-        String,
-        orbital_core_base::collections::IndexMap<String, ConfigField>,
-    >,
+    scopes: ConfigScopes<'_>,
 ) -> Result<InlinedTraits, InlineError> {
+    let ConfigScopes { orbital_config, schema_config, alias_schema_configs } = scopes;
     let mut result = Vec::new();
     // Auxiliary entities surfaced by no-rebind sibling-pulls (see the pull loop).
     let mut pulled_aux_entities: Vec<EntityDefinition> = Vec::new();
@@ -957,7 +905,7 @@ pub(crate) fn inline_traits(
     let host_routes: HashSet<(String, String)> = traits
         .iter()
         .flat_map(|entry| {
-            let linked = orbital_core_eval::link::linked(&entry);
+            let linked = orbital_core_eval::link::linked(entry);
             let listens = match entry {
                 TraitReference::Inline(_) | TraitReference::Bound { .. } => linked
                     .as_ref()
@@ -1038,14 +986,13 @@ pub(crate) fn inline_traits(
     for trait_ref in traits {
         let TraitReference::Reference {
             reference: Some(ref_str),
-            binding:
-                TraitBinding {
-                    linked_entity: Some(new_entity),
-                    ..
-                },
+            binding,
             ..
         } = trait_ref
         else {
+            continue;
+        };
+        let Some(new_entity) = &binding.linked_entity else {
             continue;
         };
         let Ok(ParsedReference::Trait { alias, name }) = parse_reference(ref_str) else {
@@ -1120,11 +1067,7 @@ pub(crate) fn inline_traits(
                     // the knob bakes the resolved value, not the forward token.
                     if let Some(resolved) = forwarded_sibling_config_from(
                         td.config.as_ref(),
-                        &[],
-                        orbital_config,
-                        None,
-                        None,
-                        schema_config,
+                        &ForwardRungs { orbital_config, schema_config, ..Default::default() },
                     ) {
                         let cfg = td
                             .config
@@ -1142,21 +1085,21 @@ pub(crate) fn inline_traits(
             TraitReference::Reference {
                 reference,
                 ref_id,
-                binding:
-                    TraitBinding {
-                        id: decl_id,
-                        name: name_override,
-                        linked_entity,
-                        config,
-                        events: events_override,
-                        fields: fields_override,
-                        listens: listens_override,
-                        emits_scope: emits_scope_override,
-                        type_args: type_args_override,
-                        dispatch: call_site_dispatch,
-                        ..
-                    },
+                binding: call_site,
             } => {
+                let TraitBinding {
+                    id: decl_id,
+                    name: name_override,
+                    linked_entity,
+                    config,
+                    events: events_override,
+                    fields: fields_override,
+                    listens: listens_override,
+                    emits_scope: emits_scope_override,
+                    type_args: type_args_override,
+                    dispatch: call_site_dispatch,
+                    ..
+                } = &**call_site;
                 if let Some(ref_str) = reference {
                     let parsed = parse_reference(ref_str)?;
                     match parsed {
@@ -1243,7 +1186,7 @@ pub(crate) fn inline_traits(
                                                 name: name.clone(),
                                                 path: trait_path.clone(),
                                                 call_site: super::ReferenceCallSite::Trait(
-                                                    trait_ref.clone(),
+                                                    Box::new(trait_ref.clone()),
                                                 ),
                                                 declaration: super::ReferenceDeclaration::Trait(
                                                     declaration,
@@ -1314,11 +1257,12 @@ pub(crate) fn inline_traits(
                                         let embedder_chain = embed_graph.embedder_chain(entry_key);
                                         if let Some(resolved) = forwarded_sibling_config_from(
                                             config.as_ref(),
-                                            &embedder_chain,
-                                            orbital_config,
-                                            None,
-                                            None,
-                                            schema_config,
+                                            &ForwardRungs {
+                                                embedder_chain: &embedder_chain,
+                                                orbital_config,
+                                                schema_config,
+                                                ..Default::default()
+                                            },
                                         ) {
                                             effective_ref_config.extend(resolved);
                                         }
@@ -1350,16 +1294,20 @@ pub(crate) fn inline_traits(
                                         // name still wins.
                                         if let Some(resolved) = forwarded_sibling_config_from(
                                             trait_def.config.as_ref(),
-                                            &embedder_chain,
-                                            orbital_config,
-                                            ctx.get_orbital_config_for_trait(
-                                                &alias,
-                                                &name,
-                                                ref_id.as_deref(),
-                                            )
-                                            .as_ref(),
-                                            alias_schema_configs.get(&alias),
-                                            schema_config,
+                                            &ForwardRungs {
+                                                embedder_chain: &embedder_chain,
+                                                orbital_config,
+                                                upstream_orbital_config: ctx
+                                                    .get_orbital_config_for_trait(
+                                                        &alias,
+                                                        &name,
+                                                        ref_id.as_deref(),
+                                                    )
+                                                    .as_ref(),
+                                                upstream_schema_config: alias_schema_configs.get(&alias),
+                                                schema_config,
+                                                keep: None,
+                                            },
                                         ) {
                                             config_forwarded = true;
                                             let cfg = trait_def.config.get_or_insert_with(
@@ -1381,20 +1329,20 @@ pub(crate) fn inline_traits(
                                                 || orbital_config
                                                     .is_some_and(|c| c.contains_key(knob))
                                         };
-                                        if let Some(resolved) = forwarded_sibling_config_keeping(
+                                        if let Some(resolved) = forwarded_sibling_config_from(
                                             trait_def.config.as_ref(),
-                                            &[],
-                                            None,
-                                            ctx.get_orbital_config_for_trait(
-                                                &alias,
-                                                &name,
-                                                ref_id.as_deref(),
-                                            )
-                                            .as_ref(),
-                                            alias_schema_configs.get(&alias),
-                                            None,
-                                            None,
-                                            Some(&overridable),
+                                            &ForwardRungs {
+                                                upstream_orbital_config: ctx
+                                                    .get_orbital_config_for_trait(
+                                                        &alias,
+                                                        &name,
+                                                        ref_id.as_deref(),
+                                                    )
+                                                    .as_ref(),
+                                                upstream_schema_config: alias_schema_configs.get(&alias),
+                                                keep: Some(&overridable),
+                                                ..Default::default()
+                                            },
                                         ) {
                                             body_touched = true;
                                             let cfg = trait_def.config.get_or_insert_with(
@@ -1892,14 +1840,12 @@ pub(crate) fn inline_traits(
             });
             let outcome = apply_overrides_to_trait(
                 &mut sibling_def,
-                sibling_rebind.as_ref(),
-                entity_ids,
-                forwarded_config.as_ref(),
-                None,
-                None,
-                None,
-                ctx.defer_config_subst,
-                None,
+                &Overrides {
+                    linked_entity: sibling_rebind.as_ref(),
+                    config: forwarded_config.as_ref(),
+                    defer_config_subst: ctx.defer_config_subst,
+                    ..Overrides::new(entity_ids)
+                },
             )?;
             recorder.extend(outcome.provenance);
             ctx.gated_os_uses.borrow_mut().absorb(outcome.gated_os_uses);
@@ -2539,14 +2485,7 @@ mod entity_id_reader_tests {
         )]);
         apply_overrides_to_trait(
             &mut td,
-            Some(&"Cart".to_string()),
-            &entity_ids,
-            None,
-            None,
-            None,
-            None,
-            false,
-            None,
+            &Overrides { linked_entity: Some(&"Cart".to_string()), ..Overrides::new(&entity_ids) },
         )
         .expect("overrides apply");
 
@@ -2598,14 +2537,7 @@ mod entity_id_reader_tests {
         )]);
         apply_overrides_to_trait(
             &mut td,
-            Some(&"Cart".to_string()),
-            &entity_ids,
-            None,
-            None,
-            None,
-            None,
-            false,
-            None,
+            &Overrides { linked_entity: Some(&"Cart".to_string()), ..Overrides::new(&entity_ids) },
         )
         .expect("overrides apply");
 
@@ -2643,14 +2575,7 @@ mod entity_id_reader_tests {
         )]);
         apply_overrides_to_trait(
             &mut td,
-            Some(&"Item".to_string()),
-            &entity_ids_1,
-            None,
-            None,
-            None,
-            None,
-            false,
-            None,
+            &Overrides { linked_entity: Some(&"Item".to_string()), ..Overrides::new(&entity_ids_1) },
         )
         .expect("overrides apply");
         let json_after_first = effect_json(&td);
@@ -2667,14 +2592,7 @@ mod entity_id_reader_tests {
         )]);
         apply_overrides_to_trait(
             &mut td,
-            Some(&"Cart".to_string()),
-            &entity_ids_2,
-            None,
-            None,
-            None,
-            None,
-            false,
-            None,
+            &Overrides { linked_entity: Some(&"Cart".to_string()), ..Overrides::new(&entity_ids_2) },
         )
         .expect("overrides apply");
 
@@ -2743,14 +2661,8 @@ mod entity_id_reader_tests {
         ]);
         apply_overrides_to_trait(
             &mut td,
-            Some(&"WikiPage".to_string()), // no-op: already WikiPage
-            &entity_ids,
-            None,
-            None,
-            None,
-            None,
-            false,
-            None,
+            // no-op: already WikiPage
+            &Overrides { linked_entity: Some(&"WikiPage".to_string()), ..Overrides::new(&entity_ids) },
         )
         .expect("overrides apply");
 
@@ -2819,14 +2731,8 @@ mod entity_id_reader_tests {
         ]);
         apply_overrides_to_trait(
             &mut td,
-            Some(&"WikiAttachment".to_string()), // no-op: already WikiAttachment
-            &entity_ids,
-            None,
-            None,
-            None,
-            None,
-            false,
-            None,
+            // no-op: already WikiAttachment
+            &Overrides { linked_entity: Some(&"WikiAttachment".to_string()), ..Overrides::new(&entity_ids) },
         )
         .expect("overrides apply");
 
@@ -2869,14 +2775,7 @@ mod entity_id_reader_tests {
         )]);
         apply_overrides_to_trait(
             &mut td,
-            Some(&"Widget".to_string()),
-            &entity_ids,
-            None,
-            None,
-            None,
-            None,
-            false,
-            None,
+            &Overrides { linked_entity: Some(&"Widget".to_string()), ..Overrides::new(&entity_ids) },
         )
         .expect("overrides apply");
 
@@ -2945,7 +2844,7 @@ mod forwarded_sibling_config_tests {
             vec![&stack5, &stack8, &feed];
 
         let resolved =
-            forwarded_sibling_config_from(sibling.config.as_ref(), &chain, None, None, None, None)
+            forwarded_sibling_config_from(sibling.config.as_ref(), &ForwardRungs { embedder_chain: &chain, ..Default::default() })
                 .expect("content must resolve");
         assert_eq!(
             resolved.get("content").and_then(|f| f.default.as_ref()),
@@ -2969,7 +2868,7 @@ mod forwarded_sibling_config_tests {
             vec![&stack8, &feed];
 
         let resolved =
-            forwarded_sibling_config_from(sibling.config.as_ref(), &chain, None, None, None, None)
+            forwarded_sibling_config_from(sibling.config.as_ref(), &ForwardRungs { embedder_chain: &chain, ..Default::default() })
                 .expect("title must resolve via the switched key");
         assert_eq!(
             resolved.get("title").and_then(|f| f.default.as_ref()),
@@ -2992,7 +2891,7 @@ mod forwarded_sibling_config_tests {
             vec![&stack, &feed];
 
         let resolved =
-            forwarded_sibling_config_from(sibling.config.as_ref(), &chain, None, None, None, None)
+            forwarded_sibling_config_from(sibling.config.as_ref(), &ForwardRungs { embedder_chain: &chain, ..Default::default() })
                 .expect("title must resolve past the self-forward rung");
         assert_eq!(
             resolved.get("title").and_then(|f| f.default.as_ref()),
@@ -3056,11 +2955,7 @@ mod forwarded_sibling_config_tests {
 
         let resolved = forwarded_sibling_config_from(
             sibling.config.as_ref(),
-            &[],
-            Some(&orbital_config),
-            None,
-            None,
-            None,
+            &ForwardRungs { orbital_config: Some(&orbital_config), ..Default::default() },
         )
         .expect("label must resolve against the orbital's own config rung");
         assert_eq!(
@@ -3082,11 +2977,11 @@ mod forwarded_sibling_config_tests {
         let schema_config = config_map(&[("title", serde_json::json!("App Widgets"))]);
         let resolved_via_app = forwarded_sibling_config_from(
             sibling.config.as_ref(),
-            &[],
-            Some(&empty_orbital_config),
-            None,
-            None,
-            Some(&schema_config),
+            &ForwardRungs {
+                orbital_config: Some(&empty_orbital_config),
+                schema_config: Some(&schema_config),
+                ..Default::default()
+            },
         )
         .expect("label must fall through to the app-level schema config rung");
         assert_eq!(
@@ -3113,11 +3008,7 @@ mod forwarded_sibling_config_tests {
         let schema_config = config_map(&[("weeklyWinTarget", serde_json::json!(2))]);
         let resolved = forwarded_sibling_config_from(
             stats.config.as_ref(),
-            &[],
-            None,
-            None,
-            None,
-            Some(&schema_config),
+            &ForwardRungs { schema_config: Some(&schema_config), ..Default::default() },
         )
         .expect("the nested token must resolve against the app rung");
         let metrics = resolved.get("metrics").expect("metrics resolved");
@@ -3156,11 +3047,7 @@ mod forwarded_sibling_config_tests {
         let schema_config = config_map(&[("title", serde_json::json!("App title"))]);
         let resolved = forwarded_sibling_config_from(
             stats.config.as_ref(),
-            &[],
-            None,
-            None,
-            None,
-            Some(&schema_config),
+            &ForwardRungs { schema_config: Some(&schema_config), ..Default::default() },
         );
         assert!(
             resolved.as_ref().and_then(|r| r.get("body")).is_none(),
@@ -3182,11 +3069,7 @@ mod forwarded_sibling_config_tests {
         let schema_config = config_map(&[("limits", serde_json::json!({ "max": 5 }))]);
         let resolved = forwarded_sibling_config_from(
             stats.config.as_ref(),
-            &[],
-            None,
-            None,
-            None,
-            Some(&schema_config),
+            &ForwardRungs { schema_config: Some(&schema_config), ..Default::default() },
         );
         assert!(
             resolved.as_ref().and_then(|r| r.get("metrics")).is_none(),
@@ -3262,14 +3145,7 @@ mod unbound_trait_knob_override_tests {
         let config = <orbital_core_base::collections::IndexMap<_, _>>::from_iter([("who".to_string(), over)]);
         apply_overrides_to_trait(
             &mut td,
-            None,
-            &orbital_core_base::collections::IndexMap::default(),
-            Some(&config),
-            None,
-            None,
-            None,
-            false,
-            None,
+            &Overrides { config: Some(&config), ..Overrides::new(&orbital_core_base::collections::IndexMap::default()) },
         )
         .expect("overrides apply");
         td.config.expect("config kept").swap_remove("who").expect("knob kept")
@@ -3315,14 +3191,7 @@ mod unbound_trait_knob_override_tests {
         ]);
         apply_overrides_to_trait(
             &mut td,
-            None,
-            &entity_ids,
-            Some(&overrides),
-            None,
-            None,
-            None,
-            false,
-            None,
+            &Overrides { config: Some(&overrides), ..Overrides::new(&entity_ids) },
         )
         .expect("overrides apply");
         let refs = td.entity_ref_ids.as_ref().expect("side-map survives");
@@ -3348,14 +3217,7 @@ mod unbound_trait_knob_override_tests {
         )]);
         apply_overrides_to_trait(
             &mut td,
-            None,
-            &entity_ids,
-            None,
-            None,
-            None,
-            None,
-            false,
-            None,
+            &Overrides::new(&entity_ids),
         )
         .expect("overrides apply");
         assert_eq!(
@@ -3369,14 +3231,7 @@ mod unbound_trait_knob_override_tests {
         )]);
         apply_overrides_to_trait(
             &mut unknown,
-            None,
-            &entity_ids,
-            Some(&overrides),
-            None,
-            None,
-            None,
-            false,
-            None,
+            &Overrides { config: Some(&overrides), ..Overrides::new(&entity_ids) },
         )
         .expect("overrides apply");
         assert!(unknown
@@ -3406,14 +3261,7 @@ mod unbound_trait_knob_override_tests {
         )]);
         apply_overrides_to_trait(
             &mut td,
-            None,
-            &orbital_core_base::collections::IndexMap::default(),
-            Some(&overrides),
-            None,
-            None,
-            None,
-            false,
-            None,
+            &Overrides { config: Some(&overrides), ..Overrides::new(&orbital_core_base::collections::IndexMap::default()) },
         )
         .expect("overrides apply");
 
@@ -3445,14 +3293,7 @@ mod unbound_trait_knob_override_tests {
         )]);
         apply_overrides_to_trait(
             &mut td,
-            None,
-            &orbital_core_base::collections::IndexMap::default(),
-            Some(&overrides),
-            None,
-            None,
-            None,
-            false,
-            None,
+            &Overrides { config: Some(&overrides), ..Overrides::new(&orbital_core_base::collections::IndexMap::default()) },
         )
         .expect("overrides apply");
 
@@ -3505,14 +3346,11 @@ mod unbound_trait_knob_override_tests {
         let overrides = wiring(wired, "@config.source");
         apply_overrides_to_trait(
             &mut td,
-            None,
-            &orbital_core_base::collections::IndexMap::default(),
-            Some(&overrides),
-            None,
-            None,
-            None,
-            false,
-            types,
+            &Overrides {
+                config: Some(&overrides),
+                declared_types: types,
+                ..Overrides::new(&orbital_core_base::collections::IndexMap::default())
+            },
         )
         .map(|_| td)
         .map_err(InlineError::from)
@@ -3578,14 +3416,7 @@ mod unbound_trait_knob_override_tests {
         });
         apply_overrides_to_trait(
             &mut td,
-            None,
-            &orbital_core_base::collections::IndexMap::default(),
-            site.as_ref(),
-            None,
-            None,
-            None,
-            false,
-            None,
+            &Overrides { config: site.as_ref(), ..Overrides::new(&orbital_core_base::collections::IndexMap::default()) },
         )
         .expect("folds");
         serde_json::to_string(&td.state_machine).expect("machine")
@@ -3700,14 +3531,11 @@ mod per_use_cached_work_tests {
     fn rebind(td: &mut TraitDefinition) {
         apply_overrides_to_trait(
             td,
-            Some(&"Other".to_string()),
-            &orbital_core_base::collections::IndexMap::default(),
-            None,
-            None,
-            None,
-            None,
-            true,
-            None,
+            &Overrides {
+                linked_entity: Some(&"Other".to_string()),
+                defer_config_subst: true,
+                ..Overrides::new(&orbital_core_base::collections::IndexMap::default())
+            },
         )
         .expect("applies");
     }
@@ -3737,10 +3565,10 @@ mod per_use_cached_work_tests {
         TraitReference::Reference {
             reference: Some(format!("Up.traits.{source}")),
             ref_id: None,
-            binding: TraitBinding {
+            binding: Box::new(TraitBinding {
                 name: Some(name.to_string()),
                 ..Default::default()
-            },
+            }),
         }
     }
 
@@ -3768,9 +3596,7 @@ mod per_use_cached_work_tests {
             "<test>",
             &orbital_core_base::collections::IndexMap::default(),
             &mut Vec::new(),
-            None,
-            None,
-            &orbital_core_base::collections::IndexMap::default(),
+            ConfigScopes { orbital_config: None, schema_config: None, alias_schema_configs: &orbital_core_base::collections::IndexMap::default() },
         )
         .expect("inlines");
         assert_eq!(

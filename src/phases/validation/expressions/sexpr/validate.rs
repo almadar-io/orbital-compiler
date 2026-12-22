@@ -20,7 +20,7 @@ pub fn validate_all_sexprs(schema: &OrbitalSchema, ctx: &mut ValidationContext) 
     // Validate in orbital inline traits
     // Note: Traits are now only defined inline within orbitals, not at schema level.
     for (trait_def, path) in super::super::inline_traits(schema) {
-        let result = validate_trait_sexprs(&trait_def, &path, &ctx.entity_names);
+        let result = validate_trait_sexprs(&trait_def, &path);
         ctx.merge(result);
     }
 
@@ -28,7 +28,6 @@ pub fn validate_all_sexprs(schema: &OrbitalSchema, ctx: &mut ValidationContext) 
     // but were not covered by the trait walk above. Validate them uniformly so a
     // bad operator/arity/binding in a default or derived expression is caught at
     // the same place as transition effects (Phase 1.2 uniform SExpr coverage).
-    let entity_names = ctx.entity_names.clone();
     for (oi, orbital) in schema.orbitals.iter().enumerate() {
         let fields = match &orbital.entity {
             EntityRef::Inline(ed) => Some(&*ed.fields),
@@ -38,8 +37,7 @@ pub fn validate_all_sexprs(schema: &OrbitalSchema, ctx: &mut ValidationContext) 
         if let Some(fields) = fields {
             let base = format!("orbitals[{}].entity.fields", oi);
             for (fi, f) in fields.iter().enumerate() {
-                let r =
-                    validate_field_default_sexprs(f, &format!("{}[{}]", base, fi), &entity_names);
+                let r = validate_field_default_sexprs(f, &format!("{}[{}]", base, fi));
                 ctx.merge(r);
             }
         }
@@ -54,7 +52,6 @@ pub fn validate_all_sexprs(schema: &OrbitalSchema, ctx: &mut ValidationContext) 
 fn validate_field_default_sexprs(
     f: &FieldDefinition,
     path: &str,
-    known_entities: &HashSet<String>,
 ) -> ValidationResult {
     let mut result = ValidationResult::new();
     if let Some(def) = &f.default {
@@ -62,14 +59,12 @@ fn validate_field_default_sexprs(
             def,
             &format!("{}.default", path),
             SExprContext::Effect,
-            known_entities,
         ));
     }
     if let Some(items) = &f.items {
         result.merge(validate_field_default_sexprs(
             items,
             &format!("{}.items", path),
-            known_entities,
         ));
     }
     if let Some(props) = &f.properties {
@@ -77,7 +72,6 @@ fn validate_field_default_sexprs(
             result.merge(validate_field_default_sexprs(
                 p,
                 &format!("{}.properties.{}", path, k),
-                known_entities,
             ));
         }
     }
@@ -88,7 +82,6 @@ fn validate_field_default_sexprs(
 pub fn validate_trait_sexprs(
     trait_def: &TraitDefinition,
     path: &str,
-    known_entities: &HashSet<String>,
 ) -> ValidationResult {
     let mut result = ValidationResult::new();
 
@@ -102,7 +95,6 @@ pub fn validate_trait_sexprs(
                 guard,
                 &format!("{}.guard", trans_path),
                 SExprContext::Guard,
-                known_entities,
             );
             result.merge(guard_result);
         }
@@ -114,7 +106,6 @@ pub fn validate_trait_sexprs(
                     effect,
                     &format!("{}.effects[{}]", trans_path, j),
                     SExprContext::Effect,
-                    known_entities,
                 );
                 result.merge(effect_result);
             }
@@ -129,7 +120,6 @@ pub fn validate_trait_sexprs(
                     effect,
                     &format!("{}.ticks[{}].effects[{}]", path, i, j),
                     SExprContext::TickEffect,
-                    known_entities,
                 );
                 result.merge(effect_result);
             }
@@ -144,7 +134,6 @@ pub fn validate_trait_sexprs(
                 holds,
                 &p,
                 SExprContext::Guard,
-                known_entities,
             ));
         }
     }
@@ -155,7 +144,6 @@ pub fn validate_trait_sexprs(
                 ensures,
                 &p,
                 SExprContext::Guard,
-                known_entities,
             ));
         }
     }
@@ -184,9 +172,8 @@ pub fn validate_sexpr(
     expr: &SExpression,
     path: &str,
     context: SExprContext,
-    known_entities: &HashSet<String>,
 ) -> ValidationResult {
-    validate_sexpr_with_locals(expr, path, context, known_entities, &HashSet::new())
+    validate_sexpr_with_locals(expr, path, context, &HashSet::new())
 }
 
 /// The finding for a `let` binding or `fn` parameter named after a binding root.
@@ -209,7 +196,6 @@ pub(crate) fn validate_sexpr_with_locals(
     expr: &SExpression,
     path: &str,
     context: SExprContext,
-    known_entities: &HashSet<String>,
     lambda_locals: &HashSet<String>,
 ) -> ValidationResult {
     let mut result = ValidationResult::new();
@@ -279,7 +265,6 @@ pub(crate) fn validate_sexpr_with_locals(
                             &arr[2],
                             &format!("{}[2]", path),
                             context,
-                            known_entities,
                             &extended_locals,
                         ));
                         return result;
@@ -301,7 +286,6 @@ pub(crate) fn validate_sexpr_with_locals(
                                                 &pair[1],
                                                 &format!("{}[1][{}][1]", path, bi),
                                                 context,
-                                                known_entities,
                                                 &extended_locals,
                                             ));
                                         }
@@ -317,7 +301,7 @@ pub(crate) fn validate_sexpr_with_locals(
                                 // names first (permissive). lolo lowers `let` to the
                                 // ordered array form above.
                                 for name in bindings.keys() {
-                                    result.add_errors(shadowed_binding_root(&name.to_string(), &format!("{}[1].{}", path, name)));
+                                    result.add_errors(shadowed_binding_root(name.as_ref(), &format!("{}[1].{}", path, name)));
                                     extended_locals.insert(name.to_string());
                                 }
                                 for (name, value_expr) in bindings.iter() {
@@ -325,7 +309,6 @@ pub(crate) fn validate_sexpr_with_locals(
                                         value_expr,
                                         &format!("{}[1].{}", path, name),
                                         context,
-                                        known_entities,
                                         &extended_locals,
                                     ));
                                 }
@@ -336,7 +319,6 @@ pub(crate) fn validate_sexpr_with_locals(
                             &arr[2],
                             &format!("{}[2]", path),
                             context,
-                            known_entities,
                             &extended_locals,
                         ));
                         return result;
@@ -389,7 +371,7 @@ pub(crate) fn validate_sexpr_with_locals(
                                     ),
                                 )
                                 .with_suggestion(
-                                    infix_in_args_suggestion(operator, &arr[1..], bound)
+                                    infix_in_args_suggestion(operator, &arr[1..])
                                         .unwrap_or_else(|| format!(
                                             "Remove the extra argument(s) — '{operator}' takes at most {bound}"
                                         )),
@@ -443,7 +425,6 @@ pub(crate) fn validate_sexpr_with_locals(
                             arg,
                             &format!("{}[{}]", path, i + 1),
                             context,
-                            known_entities,
                             lambda_locals,
                         );
                         result.merge(arg_result);
@@ -458,7 +439,6 @@ pub(crate) fn validate_sexpr_with_locals(
                             item,
                             &format!("{}[{}]", path, i),
                             context,
-                            known_entities,
                             lambda_locals,
                         );
                         result.merge(item_result);
@@ -473,7 +453,6 @@ pub(crate) fn validate_sexpr_with_locals(
                     value,
                     &format!("{}.{}", path, key),
                     context,
-                    known_entities,
                     lambda_locals,
                 );
                 result.merge(value_result);
@@ -486,7 +465,6 @@ pub(crate) fn validate_sexpr_with_locals(
                     item,
                     &format!("{}[{}]", path, i),
                     context,
-                    known_entities,
                     lambda_locals,
                 );
                 result.merge(item_result);
@@ -532,7 +510,7 @@ pub(crate) fn render_sexpr_brief(expr: &SExpression) -> String {
 /// pieces. Only consulted once the call has ALREADY failed max-arity (the
 /// call is wrong regardless; this only guesses the intent), and never for a
 /// token in first position (the rewrite needs a non-empty left side).
-fn infix_in_args_suggestion(operator: &str, args: &[SExpression], _max: usize) -> Option<String> {
+fn infix_in_args_suggestion(operator: &str, args: &[SExpression]) -> Option<String> {
     const INFIX_TOKENS: [&str; 12] = [
         ">", "<", ">=", "<=", "=", "==", "!=", "+", "-", "*", "/", "%",
     ];
@@ -567,7 +545,7 @@ mod tests {
             .unwrap()
         };
         let codes = |t: &TraitDefinition| -> Vec<ErrorCode> {
-            validate_trait_sexprs(t, "t", &HashSet::new())
+            validate_trait_sexprs(t, "t")
                 .errors
                 .into_iter()
                 .map(|e| e.code)
@@ -593,7 +571,7 @@ mod tests {
     fn g_orb_434_a_let_or_fn_named_after_a_binding_root_is_refused() {
         let codes = |expr: serde_json::Value| -> Vec<ErrorCode> {
             let expr: SExpression = from_json_value(&expr).unwrap();
-            validate_sexpr(&expr, "p", SExprContext::Effect, &HashSet::new())
+            validate_sexpr(&expr, "p", SExprContext::Effect)
                 .errors
                 .into_iter()
                 .map(|e| e.code)
@@ -617,7 +595,7 @@ mod tests {
             SExpression::String(("active".to_string()).into()),
         ].into());
 
-        let result = validate_sexpr(&guard, "test", SExprContext::Guard, &HashSet::new());
+        let result = validate_sexpr(&guard, "test", SExprContext::Guard);
         assert!(result.is_valid(), "Errors: {:?}", result.errors);
     }
 
@@ -629,7 +607,7 @@ mod tests {
             SExpression::String(("active".to_string()).into()),
         ].into());
 
-        let result = validate_sexpr(&guard, "test", SExprContext::Guard, &HashSet::new());
+        let result = validate_sexpr(&guard, "test", SExprContext::Guard);
         assert!(!result.is_valid());
         assert!(result
             .errors
@@ -646,7 +624,7 @@ mod tests {
             SExpression::Bool(false),
         ].into());
 
-        let result = validate_sexpr(&expr, "test", SExprContext::Guard, &HashSet::new());
+        let result = validate_sexpr(&expr, "test", SExprContext::Guard);
         assert!(!result.is_valid());
         assert!(result
             .errors
@@ -678,7 +656,7 @@ mod tests {
             reduce_lambda(),
             SExpression::Number(0.0),
         ].into());
-        let result = validate_sexpr(&expr, "test", SExprContext::Guard, &HashSet::new());
+        let result = validate_sexpr(&expr, "test", SExprContext::Guard);
         assert!(result
             .errors
             .iter()
@@ -693,7 +671,7 @@ mod tests {
             SExpression::Number(0.0),
             reduce_lambda(),
         ].into());
-        let result = validate_sexpr(&expr, "test", SExprContext::Guard, &HashSet::new());
+        let result = validate_sexpr(&expr, "test", SExprContext::Guard);
         assert!(
             !result
                 .errors
@@ -718,7 +696,7 @@ mod tests {
                 SExpression::String(("@item".to_string()).into()),
             ].into()),
         ].into());
-        let result = validate_sexpr(&expr, "test", SExprContext::Guard, &HashSet::new());
+        let result = validate_sexpr(&expr, "test", SExprContext::Guard);
         assert!(
             !result
                 .errors
@@ -736,7 +714,7 @@ mod tests {
             reduce_lambda(),
             SExpression::String(("@entity.items".to_string()).into()),
         ].into());
-        let result = validate_sexpr(&expr, "test", SExprContext::Guard, &HashSet::new());
+        let result = validate_sexpr(&expr, "test", SExprContext::Guard);
         assert!(result
             .errors
             .iter()
@@ -757,7 +735,7 @@ mod tests {
             SExpression::Number(0.0),
         ].into());
 
-        let result = validate_sexpr(&expr, "test", SExprContext::Effect, &HashSet::new());
+        let result = validate_sexpr(&expr, "test", SExprContext::Effect);
         let err = result
             .errors
             .iter()
@@ -781,7 +759,7 @@ mod tests {
     fn an_effects_trailing_options_record_is_no_operand_and_value_operands_still_count() {
         let call = |json: &str| {
             let expr: SExpression = orbital_core_base::json_value::from_json_str(json).unwrap();
-            validate_sexpr(&expr, "test", SExprContext::Effect, &HashSet::new())
+            validate_sexpr(&expr, "test", SExprContext::Effect)
                 .errors
                 .iter()
                 .any(|e| e.code == ErrorCode::SExprArityMismatch)
@@ -798,7 +776,7 @@ mod tests {
             SExpression::Bool(false),
         ].into());
 
-        let result = validate_sexpr(&expr, "test", SExprContext::Guard, &HashSet::new());
+        let result = validate_sexpr(&expr, "test", SExprContext::Guard);
         let err = result
             .errors
             .iter()
@@ -815,9 +793,7 @@ mod tests {
     #[test]
     fn test_valid_entity_binding() {
         let expr = SExpression::String(("@Task.title".to_string()).into());
-
-        let known_entities: HashSet<String> = ["Task".to_string()].into_iter().collect();
-        let result = validate_sexpr(&expr, "test", SExprContext::Effect, &known_entities);
+        let result = validate_sexpr(&expr, "test", SExprContext::Effect);
         assert!(result.is_valid());
     }
 
@@ -831,7 +807,7 @@ mod tests {
             SExpression::Number(1.0),
         ].into());
 
-        let result = validate_sexpr(&expr, "test", SExprContext::Effect, &HashSet::new());
+        let result = validate_sexpr(&expr, "test", SExprContext::Effect);
         assert!(result.is_valid(), "Errors: {:?}", result.errors);
     }
 
@@ -844,7 +820,7 @@ mod tests {
             // Missing second argument
         ].into());
 
-        let result = validate_sexpr(&expr, "test", SExprContext::Effect, &HashSet::new());
+        let result = validate_sexpr(&expr, "test", SExprContext::Effect);
         assert!(!result.is_valid());
         assert!(result
             .errors

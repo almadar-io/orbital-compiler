@@ -33,11 +33,6 @@ impl TraitLinks {
         Self::with_siblings(td, trait_use(td).trait_refs)
     }
 
-    /// [`TraitLinks::of`] for a trait allocation: the siblings come from the shared `TraitUse`.
-    pub(crate) fn of_shared(td: &Arc<TraitDefinition>) -> Self {
-        Self::with_siblings(td, TraitUse::shared(td).trait_refs.clone())
-    }
-
     pub(crate) fn with_siblings(td: &TraitDefinition, siblings: Vec<String>) -> Self {
         let mut events = BTreeSet::new();
         if let Some(mut config) = td.config.clone() {

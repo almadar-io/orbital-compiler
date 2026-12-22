@@ -54,7 +54,7 @@ pub(crate) fn kernel_linker(engine: &wasmi::Engine, calls: Vec<IslandCall>, mete
             let call = calls.get(usize::try_from(index).ok()?)?;
             let memory = caller.get_export("memory")?.into_memory()?;
             let alloc = caller.get_export("alloc")?.into_func()?.typed::<i32, i32>(&caller).ok()?;
-            let value = orbital_core_eval::evaluator::islands::call_value(memory.data(&caller), call, args as u32, meter.as_ref())?;
+            let value = orbital_core_eval::evaluator::islands::call_value(memory.data(&caller), call, args as u32, meter.as_ref())?.ok()?;
             let (origin, bytes) = orbital_core_eval::evaluator::islands::answer_bytes(&value, call, &mut |size| {
                 alloc.call(&mut caller, size as i32).ok().map(|at| at as u32)
             })?;

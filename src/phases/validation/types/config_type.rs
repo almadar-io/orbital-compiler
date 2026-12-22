@@ -709,15 +709,8 @@ pub fn validate_all_config_types(schema: &OrbitalSchema, ctx: &mut ValidationCon
                         }
                     }
                 }
-                TraitReference::Reference {
-                    binding:
-                        orbital_core_base::schema::TraitBinding {
-                            config: Some(config),
-                            ..
-                        },
-                    ..
-                } => {
-                    for (field_name, cf) in config.iter() {
+                TraitReference::Reference { binding, .. } => {
+                    for (field_name, cf) in binding.config.iter().flatten() {
                         let field_path = format!("{}.config({})", path_prefix, field_name);
                         // When the call-site entry is a full annotated declaration
                         // (not a plain wiring), validate its structural
@@ -746,7 +739,6 @@ pub fn validate_all_config_types(schema: &OrbitalSchema, ctx: &mut ValidationCon
                         let _ = (field_name, field_path);
                     }
                 }
-                TraitReference::Reference { .. } => {}
             }
         }
     }
@@ -1069,11 +1061,11 @@ fn check_field_ref_knob(
             item.and_then(|i| i.items.as_deref()),
         )
     } else {
-        ((
+        (
             field.record.as_deref(),
             field.properties.as_deref(),
             field.items.as_deref(),
-        )).into()
+        )
     };
     result.merge(check_field_ref_names(knob, named, record, properties, element, bctx));
     result
@@ -1536,7 +1528,7 @@ fn check_config_default_shape(
                 values: None,
                 relation: None,
                 items: None,
-                properties: Some((props.clone()).into()),
+                properties: Some(props.clone()),
                 intrinsic: None,
                 description: None,
                 synonyms: None,
@@ -1552,7 +1544,7 @@ fn check_config_default_shape(
                 if map.get(key).is_none() && is_record && prop_schema.required.unwrap_or(false) {
                     probe.add_error(ValidationError::error(
                         ErrorCode::TraitConfigShapeMismatch,
-                        &format!("{}.{}", path, key),
+                        format!("{}.{}", path, key),
                         format!("required field '{}' missing on object literal", key),
                     ));
                 }
@@ -1761,7 +1753,7 @@ fn undeclared_map_value_keys(value_schema: &FieldDefinition, entry: &SExpression
     declared.sort_unstable();
     for key in unknown {
         result.add_error(
-            ValidationError::error(ErrorCode::TraitConfigShapeMismatch, &format!("{path}.{key}"), format!("'{key}' is not a field of this record"))
+            ValidationError::error(ErrorCode::TraitConfigShapeMismatch, format!("{path}.{key}"), format!("'{key}' is not a field of this record"))
                 .with_suggestion(format!("the record declares: {}", declared.join(", ")))
                 .with_valid_values(declared.iter().map(|d| d.to_string()).collect()),
         );
@@ -1876,7 +1868,7 @@ pub(crate) fn check_field_def_shape(
                         for key in unknown {
                             result.add_error(ValidationError::error(
                                 ErrorCode::TraitConfigShapeMismatch,
-                                &format!("{path}.{key}"),
+                                format!("{path}.{key}"),
                                 format!(
                                     "'{}' is not a field of union variant '{}' — the variant's own tag selected it, so this key belongs to a different variant or to none",
                                     key,
@@ -2203,7 +2195,7 @@ pub(crate) fn check_field_def_shape(
                                 result.add_error(
                                     ValidationError::error(
                                         ErrorCode::TraitConfigShapeMismatch,
-                                        &format!("{path}[{i}]"),
+                                        format!("{path}[{i}]"),
                                         format!(
                                             "expected a relation id string, got {}",
                                             sexpr_kind(item)

@@ -1,33 +1,11 @@
-//! Emit declaration collection + effect dispatch.
+//! Effect dispatch and nesting.
 
-use super::super::{ErrorCode, PageInitPayload, ValidationError, ValidationResult};
+use super::super::{ErrorCode, ValidationError, ValidationResult};
 use super::{
-    effect_operators, validate_set_return_type, validate_set_value_type, DeclaredEmit, EntityFieldMeta,
+    effect_operators, validate_set_return_type, validate_set_value_type, EntityFieldMeta, ExprReturnCtx,
 };
-use crate::embedded::ServiceRegistryData;
-use orbital_core_base::schema::{EntityDefinition, OrbitalSchema, SExpression, TraitDefinition};
-use std::collections::{HashMap, HashSet};
-
-/// Collect all declared emits from a trait definition
-pub(crate) fn collect_declared_emits(trait_def: &TraitDefinition) -> Vec<DeclaredEmit> {
-    let mut declared = Vec::new();
-
-    if let Some(emits) = &trait_def.emits {
-        for emit in emits {
-            let payload_fields: Vec<String> = emit
-                .payload_schema
-                .as_ref()
-                .map(|fields| fields.iter().map(|f| f.name.clone()).collect())
-                .unwrap_or_default();
-
-            declared.push(DeclaredEmit {
-                payload_fields,
-            });
-        }
-    }
-
-    declared
-}
+use orbital_core_base::schema::{EntityDefinition, OrbitalSchema, SExpression};
+use std::collections::HashMap;
 
 /// Generic constraint: when the operator's canonical metadata declares
 /// `requiresEmitSuccess: true`, the effect call site MUST carry a trailing
@@ -103,35 +81,14 @@ pub(crate) fn validate_required_emit_success(
 }
 
 #[cfg(test)]
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn validate_effect(
-    effect: &SExpression,
-    path: &str,
-    known_entities: &HashSet<String>,
-    entity_definitions: &HashMap<String, EntityDefinition>,
-    known_services: &HashSet<String>,
-    page_init_payloads: &HashMap<String, PageInitPayload>,
-    service_registry: &ServiceRegistryData,
-    declared_emits: Option<&[DeclaredEmit]>,
-    entity_field_types: &HashMap<String, EntityFieldMeta>,
-    payload_field_types: &HashMap<String, String>,
-) -> ValidationResult {
-    validate_effect_in(
-        effect,
-        path,
-        known_entities,
-        entity_definitions,
-        known_services,
-        page_init_payloads,
-        service_registry,
-        declared_emits,
-        entity_field_types,
-        payload_field_types,
-        &HashMap::new(),
-        None,
-        None,
-        None,
-    )
+pub(crate) fn validate_effect(effect: &SExpression, path: &str) -> ValidationResult {
+    let ctx = ExprReturnCtx {
+        entity: &HashMap::new(),
+        payload: &HashMap::new(),
+        types: None,
+        schema: None,
+    };
+    validate_effect_in(effect, path, &HashMap::new(), &HashMap::new(), &ctx, None)
 }
 
 /// The effects a sequencing form (`do`, `if`, `when`, `let`) runs directly, each with its path: `<path>.do[i]`,
@@ -349,7 +306,7 @@ pub(crate) fn scope_let_locals(
                 if let (Some(SExpression::String(name)), Some(bound), Some(scope)) =
                     (pair.first(), pair.get(1), scoped.as_mut())
                 {
-                    let ctx = super::set::ExprReturnCtx {
+                    let ctx = ExprReturnCtx {
                         entity: entity_field_types,
                         payload: payload_field_types,
                         types: Some(&*scope),
@@ -388,21 +345,12 @@ pub(crate) fn scope_let_locals(
 /// exactly like a top-level one, at `<path>.do[i]` / `.then` / `.else` / `.body[i]`. A branch written as a
 /// list of effects (`[[effect…]]`) adds `[k]`. Conditions and `let` values are value positions: they only get
 /// the nested call-service walk.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn validate_effect_in(
     effect: &SExpression,
     path: &str,
-    known_entities: &HashSet<String>,
     entity_definitions: &HashMap<String, EntityDefinition>,
-    known_services: &HashSet<String>,
-    page_init_payloads: &HashMap<String, PageInitPayload>,
-    service_registry: &ServiceRegistryData,
-    declared_emits: Option<&[DeclaredEmit]>,
-    entity_field_types: &HashMap<String, EntityFieldMeta>,
-    payload_field_types: &HashMap<String, String>,
     payload_shapes: &HashMap<String, orbital_core_base::ir::OirType>,
-    schema: Option<&OrbitalSchema>,
-    types: Option<&super::set::BindingTypes>,
+    ctx: &ExprReturnCtx<'_>,
     condition: Option<&SExpression>,
 ) -> ValidationResult {
     let mut result = ValidationResult::new();
@@ -416,46 +364,36 @@ pub(crate) fn validate_effect_in(
             effect,
             path,
             entity_definitions,
-            entity_field_types,
-            payload_field_types,
             payload_shapes,
-            schema,
-            types,
+            ctx,
             condition,
         ));
         return result;
     };
 
-    let mut scoped = None;
-    match head {
-        "let" => {
-            scoped = scope_let_locals(
-                arr,
-                types,
-                entity_field_types,
-                payload_field_types,
-                schema,
-                condition,
-                &mut |_| {},
-            );
-        }
-        _ => {}
-    }
+    let scoped = if head == "let" {
+        scope_let_locals(
+            arr,
+            ctx.types,
+            ctx.entity,
+            ctx.payload,
+            ctx.schema,
+            condition,
+            &mut |_| {},
+        )
+    } else {
+        None
+    };
     for (member, at, under) in nested_effects(effect, path, condition) {
         result.merge(validate_effect_in(
             member,
             &at,
-            known_entities,
             entity_definitions,
-            known_services,
-            page_init_payloads,
-            service_registry,
-            declared_emits,
-            entity_field_types,
-            payload_field_types,
             payload_shapes,
-            schema,
-            scoped.as_ref().or(types),
+            &ExprReturnCtx {
+                types: scoped.as_ref().or(ctx.types),
+                ..*ctx
+            },
             under.as_ref(),
         ));
     }
@@ -463,19 +401,14 @@ pub(crate) fn validate_effect_in(
 }
 
 /// Validate a single non-control-flow effect
-#[allow(clippy::too_many_arguments)]
 fn validate_leaf_effect(
     effect: &SExpression,
     path: &str,
     entity_definitions: &HashMap<String, EntityDefinition>,
-    // SET-EMITS-PAYLOAD + ENUM-UNENFORCED backstop inputs: the linked entity's
-    // per-field metadata (type + enum members) and the trait's declared payload
-    // field types (`{ name -> type }`).
-    entity_field_types: &HashMap<String, EntityFieldMeta>,
-    payload_field_types: &HashMap<String, String>,
+    // SET-EMITS-PAYLOAD + ENUM-UNENFORCED backstop inputs: the trait's declared payload shapes, and the linked
+    // entity's per-field metadata and payload field types in `ctx`.
     payload_shapes: &HashMap<String, orbital_core_base::ir::OirType>,
-    schema: Option<&OrbitalSchema>,
-    types: Option<&super::set::BindingTypes>,
+    ctx: &ExprReturnCtx<'_>,
     condition: Option<&SExpression>,
 ) -> ValidationResult {
     let mut result = ValidationResult::new();
@@ -498,19 +431,19 @@ fn validate_leaf_effect(
                         result.merge(validate_set_value_type(
                             arr,
                             path,
-                            entity_field_types,
+                            ctx.entity,
                             payload_shapes,
-                            schema,
-                            types,
+                            ctx.schema,
+                            ctx.types,
                             condition,
                         ));
                         result.merge(validate_set_return_type(
                             arr,
                             path,
-                            entity_field_types,
-                            payload_field_types,
-                            schema,
-                            types,
+                            ctx.entity,
+                            ctx.payload,
+                            ctx.schema,
+                            ctx.types,
                             condition,
                         ));
                     }
@@ -518,10 +451,7 @@ fn validate_leaf_effect(
                         arr,
                         path,
                         entity_definitions,
-                        entity_field_types,
-                        payload_field_types,
-                        schema,
-                        types,
+                        ctx,
                         condition,
                     )),
                     "emit" => {}
@@ -615,17 +545,14 @@ mod tests {
         validate_effect_in(
             &effect,
             "p",
-            &HashSet::new(),
-            &HashMap::new(),
-            &HashSet::new(),
-            &HashMap::new(),
-            &ServiceRegistryData::default(),
-            None,
-            &entity,
             &HashMap::new(),
             &HashMap::new(),
-            None,
-            Some(&types),
+            &ExprReturnCtx {
+                entity: &entity,
+                payload: &HashMap::new(),
+                types: Some(&types),
+                schema: None,
+            },
             guard.as_ref(),
         )
         .errors

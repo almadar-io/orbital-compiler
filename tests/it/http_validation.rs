@@ -83,7 +83,6 @@ fn check_with_installed_services(effects: Value) -> ValidationResult {
         None,
         SchemaLanguage::English,
         baked_service_registry().clone(),
-        Vec::new(),
     )
 }
 
@@ -132,7 +131,6 @@ fn a_keyed_call_service_success_payload_is_the_record_under_value_plus_key() {
             None,
             SchemaLanguage::English,
             registry(),
-            Vec::new(),
         )
     };
     let reads = |name: &str| reads_as(json!({ "name": name, "type": "string" }));

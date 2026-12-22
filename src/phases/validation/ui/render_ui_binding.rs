@@ -216,7 +216,7 @@ pub fn resolve_array_element_type(value: &SExpression, ctx: &BindingContext) -> 
                 return BindingType::Unknown;
             };
             if let Some(items) = &cf.items {
-                return field_definition_to_binding(items, ctx.entity_definitions);
+                return field_definition_to_binding(items);
             }
             array_tag_element(&cf.field_type)
         }
@@ -235,7 +235,7 @@ pub fn resolve_array_element_type(value: &SExpression, ctx: &BindingContext) -> 
                 .find(|f| f.name.as_deref() == Some(field) && f.field_type == FieldType::Array)
                 .and_then(|f| f.items.as_deref())
             {
-                Some(items) => field_definition_to_binding(items, ctx.entity_definitions),
+                Some(items) => field_definition_to_binding(items),
                 None => BindingType::Unknown,
             }
         }
@@ -342,7 +342,7 @@ fn resolve_entity_field(field: &str, ctx: &BindingContext) -> BindingType {
 /// sub-shape is unknown), preserving the prior "object lower bound" behavior.
 fn descend_field_path(f: &FieldDefinition, rest: &[&str], ctx: &BindingContext) -> BindingType {
     let Some((next, tail)) = rest.split_first() else {
-        return field_definition_to_binding(f, ctx.entity_definitions);
+        return field_definition_to_binding(f);
     };
     match f.field_type {
         FieldType::Object => {
@@ -365,7 +365,7 @@ fn descend_field_path(f: &FieldDefinition, rest: &[&str], ctx: &BindingContext) 
             }
             BindingType::Object
         }
-        _ => field_definition_to_binding(f, ctx.entity_definitions),
+        _ => field_definition_to_binding(f),
     }
 }
 
@@ -474,10 +474,7 @@ fn field_type_to_binding(ft: &FieldType) -> BindingType {
 
 /// Convert a `FieldDefinition` to a `BindingType`, handling the relation
 /// case by recording the target entity name when available.
-fn field_definition_to_binding(
-    f: &FieldDefinition,
-    _entity_definitions: &HashMap<String, EntityDefinition>,
-) -> BindingType {
+fn field_definition_to_binding(f: &FieldDefinition) -> BindingType {
     if let FieldType::Relation = f.field_type {
         if let Some(rel) = &f.relation {
             return BindingType::Entity(rel.entity.clone());

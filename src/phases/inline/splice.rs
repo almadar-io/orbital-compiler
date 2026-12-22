@@ -35,6 +35,21 @@ use std::collections::{HashMap, HashSet};
 /// when the trait is present but not render-only.
 type SpliceEntry = Option<(SExpression, Vec<EmitDefinition>)>;
 
+/// The sibling set's read-only lookups, built once per orbital.
+struct SpliceIndex<'a> {
+    templates: &'a HashMap<String, SpliceEntry>,
+    embed_ids_by_name: &'a HashMap<String, Option<orbital_core_base::collections::IndexMap<String, String>>>,
+    id_to_name: &'a orbital_core_base::collections::IndexMap<String, String>,
+}
+
+/// What walking one host trait accumulates; `spliced` spans the whole orbital.
+struct SpliceState<'a> {
+    scope: Vec<String>,
+    visiting: Vec<String>,
+    merged: Vec<(String, EmitDefinition)>,
+    spliced: &'a mut HashSet<String>,
+}
+
 /// Splice lambda-scoped `@trait.X` references throughout an orbital's
 /// (already inlined) traits, then drop wrapper traits that were fully
 /// consumed by the splice.
@@ -69,6 +84,11 @@ pub(crate) fn splice_lambda_trait_refs(
         return Ok(Vec::new());
     }
 
+    let index = SpliceIndex {
+        templates: &templates,
+        embed_ids_by_name: &embed_ids_by_name,
+        id_to_name: &id_to_name,
+    };
     let mut spliced: HashSet<String> = HashSet::new();
     for tr in orbital.traits.iter_mut() {
         match tr {
@@ -87,28 +107,19 @@ pub(crate) fn splice_lambda_trait_refs(
         // can borrow `td` mutably while this read-only map is in scope.
         let host_embed = td.trait_embed_ids.clone();
         // Seed with the host itself so a self-reference never self-splices.
-        let mut visiting: Vec<String> = vec![td.name.clone()];
-        let mut scope: Vec<String> = Vec::new();
-        let mut merged: Vec<(String, EmitDefinition)> = Vec::new();
+        let mut state = SpliceState {
+            scope: Vec::new(),
+            visiting: vec![td.name.clone()],
+            merged: Vec::new(),
+            spliced: &mut spliced,
+        };
         let mut outcome: Result<(), InlineError> = Ok(());
         td.state_machine.edit(|machine| {
             outcome = (|| {
                 for transition in machine.transitions.iter_mut() {
                     if let Some(effects) = transition.effects.as_mut() {
                         for effect in effects.iter_mut() {
-                            splice_expr(
-                                effect,
-                                false,
-                                &templates,
-                                &embed_ids_by_name,
-                                &id_to_name,
-                                host_embed.as_ref(),
-                                &path,
-                                &mut scope,
-                                &mut visiting,
-                                &mut merged,
-                                &mut spliced,
-                            )?;
+                            splice_expr(effect, false, &index, host_embed.as_ref(), &path, &mut state)?;
                         }
                     }
                 }
@@ -119,24 +130,12 @@ pub(crate) fn splice_lambda_trait_refs(
         if let Some(ticks) = td.ticks.as_mut() {
             for tick in ticks.iter_mut() {
                 for effect in tick.effects.iter_mut() {
-                    splice_expr(
-                        effect,
-                        false,
-                        &templates,
-                        &embed_ids_by_name,
-                        &id_to_name,
-                        host_embed.as_ref(),
-                        &path,
-                        &mut scope,
-                        &mut visiting,
-                        &mut merged,
-                        &mut spliced,
-                    )?;
+                    splice_expr(effect, false, &index, host_embed.as_ref(), &path, &mut state)?;
                 }
             }
         }
-        if !merged.is_empty() {
-            merge_wrapper_emits(td, merged, &path)?;
+        if !state.merged.is_empty() {
+            merge_wrapper_emits(td, state.merged, &path)?;
         }
         Ok(())
         })())?;
@@ -263,25 +262,19 @@ fn resolve_wrapper_config(
 /// Recursive in-place splice walker. `in_lambda` becomes true inside the
 /// body of any `["fn", params, body]` form and stays true for the
 /// whole subtree.
-#[allow(clippy::too_many_arguments)]
 fn splice_expr(
     expr: &mut SExpression,
     in_lambda: bool,
-    templates: &HashMap<String, SpliceEntry>,
-    embed_ids_by_name: &HashMap<String, Option<orbital_core_base::collections::IndexMap<String, String>>>,
-    id_to_name: &orbital_core_base::collections::IndexMap<String, String>,
+    index: &SpliceIndex<'_>,
     // The embed side-map of the trait whose body this subtree belongs to
     // (`None` when it has no `trait_embed_ids`). Switched to the wrapper's own
     // map when recursing into its expanded template.
     cur_embed_ids: Option<&orbital_core_base::collections::IndexMap<String, String>>,
     path: &str,
-    scope: &mut Vec<String>,
-    visiting: &mut Vec<String>,
-    merged: &mut Vec<(String, EmitDefinition)>,
-    spliced: &mut HashSet<String>,
+    state: &mut SpliceState<'_>,
 ) -> Result<(), InlineError> {
     match expr {
-        SExpression::String(s) if in_lambda || !scope.is_empty() => {
+        SExpression::String(s) if in_lambda || !state.scope.is_empty() => {
             let Some((token, "")) = trait_ref_parts(s) else {
                 return Ok(());
             };
@@ -293,46 +286,34 @@ fn splice_expr(
             // used verbatim, exactly as before.
             let name: &str = cur_embed_ids
                 .and_then(|m| m.get(token))
-                .and_then(|id| id_to_name.get(id))
+                .and_then(|id| index.id_to_name.get(id))
                 .map(String::as_str)
                 .unwrap_or(token);
-            match templates.get(name) {
+            match index.templates.get(name) {
                 Some(Some((template, emits))) => {
                     if !in_lambda
-                        && !template_reads_scope(template, scope, templates, &mut vec![name.to_string()])
+                        && !template_reads_scope(template, &state.scope, index.templates, &mut vec![name.to_string()])
                     {
                         return Ok(());
                     }
-                    if visiting.iter().any(|v| v == name) {
+                    if state.visiting.iter().any(|v| v == name) {
                         // Reference cycle — leave the string for the
                         // validator rather than looping.
                         return Ok(());
                     }
                     let mut expanded = template.clone();
-                    visiting.push(name.to_string());
+                    state.visiting.push(name.to_string());
                     // The wrapper's template may itself contain nested
                     // inline refs (JSX children); they are now inside the
                     // lambda too, so splice recursively — under the WRAPPER's
                     // own embed side-map so nested tokens resolve by its ids.
-                    let child_embed = embed_ids_by_name.get(name).and_then(Option::as_ref);
-                    splice_expr(
-                        &mut expanded,
-                        true,
-                        templates,
-                        embed_ids_by_name,
-                        id_to_name,
-                        child_embed,
-                        path,
-                        scope,
-                        visiting,
-                        merged,
-                        spliced,
-                    )?;
-                    visiting.pop();
+                    let child_embed = index.embed_ids_by_name.get(name).and_then(Option::as_ref);
+                    splice_expr(&mut expanded, true, index, child_embed, path, state)?;
+                    state.visiting.pop();
                     for emit in emits {
-                        merged.push((name.to_string(), emit.clone()));
+                        state.merged.push((name.to_string(), emit.clone()));
                     }
-                    spliced.insert(name.to_string());
+                    state.spliced.insert(name.to_string());
                     *expr = expanded;
                     Ok(())
                 }
@@ -349,26 +330,14 @@ fn splice_expr(
             let is_lambda_form = arr.len() == 3
                 && matches!(&arr[0], SExpression::String(op) if op == "fn");
             if is_lambda_form {
-                splice_expr(
-                    &mut arr[2],
-                    true,
-                    templates,
-                    embed_ids_by_name,
-                    id_to_name,
-                    cur_embed_ids,
-                    path,
-                    scope,
-                    visiting,
-                    merged,
-                    spliced,
-                )
+                splice_expr(&mut arr[2], true, index, cur_embed_ids, path, state)
             } else if matches!(arr.first(), Some(SExpression::String(op)) if op == "let")
                 && matches!(arr.get(1), Some(SExpression::Array(_)))
             {
-                let depth = scope.len();
+                let depth = state.scope.len();
                 let mut outcome = Ok(());
-                for index in 1..arr.len() {
-                    if index == 1 {
+                for position in 1..arr.len() {
+                    if position == 1 {
                         let SExpression::Array(bindings) = &mut arr[1] else {
                             continue;
                         };
@@ -377,82 +346,34 @@ fn splice_expr(
                                 continue;
                             };
                             if let Some(value) = pair.get_mut(1) {
-                                outcome = splice_expr(
-                                    value,
-                                    in_lambda,
-                                    templates,
-                                    embed_ids_by_name,
-                                    id_to_name,
-                                    cur_embed_ids,
-                                    path,
-                                    scope,
-                                    visiting,
-                                    merged,
-                                    spliced,
-                                );
+                                outcome = splice_expr(value, in_lambda, index, cur_embed_ids, path, state);
                                 if outcome.is_err() {
                                     break;
                                 }
                             }
                             if let Some(SExpression::String(bound)) = pair.first() {
-                                scope.push(bound.to_string());
+                                state.scope.push(bound.to_string());
                             }
                         }
                     } else {
-                        outcome = splice_expr(
-                            &mut arr[index],
-                            in_lambda,
-                            templates,
-                            embed_ids_by_name,
-                            id_to_name,
-                            cur_embed_ids,
-                            path,
-                            scope,
-                            visiting,
-                            merged,
-                            spliced,
-                        );
+                        outcome = splice_expr(&mut arr[position], in_lambda, index, cur_embed_ids, path, state);
                     }
                     if outcome.is_err() {
                         break;
                     }
                 }
-                scope.truncate(depth);
+                state.scope.truncate(depth);
                 outcome
             } else {
                 for item in arr.iter_mut() {
-                    splice_expr(
-                        item,
-                        in_lambda,
-                        templates,
-                        embed_ids_by_name,
-                        id_to_name,
-                        cur_embed_ids,
-                        path,
-                        scope,
-                        visiting,
-                        merged,
-                        spliced,
-                    )?;
+                    splice_expr(item, in_lambda, index, cur_embed_ids, path, state)?;
                 }
                 Ok(())
             }
         }
         SExpression::Object(map) => {
             for v in map.values_mut() {
-                splice_expr(
-                    v,
-                    in_lambda,
-                    templates,
-                    embed_ids_by_name,
-                    id_to_name,
-                    cur_embed_ids,
-                    path,
-                    scope,
-                    visiting,
-                    merged,
-                    spliced,
-                )?;
+                splice_expr(v, in_lambda, index, cur_embed_ids, path, state)?;
             }
             Ok(())
         }

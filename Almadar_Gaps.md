@@ -11,7 +11,7 @@ Every open gap this repo owns lives here. This file is the source of truth; the 
   Severity: medium. Root cause: one-off. Evidence: finding. Validate-preventable: yes (orb validate rule).
 
 
-Next code: `G-ORBITAL-COMPILER-042`
+Next code: `G-ORBITAL-COMPILER-044`
 
 - **G-ORBITAL-COMPILER-039** [architectural] — Copy-per-use class: every `uses` site copies the atom's whole trait body and rewrites it, instead of holding the body once and binding each use to it. Project Friday resolves 694 trait declarations into 7,102 trait copies, stores ~250 MB, and resolves in ~13 s cold against the 2 s goal of G-ORBITAL-COMPILER-037; cost grows with uses, not atoms. Owner: orbital-compiler `phases/inline` (per-use rewrite in `inline_traits`/`apply_overrides_to_trait` and `resolve_orbital_reference`). Reproduce: resolve project-friday with an empty derived cache and count trait definitions in the resolved output (7,102 vs 694 declared). Fix in progress: P-086 R16 (body once + binding per use, kernel links at load; stage 1 shares by diff, stage 2 builds bindings before the copy). Prevention rung: verifier (resolve-size gate: trait copies bounded by declarations times a factor).
   Severity: medium.
@@ -89,4 +89,9 @@ Next code: `G-ORBITAL-COMPILER-042`
   Severity: medium.
   Root cause: one-off.
   Evidence: finding.
+  Validate-preventable: no.
+- **G-ORBITAL-COMPILER-043** [mechanical] — `orb validate --patterns <file>` (and the auto-found `patterns.json` beside a program) is read and reported by orbital-cli `utils/patterns.rs` `load_extra_patterns`, then carried to `ValidationContext.extra_patterns`, which no rule reads: a project's own pattern is still refused as unknown. `ValidationContext.schema_language`, `SchemaLanguage::should_check_ascii_naming`, `STD_TRAITS`/`is_std_trait` and `VALID_VIEW_TYPES` have no reader either. Fix: the pattern rules read the project's patterns, or the option goes (owner call, it is a documented option); the other four are deleted. Reproduction: grep each name in `src/phases/validation`. Prevention rung: none (a test that a project pattern validates).
+  Severity: medium.
+  Root cause: one-off.
+  Evidence: latent.
   Validate-preventable: no.

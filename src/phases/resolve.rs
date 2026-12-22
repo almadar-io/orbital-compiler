@@ -312,7 +312,7 @@ impl<'a> Resolver<'a> {
                     ThemeRef::Reference(key) => Some(key.clone()),
                 });
         }
-        module.themes.extend(orbital_core_base::theme::program_theme_definitions(&self.schema, presets));
+        module.themes.extend(orbital_core_base::theme::program_theme_definitions(self.schema, presets));
 
         // Collect services from orbitals (only inline services, skip duplicates)
         let mut seen_services = std::collections::HashSet::new();
@@ -428,7 +428,7 @@ fn substitute_schema_sigils(expr: &mut OirExpr, pages: &[NavEntry], theme_key: &
     }
     let child = |c: &mut orbital_core_base::value::Shared<OirExpr>| {
         if has_schema_sigil(c) {
-            substitute_schema_sigils(&mut **c, pages, theme_key);
+            substitute_schema_sigils(c, pages, theme_key);
         }
     };
     let children = |items: &mut orbital_core_base::value::Shared<Vec<OirExpr>>| {
@@ -656,18 +656,9 @@ impl<'a> Resolver<'a> {
         oir_trait.source = OirTraitSource::Schema;
         oir_trait.dispatch = trait_def.dispatch;
 
-        // Find initial state from states with is_initial = true
         let sm = &trait_def.state_machine;
-        let initial_state_name = sm
-            .states
-            .iter()
-            .find(|s| s.is_initial == Some(true))
-            .map(|s| &s.name)
-            .or_else(|| sm.states.first().map(|s| &s.name));
-
         for state in &sm.states {
-            let is_initial = initial_state_name == Some(&state.name);
-            let mut oir_state = if is_initial {
+            let mut oir_state = if state.is_initial == Some(true) {
                 OirState::initial(state.name.as_str())
             } else {
                 OirState::new(state.name.as_str())
@@ -1211,7 +1202,7 @@ impl<'a> Resolver<'a> {
 pub(crate) use orbital_core_eval::type_scope::declared_types::{
     declared_entity_names, declared_struct_type, lookup_named_type_shape,
     payload_field_oir_type, payload_field_to_oir_type, type_string_to_oir, NamedTypeCtx,
-    config_field_carried_type, config_field_oir_type, FieldTypeError, FieldTyper,
+    config_field_oir_type, FieldTypeError, FieldTyper,
 };
 
 impl From<FieldTypeError> for ResolveError {
@@ -1249,7 +1240,7 @@ fn refuse_conflicting_aliases(schema: &OrbitalSchema) -> Result<(), ResolveError
 mod tests {
     use orbital_core_base::json_value::{from_json_str, from_json_value};
     use super::*;
-    use orbital_core_eval::type_scope::declared_types::parse_payload_field_type;
+    use orbital_core_eval::type_scope::declared_types::{config_field_carried_type, parse_payload_field_type};
     use orbital_core_base::ir::{OirBinaryOp, OirBinding};
     use orbital_core_base::schema::DispatchMode;
 
@@ -2638,6 +2629,36 @@ mod tests {
         assert!(!oir.pages[0].is_not_found);
         assert!(oir.pages[1].is_not_found);
         assert_eq!(oir.not_found_page().map(|p| p.name.as_str()), Some("Gone"));
+    }
+
+    fn initial_state_messages(states: serde_json::Value) -> Vec<String> {
+        let schema: OrbitalSchema = from_json_value(&serde_json::json!({
+            "name": "app", "version": "1.0.0",
+            "orbitals": [{
+                "name": "O",
+                "entity": { "name": "E", "fields": [{ "name": "title", "type": "string" }] },
+                "traits": [{ "name": "T", "linkedEntity": "E", "stateMachine": { "states": states, "events": [], "transitions": [] } }],
+                "pages": []
+            }]
+        }))
+        .expect("fixture parses");
+        let oir = resolve_to_oir(&schema).expect("resolves");
+        let found = orbital_core_base::ir::validation::validate(&oir);
+        found.errors.iter().map(|e| e.message.clone()).filter(|m| m.contains("initial state")).collect()
+    }
+
+    #[test]
+    fn a_machine_that_marks_no_initial_state_is_refused_not_given_its_first_state() {
+        assert_eq!(initial_state_messages(serde_json::json!([{ "name": "a" }, { "name": "b" }])), ["Trait must have an initial state"]);
+        assert_eq!(
+            initial_state_messages(serde_json::json!([{ "name": "a", "isInitial": true }, { "name": "b", "isInitial": true }])),
+            ["Trait cannot have multiple initial states"]
+        );
+    }
+
+    #[test]
+    fn control_a_machine_with_one_marked_initial_state_is_accepted() {
+        assert!(initial_state_messages(serde_json::json!([{ "name": "a" }, { "name": "b", "isInitial": true }])).is_empty());
     }
 
     #[test]

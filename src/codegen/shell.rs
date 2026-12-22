@@ -54,7 +54,7 @@ impl Default for ShellRegistry {
     }
 }
 
-pub use orbital_core_base::shell::BaseShell;
+pub use orbital_core_base::shell::{BaseShell, ShellCommands};
 
 #[cfg(test)]
 mod tests {
@@ -71,9 +71,7 @@ mod tests {
             &["txt"],
             PathBuf::from("/tmp/test-shell"),
             "generated",
-            "echo build",
-            "echo dev",
-            "echo test",
+            ShellCommands { build: "echo build", dev: "echo dev", test: "echo test" },
         );
 
         registry.register(Box::new(shell));

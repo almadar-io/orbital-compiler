@@ -318,7 +318,7 @@ fn check_lazy_plan(schema: &OrbitalSchema, plan: &[LazyPlan], stubbed: &std::col
     for orbital in schema.orbitals.iter().filter(|o| !is_lazy(o)) {
         for page in orbital.pages.iter().flatten() {
             let PageRef::Inline(def) = page else { continue };
-            for name in def.traits.iter().flatten().filter_map(|t| t.trait_name()) {
+            for name in def.listed_traits() {
                 if let Some(lazy_orbital) = moved.get(name) {
                     return Err(InlineError::LazyEagerRef {
                         alias: (*lazy_orbital).to_string(),
@@ -392,14 +392,14 @@ pub fn split_resolved_lazy(schema: &mut OrbitalSchema, plan: &[LazyPlan], split_
             schema.orbitals.insert(index, stub);
         }
         let mut child = lazy_program(schema, orbital, ledger);
-        let used = orbital_core_base::messages::used_message_keys(&child);
+        let used = orbital_core_base::messages::used_message_keys(&child)?;
         child.messages = kept_catalogs(schema.messages.as_ref(), |key| used.contains(key));
         record_lazy_pages(schema, entry, &child)?;
         moved_keys.extend(used);
         children.push(ResolvedLazy { orbital: entry.orbital.clone(), orb_ref: entry.orb_ref.clone(), schema: child, lazy: Vec::new(), cache_key: None });
     }
     if !moved_keys.is_empty() {
-        let own = orbital_core_base::messages::used_message_keys(schema);
+        let own = orbital_core_base::messages::used_message_keys(schema)?;
         keep_catalog_keys(schema, |key| own.contains(key) || !moved_keys.contains(key));
     }
     Ok(children)
@@ -480,7 +480,7 @@ pub fn record_lazy_pages(importer: &mut OrbitalSchema, plan: &LazyPlan, resolved
         _ => None,
     }) {
         let mut places = Vec::new();
-        for place in def.traits.iter().flatten().filter_map(|t| t.trait_name()) {
+        for place in def.listed_traits() {
             places.push(text(place, "place")?);
         }
         pages.push(LazyPage {
