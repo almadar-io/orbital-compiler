@@ -676,7 +676,7 @@ pub(crate) fn drop_unreferenced_merged_fields(orbitals: &mut [Orbital]) {
                 EntityRef::Inline(ed) => Some(ed.name.as_str()),
                 _ => None,
             };
-            for td in o.traits.iter().filter_map(|t| orbital_core_eval::link::linked(t)) {
+            for td in o.traits.iter().filter_map(orbital_core_eval::link::linked) {
                 let facts = TraitFacts::build(&td);
                 let bound = td.linked_entity.as_deref().or(primary);
                 for ed in &entities {

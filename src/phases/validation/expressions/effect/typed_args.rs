@@ -25,6 +25,9 @@ struct TraitShapes {
     ticks: Vec<(usize, Option<SExpression>, Vec<SExpression>)>,
 }
 
+/// The shapes already computed for one linked trait under one alias table.
+type ShapedTrait = (Arc<TraitDefinition>, Arc<Aliases>, TraitShapes);
+
 fn unchanged_list(old: &[SExpression], new: &[SExpression]) -> bool {
     old.len() == new.len() && old.iter().zip(new).all(|(a, b)| a.same_node(b))
 }
@@ -47,7 +50,7 @@ pub fn record_declared_shapes(schema: &mut OrbitalSchema) -> Result<(), crate::p
         // Each trait's shapes depend only on the linked trait, the program's contract version and the orbital's
         // alias table, so the traits are shaped on worker threads; a trait shared by several uses is shaped once per thread.
         let shape_chunk = |chunk: &[(usize, usize, Arc<Aliases>)]| -> Result<Vec<TraitShapes>, ShapeError> {
-            let mut computed: HashMap<usize, Vec<(Arc<TraitDefinition>, Arc<Aliases>, TraitShapes)>> = HashMap::new();
+            let mut computed: HashMap<usize, Vec<ShapedTrait>> = HashMap::new();
             let mut recorded = Vec::new();
             for (i, j, aliases) in chunk {
                 let (i, j) = (*i, *j);

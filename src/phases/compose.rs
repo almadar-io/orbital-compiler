@@ -224,7 +224,7 @@ fn resolve_detect_layout(args: &[SExpression]) -> Result<SExpression, ComposeErr
 // ============================================================================
 
 fn json_to_sexpr(value: &serde_json::Value) -> SExpression {
-    from_json_value(&value).unwrap_or(SExpression::Null)
+    from_json_value(value).unwrap_or(SExpression::Null)
 }
 
 // ============================================================================

@@ -19,8 +19,8 @@
 
 use std::sync::Arc;
 use super::context::{parse_reference, InlineContext, ParsedReference};
-use super::r#trait::forwarded_sibling_config_from_tracked;
-use orbital_core_eval::link::overrides::apply_overrides_to_trait;
+use super::r#trait::{forwarded_sibling_config_from_tracked, ForwardRungs};
+use orbital_core_eval::link::overrides::{apply_overrides_to_trait, Overrides};
 use orbital_core_eval::link::{edit_linked, retarget_listen_sources, ShareRefusal};
 use orbital_core_eval::link::override_fold::{apply_post_subst_overrides, fold_declared_config_override};
 use orbital_core_base::schema::instantiate::{
@@ -264,7 +264,7 @@ pub(crate) fn materialized_primary_entity(
 pub(crate) struct SiblingImportInfo {
     pub local_name: String,
     /// upstream (pre-prefix) trait name -> (final local trait name, final derived id)
-    pub trait_subs: HashMap<String, (String, String)>,
+    pub trait_subs: TraitSubs,
     /// G-ORB-031: one `(local orbital name, upstream path -> local path)` per
     /// import of this (alias, upstream orbital) that actually moves a page
     /// (identity entries dropped). A `Vec` because two imports of one upstream
@@ -272,8 +272,11 @@ pub(crate) struct SiblingImportInfo {
     pub page_remaps: Vec<(String, orbital_core_base::collections::IndexMap<String, String>)>,
     /// Every import of this (alias, upstream orbital), by local orbital name,
     /// with its own trait subs — `local_name`/`trait_subs` hold only the last.
-    pub imports: Vec<(String, HashMap<String, (String, String)>)>,
+    pub imports: Vec<(String, TraitSubs)>,
 }
+
+/// Upstream trait name -> (final local trait name, final derived id).
+pub(crate) type TraitSubs = HashMap<String, (String, String)>;
 
 /// The upstream→local page remaps of every OTHER import from `alias`,
 /// restricted to paths this import's own upstream pages never declare (own
@@ -492,20 +495,14 @@ pub(crate) fn materialized_trait_subs(
     for tr in &upstream.traits {
         let (name, id) = match tr {
             TraitReference::Inline(td) => (td.name.clone(), td.id.clone()),
-            TraitReference::Reference {
-                binding:
-                    orbital_core_base::schema::TraitBinding {
-                        name: Some(name),
-                        id,
-                        ..
-                    },
-                ..
-            } => (name.clone(), id.clone()),
+            TraitReference::Reference { binding, .. } => match &binding.name {
+                Some(name) => (name.clone(), binding.id.clone()),
+                None => continue,
+            },
             TraitReference::Bound { .. } => match tr.trait_name() {
                 Some(name) => (name.to_string(), tr.trait_decl_id().map(str::to_string)),
                 None => continue,
             },
-            TraitReference::Reference { .. } => continue,
         };
         let keep = match &only_set {
             Some(set) => set.contains(name.as_str()),
@@ -526,6 +523,30 @@ pub(crate) fn materialized_trait_subs(
     out
 }
 
+/// The facts of the program doing the importing, shared by every orbital of one `uses` namespace.
+#[derive(Clone, Copy)]
+pub(crate) struct ConsumerScope<'a> {
+    /// §86: the consumer's own top-level `config {}` (never an alias's) — the last-hop rung
+    /// `forward_consumer_app_knobs` folds after the alias rung, so a call-site override spelled
+    /// `@config.<consumerKnob>` resolves to the consumer's declared default.
+    pub(super) schema_config: Option<&'a orbital_core_base::collections::IndexMap<String, ConfigField>>,
+    /// Every consumer orbital's primary + auxiliary entity name → id, built before any reference
+    /// resolves: an `entities {}` retarget needs the id of an entity this import did not materialize.
+    pub(super) entity_ids: &'a orbital_core_base::collections::IndexMap<String, String>,
+    /// G1 (`docs/Almadar_Compiler_Gaps.md` §82): every sibling reference-form orbital keyed by
+    /// (upstream alias, upstream orbital name), computed before any orbital resolves, so a listen
+    /// source naming another import re-points at that import's local name.
+    pub(super) listen_source_targets: &'a HashMap<(String, String), SiblingImportInfo>,
+}
+
+/// What resolving an orbital reference reports back to the schema-level run.
+pub(crate) struct OrbitalRefSinks<'a> {
+    pub(super) diagnostics: &'a mut Vec<OrbitalRefDiagnostic>,
+    /// An `entities { Up: Target }` retarget queues `Up`'s fields onto `Target`
+    /// (landed once every orbital is inlined, like any cross-orbital merge).
+    pub(super) deferred_merges: &'a mut Vec<super::DeferredMerge>,
+}
+
 /// Resolve one reference-form `orbital`, splicing the imported orbital's
 /// whole closure into `orbital` in place. `orbital.reference` must already
 /// be cleared by the caller (`inline_orbital` does this via `Option::take`
@@ -537,7 +558,6 @@ pub(crate) fn materialized_trait_subs(
 /// orbital `ctx` holds is already fully inlined (`inline_orbital` recurses
 /// into every loaded import before it's stashed), so a nested orbital-import
 /// upstream resolves for free.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn resolve_orbital_reference(
     orbital: &mut Orbital,
     obj: &OrbitalRefObject,
@@ -554,30 +574,7 @@ pub(crate) fn resolve_orbital_reference(
     // (step 3 below) also uses). Two-path note: JS's twin is
     // `ResolvedImport.schemaConfig` (`foldUseConfigOverride`, B4-J2).
     alias_schema_configs: &orbital_core_base::collections::IndexMap<String, orbital_core_base::collections::IndexMap<String, ConfigField>>,
-    // Every CONSUMER orbital's own primary + auxiliary entity name → id
-    // (built once, before any reference is resolved — Stage B's `entities
-    // {}` fold needs an id for whatever consumer entity it repoints a
-    // relation at, and that entity is never one materialized by THIS call).
-    consumer_entity_ids: &orbital_core_base::collections::IndexMap<String, String>,
-    // G1 (`docs/Almadar_Compiler_Gaps.md` §82): every reference-form orbital
-    // of THIS schema, keyed by (upstream alias, upstream orbital name),
-    // computed ONCE before any orbital resolves (order-independent — see
-    // `SiblingImportInfo`) — lets a listen source naming ANOTHER imported
-    // orbital of the same alias re-point at that import's local name/trait,
-    // not just the orbital currently being spliced.
-    listen_source_targets: &HashMap<(String, String), SiblingImportInfo>,
-    // §86 (`docs/Almadar_Compiler_Gaps.md`): the CONSUMER'S OWN top-level
-    // `schema.config` (`inline_orbital`'s `schema_config` parameter at this
-    // call site) — the last-hop rung `forward_consumer_app_knobs` folds
-    // AFTER step 3's alias-rung fold, so a folded knob whose default is
-    // literally the token `@config.<consumerKnob>` (a `uses Alias { config:
-    // { k: @config.j } }` call-site override) resolves to the consumer's
-    // OWN declared default before the no-embedder fallback, instead of
-    // surviving into codegen as the raw unresolved token string. Distinct
-    // from `alias_schema_configs` above (the ALIAS's own file-level config,
-    // never the consumer's) — see the (A) fix note on that parameter.
-    consumer_schema_config: Option<&orbital_core_base::collections::IndexMap<String, ConfigField>>,
-    diagnostics: &mut Vec<OrbitalRefDiagnostic>,
+    consumer: ConsumerScope<'_>,
     // `.lolo` spans (Stage C): `Some(i)` for a TOP-LEVEL consumer orbital
     // (its index into `schema.orbitals`, matching the index `orbital-lolo`
     // lowering already stamped into `LoloSourceMap` as `orbitals[{i}]` —
@@ -588,10 +585,14 @@ pub(crate) fn resolve_orbital_reference(
     // `LoloSourceMap::normalize` accepts, replacing the old
     // `orbitals[name=X]` shape it always rejected outright.
     orbital_index: Option<usize>,
-    // An `entities { Up: Target }` retarget queues `Up`'s fields onto `Target`
-    // (landed once every orbital is inlined, like any cross-orbital merge).
-    deferred_merges: &mut Vec<super::DeferredMerge>,
+    sinks: OrbitalRefSinks<'_>,
 ) -> Result<(), InlineError> {
+    let ConsumerScope {
+        schema_config: consumer_schema_config,
+        entity_ids: consumer_entity_ids,
+        listen_source_targets,
+    } = consumer;
+    let OrbitalRefSinks { diagnostics, deferred_merges } = sinks;
     let local_name = orbital.name.clone();
     let diag_path = match orbital_index {
         Some(i) => format!("orbitals[{i}]"),
@@ -767,18 +768,20 @@ pub(crate) fn resolve_orbital_reference(
             let fields_plain = ov.fields.as_ref().map(super::context::plain_text_map);
             apply_overrides_to_trait(
                 td,
-                ov.linked_entity.as_ref(),
-                if ov.linked_entity.is_some() {
-                    consumer_entity_ids
-                } else {
-                    &no_ids
+                &Overrides {
+                    linked_entity: ov.linked_entity.as_ref(),
+                    entity_ids: if ov.linked_entity.is_some() {
+                        consumer_entity_ids
+                    } else {
+                        &no_ids
+                    },
+                    config: ov.config.as_ref(),
+                    name: None,
+                    events: events_plain.as_ref(),
+                    fields: fields_plain.as_ref(),
+                    defer_config_subst: true,
+                    declared_types: upstream.types.as_ref(),
                 },
-                ov.config.as_ref(),
-                None,
-                events_plain.as_ref(),
-                fields_plain.as_ref(),
-                true,
-                upstream.types.as_ref(),
             )?;
             apply_post_subst_overrides(td, ov.listens.as_ref(), ov.emits_scope.as_ref())?;
             td.dispatch = ov.dispatch.or(td.dispatch);
@@ -1511,11 +1514,12 @@ pub(crate) fn resolve_orbital_reference(
                 };
                 if let Some(delta) = forwarded_sibling_config_from_tracked(
                     td.config.as_ref(),
-                    &[parent_cfg],
-                    folded_config.as_ref(),
-                    None,
-                    None,
-                    schema_config,
+                    &ForwardRungs {
+                        embedder_chain: &[parent_cfg],
+                        orbital_config: folded_config.as_ref(),
+                        schema_config,
+                        ..Default::default()
+                    },
                     Some(&mut schema_only_keys),
                 ) {
                     let cfg = td.config.get_or_insert_with(orbital_core_base::collections::IndexMap::default);
@@ -1543,11 +1547,12 @@ pub(crate) fn resolve_orbital_reference(
             );
             if let Some(delta) = forwarded_sibling_config_from_tracked(
                 td.config.as_ref(),
-                &chain,
-                folded_config.as_ref(),
-                None,
-                None,
-                schema_config,
+                &ForwardRungs {
+                    embedder_chain: &chain,
+                    orbital_config: folded_config.as_ref(),
+                    schema_config,
+                    ..Default::default()
+                },
                 Some(&mut schema_only_keys),
             ) {
                 let cfg = td.config.get_or_insert_with(orbital_core_base::collections::IndexMap::default);
@@ -1560,11 +1565,7 @@ pub(crate) fn resolve_orbital_reference(
         // any knob no embedder above resolved.
         if let Some(delta) = forwarded_sibling_config_from_tracked(
             td.config.as_ref(),
-            &[],
-            folded_config.as_ref(),
-            None,
-            None,
-            schema_config,
+            &ForwardRungs { orbital_config: folded_config.as_ref(), schema_config, ..Default::default() },
             Some(&mut schema_only_keys),
         ) {
             let cfg = td.config.get_or_insert_with(orbital_core_base::collections::IndexMap::default);
@@ -1696,14 +1697,10 @@ pub(crate) fn resolve_orbital_reference(
                     if let TraitReference::Reference {
                         reference,
                         ref_id,
-                        binding:
-                            orbital_core_base::schema::TraitBinding {
-                                name,
-                                linked_entity,
-                                ..
-                            },
+                        binding,
                     } = tr
                     {
+                        let orbital_core_base::schema::TraitBinding { name, linked_entity, .. } = &mut **binding;
                         let key = reference.clone().or_else(|| name.clone());
                         if let Some(k) = &key {
                             // A page mount naming a trait `omit`/`only` just
@@ -1784,7 +1781,7 @@ pub(crate) fn resolve_orbital_reference(
                     traits.push(TraitReference::Reference {
                         reference: Some(name.clone()),
                         ref_id: None,
-                        binding: orbital_core_base::schema::TraitBinding::default(),
+                        binding: Box::new(orbital_core_base::schema::TraitBinding::default()),
                     });
                 }
             }
@@ -1885,17 +1882,14 @@ pub(crate) fn resolve_orbital_reference(
 
     // `entity Name [persistent: tbl, …]`: the factory's persistence + collection overrides,
     // allowed only where the factory allowed them (a `persistent` upstream entity).
-    if obj.persistence.is_some() || obj.collection.is_some() {
-        if matches!(
-            primary_entity.persistence,
-            None | Some(Persistence::Persistent)
-        ) {
-            if let Some(mode) = obj.persistence.clone() {
-                primary_entity.persistence = Some(mode);
-            }
-            if let Some(collection) = obj.collection.clone() {
-                primary_entity.collection = Some(collection);
-            }
+    if (obj.persistence.is_some() || obj.collection.is_some())
+        && matches!(primary_entity.persistence, None | Some(Persistence::Persistent))
+    {
+        if let Some(mode) = obj.persistence.clone() {
+            primary_entity.persistence = Some(mode);
+        }
+        if let Some(collection) = obj.collection.clone() {
+            primary_entity.collection = Some(collection);
         }
     }
     primary_entity.shared |= obj.shared;
@@ -2367,7 +2361,7 @@ pub(crate) fn omit_closure(upstream: &Orbital, omit: &[String], refs: &dyn Fn(&T
         if (pd.is_route() || pd.path.is_empty()) && omitted_pages.contains(pd.path.as_str()) {
             continue;
         }
-        roots.extend(pd.traits.iter().flatten().filter_map(|t| t.trait_name()).filter(|n| !named.contains(*n)).map(str::to_string));
+        roots.extend(pd.listed_traits().filter(|n| !named.contains(*n)).map(str::to_string));
     }
     let kept = only_closure(upstream, &roots, refs);
     reached.into_iter().filter(|n| named.contains(n) || !kept.contains(n)).collect()
@@ -2988,12 +2982,9 @@ mod tests {
             &obj,
             &ctx,
             &orbital_core_base::collections::IndexMap::default(),
-            &orbital_core_base::collections::IndexMap::default(),
-            &HashMap::new(),
+            ConsumerScope { schema_config: None, entity_ids: &orbital_core_base::collections::IndexMap::default(), listen_source_targets: &HashMap::new() },
             None,
-            &mut diagnostics,
-            None,
-            &mut Vec::new(),
+            OrbitalRefSinks { diagnostics: &mut diagnostics, deferred_merges: &mut Vec::new() },
         )
         .expect("resolves");
 
@@ -3018,12 +3009,9 @@ mod tests {
             &obj,
             &ctx,
             &orbital_core_base::collections::IndexMap::default(),
-            &orbital_core_base::collections::IndexMap::default(),
-            &HashMap::new(),
+            ConsumerScope { schema_config: None, entity_ids: &orbital_core_base::collections::IndexMap::default(), listen_source_targets: &HashMap::new() },
             None,
-            &mut diagnostics,
-            None,
-            &mut Vec::new(),
+            OrbitalRefSinks { diagnostics: &mut diagnostics, deferred_merges: &mut Vec::new() },
         )
         .expect("resolves");
 
@@ -3067,12 +3055,9 @@ mod tests {
             &obj,
             &ctx,
             &orbital_core_base::collections::IndexMap::default(),
-            &orbital_core_base::collections::IndexMap::default(),
-            &HashMap::new(),
+            ConsumerScope { schema_config: None, entity_ids: &orbital_core_base::collections::IndexMap::default(), listen_source_targets: &HashMap::new() },
             None,
-            &mut diagnostics,
-            None,
-            &mut Vec::new(),
+            OrbitalRefSinks { diagnostics: &mut diagnostics, deferred_merges: &mut Vec::new() },
         )
         .expect("resolves");
 
@@ -3128,12 +3113,9 @@ mod tests {
             &obj,
             &ctx,
             &orbital_core_base::collections::IndexMap::default(),
-            &orbital_core_base::collections::IndexMap::default(),
-            &HashMap::new(),
+            ConsumerScope { schema_config: None, entity_ids: &orbital_core_base::collections::IndexMap::default(), listen_source_targets: &HashMap::new() },
             None,
-            &mut diagnostics,
-            None,
-            &mut Vec::new(),
+            OrbitalRefSinks { diagnostics: &mut diagnostics, deferred_merges: &mut Vec::new() },
         )
         .expect("resolves");
         (orbital, diagnostics)
@@ -3179,12 +3161,9 @@ mod tests {
             &obj,
             &ctx,
             &orbital_core_base::collections::IndexMap::default(),
-            &orbital_core_base::collections::IndexMap::default(),
-            &HashMap::new(),
+            ConsumerScope { schema_config: None, entity_ids: &orbital_core_base::collections::IndexMap::default(), listen_source_targets: &HashMap::new() },
             None,
-            &mut diagnostics,
-            None,
-            &mut Vec::new(),
+            OrbitalRefSinks { diagnostics: &mut diagnostics, deferred_merges: &mut Vec::new() },
         )
         .expect("resolves");
         assert_eq!(
@@ -3253,12 +3232,9 @@ mod tests {
             &obj,
             &ctx,
             &orbital_core_base::collections::IndexMap::default(),
-            &orbital_core_base::collections::IndexMap::default(),
-            &HashMap::new(),
+            ConsumerScope { schema_config: None, entity_ids: &orbital_core_base::collections::IndexMap::default(), listen_source_targets: &HashMap::new() },
             None,
-            &mut Vec::new(),
-            None,
-            &mut Vec::new(),
+            OrbitalRefSinks { diagnostics: &mut Vec::new(), deferred_merges: &mut Vec::new() },
         )
         .expect("resolves");
         orbital
@@ -3315,12 +3291,9 @@ mod tests {
             &obj,
             &ctx,
             &orbital_core_base::collections::IndexMap::default(),
-            &orbital_core_base::collections::IndexMap::default(),
-            &HashMap::new(),
+            ConsumerScope { schema_config: None, entity_ids: &orbital_core_base::collections::IndexMap::default(), listen_source_targets: &HashMap::new() },
             None,
-            &mut diagnostics,
-            None,
-            &mut Vec::new(),
+            OrbitalRefSinks { diagnostics: &mut diagnostics, deferred_merges: &mut Vec::new() },
         )
         .expect("resolves");
 
@@ -3388,12 +3361,9 @@ mod tests {
             &obj,
             &ctx,
             &orbital_core_base::collections::IndexMap::default(),
-            &orbital_core_base::collections::IndexMap::default(),
-            &HashMap::new(),
+            ConsumerScope { schema_config: None, entity_ids: &orbital_core_base::collections::IndexMap::default(), listen_source_targets: &HashMap::new() },
             None,
-            &mut diagnostics,
-            None,
-            &mut Vec::new(),
+            OrbitalRefSinks { diagnostics: &mut diagnostics, deferred_merges: &mut Vec::new() },
         )
         .expect("resolves");
 
@@ -3457,12 +3427,9 @@ mod tests {
             &obj,
             &ctx,
             &orbital_core_base::collections::IndexMap::default(),
-            &orbital_core_base::collections::IndexMap::default(),
-            &HashMap::new(),
+            ConsumerScope { schema_config: None, entity_ids: &orbital_core_base::collections::IndexMap::default(), listen_source_targets: &HashMap::new() },
             None,
-            &mut Vec::new(),
-            None,
-            &mut Vec::new(),
+            OrbitalRefSinks { diagnostics: &mut Vec::new(), deferred_merges: &mut Vec::new() },
         )
         .expect("resolves");
         orbital
@@ -3548,12 +3515,9 @@ mod tests {
             &obj,
             &ctx,
             &orbital_core_base::collections::IndexMap::default(),
-            &orbital_core_base::collections::IndexMap::default(),
-            &HashMap::new(),
+            ConsumerScope { schema_config: None, entity_ids: &orbital_core_base::collections::IndexMap::default(), listen_source_targets: &HashMap::new() },
             None,
-            &mut Vec::new(),
-            None,
-            &mut Vec::new(),
+            OrbitalRefSinks { diagnostics: &mut Vec::new(), deferred_merges: &mut Vec::new() },
         )
         .expect("resolves");
         orbital
@@ -3649,12 +3613,9 @@ mod tests {
             &obj,
             &ctx,
             &alias_schema_configs,
-            &orbital_core_base::collections::IndexMap::default(),
-            &HashMap::new(),
+            ConsumerScope { schema_config: None, entity_ids: &orbital_core_base::collections::IndexMap::default(), listen_source_targets: &HashMap::new() },
             None,
-            &mut diagnostics,
-            None,
-            &mut Vec::new(),
+            OrbitalRefSinks { diagnostics: &mut diagnostics, deferred_merges: &mut Vec::new() },
         )
         .expect("resolves");
 
@@ -3728,12 +3689,9 @@ mod tests {
             &obj,
             &ctx,
             &alias_schema_configs,
-            &orbital_core_base::collections::IndexMap::default(),
-            &HashMap::new(),
+            ConsumerScope { schema_config: None, entity_ids: &orbital_core_base::collections::IndexMap::default(), listen_source_targets: &HashMap::new() },
             None,
-            &mut diagnostics,
-            None,
-            &mut Vec::new(),
+            OrbitalRefSinks { diagnostics: &mut diagnostics, deferred_merges: &mut Vec::new() },
         )
         .expect("resolves");
 
@@ -3776,12 +3734,9 @@ mod tests {
             &obj,
             &ctx,
             &orbital_core_base::collections::IndexMap::default(),
-            &orbital_core_base::collections::IndexMap::default(),
-            &HashMap::new(),
+            ConsumerScope { schema_config: None, entity_ids: &orbital_core_base::collections::IndexMap::default(), listen_source_targets: &HashMap::new() },
             None,
-            &mut Vec::new(),
-            None,
-            &mut Vec::new(),
+            OrbitalRefSinks { diagnostics: &mut Vec::new(), deferred_merges: &mut Vec::new() },
         )
         .expect("resolves");
         let mut second = consumer_orbital("Local");
@@ -3790,12 +3745,9 @@ mod tests {
             &obj,
             &ctx,
             &orbital_core_base::collections::IndexMap::default(),
-            &orbital_core_base::collections::IndexMap::default(),
-            &HashMap::new(),
+            ConsumerScope { schema_config: None, entity_ids: &orbital_core_base::collections::IndexMap::default(), listen_source_targets: &HashMap::new() },
             None,
-            &mut Vec::new(),
-            None,
-            &mut Vec::new(),
+            OrbitalRefSinks { diagnostics: &mut Vec::new(), deferred_merges: &mut Vec::new() },
         )
         .expect("resolves");
 
@@ -3845,12 +3797,9 @@ mod tests {
             &obj,
             &ctx,
             &orbital_core_base::collections::IndexMap::default(),
-            &orbital_core_base::collections::IndexMap::default(),
-            &HashMap::new(),
+            ConsumerScope { schema_config: None, entity_ids: &orbital_core_base::collections::IndexMap::default(), listen_source_targets: &HashMap::new() },
             None,
-            &mut Vec::new(),
-            None,
-            &mut Vec::new(),
+            OrbitalRefSinks { diagnostics: &mut Vec::new(), deferred_merges: &mut Vec::new() },
         )
         .expect("resolves");
 
@@ -3997,12 +3946,9 @@ mod tests {
             &obj,
             &ctx,
             &orbital_core_base::collections::IndexMap::default(),
-            &orbital_core_base::collections::IndexMap::default(),
-            &HashMap::new(),
+            ConsumerScope { schema_config: None, entity_ids: &orbital_core_base::collections::IndexMap::default(), listen_source_targets: &HashMap::new() },
             None,
-            &mut diagnostics,
-            None,
-            &mut Vec::new(),
+            OrbitalRefSinks { diagnostics: &mut diagnostics, deferred_merges: &mut Vec::new() },
         )
         .expect("resolves");
         let aux = orbital
@@ -4079,12 +4025,9 @@ mod tests {
             &obj,
             &ctx,
             &orbital_core_base::collections::IndexMap::default(),
-            &orbital_core_base::collections::IndexMap::default(),
-            &HashMap::new(),
+            ConsumerScope { schema_config: None, entity_ids: &orbital_core_base::collections::IndexMap::default(), listen_source_targets: &HashMap::new() },
             None,
-            &mut diagnostics,
-            None,
-            &mut Vec::new(),
+            OrbitalRefSinks { diagnostics: &mut diagnostics, deferred_merges: &mut Vec::new() },
         )
         .expect("resolves");
 
@@ -4153,12 +4096,9 @@ mod tests {
             &obj,
             &ctx,
             &orbital_core_base::collections::IndexMap::default(),
-            &orbital_core_base::collections::IndexMap::default(),
-            &HashMap::new(),
+            ConsumerScope { schema_config: None, entity_ids: &orbital_core_base::collections::IndexMap::default(), listen_source_targets: &HashMap::new() },
             None,
-            &mut diagnostics,
-            None,
-            &mut Vec::new(),
+            OrbitalRefSinks { diagnostics: &mut diagnostics, deferred_merges: &mut Vec::new() },
         )
         .expect("resolves");
         assert_eq!(diagnostics.len(), 1);
@@ -4200,12 +4140,9 @@ mod tests {
             &obj,
             &ctx,
             &orbital_core_base::collections::IndexMap::default(),
-            &orbital_core_base::collections::IndexMap::default(),
-            &HashMap::new(),
+            ConsumerScope { schema_config: None, entity_ids: &orbital_core_base::collections::IndexMap::default(), listen_source_targets: &HashMap::new() },
             None,
-            &mut Vec::new(),
-            None,
-            &mut Vec::new(),
+            OrbitalRefSinks { diagnostics: &mut Vec::new(), deferred_merges: &mut Vec::new() },
         )
         .expect("resolves");
         let mut two = consumer_orbital("Two");
@@ -4214,12 +4151,9 @@ mod tests {
             &obj,
             &ctx,
             &orbital_core_base::collections::IndexMap::default(),
-            &orbital_core_base::collections::IndexMap::default(),
-            &HashMap::new(),
+            ConsumerScope { schema_config: None, entity_ids: &orbital_core_base::collections::IndexMap::default(), listen_source_targets: &HashMap::new() },
             None,
-            &mut Vec::new(),
-            None,
-            &mut Vec::new(),
+            OrbitalRefSinks { diagnostics: &mut Vec::new(), deferred_merges: &mut Vec::new() },
         )
         .expect("resolves");
 
@@ -4295,12 +4229,9 @@ mod tests {
             &obj,
             &ctx,
             &orbital_core_base::collections::IndexMap::default(),
-            &orbital_core_base::collections::IndexMap::default(),
-            &HashMap::new(),
+            ConsumerScope { schema_config: None, entity_ids: &orbital_core_base::collections::IndexMap::default(), listen_source_targets: &HashMap::new() },
             None,
-            &mut diagnostics,
-            None,
-            &mut Vec::new(),
+            OrbitalRefSinks { diagnostics: &mut diagnostics, deferred_merges: &mut Vec::new() },
         )
         .expect("resolves");
 
@@ -4388,12 +4319,9 @@ mod tests {
             &obj,
             &ctx,
             &orbital_core_base::collections::IndexMap::default(),
-            &orbital_core_base::collections::IndexMap::default(),
-            &HashMap::new(),
+            ConsumerScope { schema_config: None, entity_ids: &orbital_core_base::collections::IndexMap::default(), listen_source_targets: &HashMap::new() },
             None,
-            &mut diagnostics,
-            None,
-            &mut Vec::new(),
+            OrbitalRefSinks { diagnostics: &mut diagnostics, deferred_merges: &mut Vec::new() },
         )
         .expect("resolves");
 
@@ -4486,12 +4414,9 @@ mod tests {
             &obj,
             &ctx,
             &orbital_core_base::collections::IndexMap::default(),
-            &orbital_core_base::collections::IndexMap::default(),
-            &HashMap::new(),
+            ConsumerScope { schema_config: None, entity_ids: &orbital_core_base::collections::IndexMap::default(), listen_source_targets: &HashMap::new() },
             None,
-            &mut diagnostics,
-            None,
-            &mut Vec::new(),
+            OrbitalRefSinks { diagnostics: &mut diagnostics, deferred_merges: &mut Vec::new() },
         )
         .expect("resolves");
 
@@ -4651,7 +4576,7 @@ mod tests {
             ..Default::default()
         };
         let consumer_ids = <orbital_core_base::collections::IndexMap<_, _>>::from_iter([("LearnerLearner".to_string(), "ent_LEARNERLEARNERID000000000".to_string())]);
-        resolve_orbital_reference(&mut orbital, &obj, &ctx, &orbital_core_base::collections::IndexMap::default(), &consumer_ids, &HashMap::new(), None, &mut Vec::new(), None, &mut Vec::new())
+        resolve_orbital_reference(&mut orbital, &obj, &ctx, &orbital_core_base::collections::IndexMap::default(), ConsumerScope { schema_config: None, entity_ids: &consumer_ids, listen_source_targets: &HashMap::new() }, None, OrbitalRefSinks { diagnostics: &mut Vec::new(), deferred_merges: &mut Vec::new() })
             .expect("resolves");
         let target = |fields: &[FieldDefinition], name: &str| {
             fields.iter().find(|f| f.name.as_deref() == Some(name)).and_then(|f| f.relation.as_ref()).map(|r| r.entity.clone())
@@ -4696,7 +4621,7 @@ mod tests {
             ])),
             ..Default::default()
         };
-        resolve_orbital_reference(&mut orbital, &obj, &ctx, &orbital_core_base::collections::IndexMap::default(), &orbital_core_base::collections::IndexMap::default(), &HashMap::new(), None, &mut Vec::new(), None, &mut Vec::new())
+        resolve_orbital_reference(&mut orbital, &obj, &ctx, &orbital_core_base::collections::IndexMap::default(), ConsumerScope { schema_config: None, entity_ids: &orbital_core_base::collections::IndexMap::default(), listen_source_targets: &HashMap::new() }, None, OrbitalRefSinks { diagnostics: &mut Vec::new(), deferred_merges: &mut Vec::new() })
             .expect("resolves");
         let shape = orbital.expects.iter().flatten().find_map(|e| match e {
             orbital_core_base::schema::ExpectDeclaration::Entity { shape: Some(shape), .. } if shape.iter().any(|f| f.name.as_deref() == Some("courseId")) => Some(shape.clone()),
@@ -4737,7 +4662,7 @@ mod tests {
                 only: Some(only.iter().map(|n| n.to_string()).collect()),
                 ..Default::default()
             };
-            resolve_orbital_reference(&mut orbital, &obj, &ctx, &orbital_core_base::collections::IndexMap::default(), &orbital_core_base::collections::IndexMap::default(), &HashMap::new(), None, &mut Vec::new(), None, &mut Vec::new())
+            resolve_orbital_reference(&mut orbital, &obj, &ctx, &orbital_core_base::collections::IndexMap::default(), ConsumerScope { schema_config: None, entity_ids: &orbital_core_base::collections::IndexMap::default(), listen_source_targets: &HashMap::new() }, None, OrbitalRefSinks { diagnostics: &mut Vec::new(), deferred_merges: &mut Vec::new() })
                 .expect("resolves");
             orbital
         };
@@ -4777,7 +4702,7 @@ mod tests {
                 omit: Some(omit.iter().map(|n| n.to_string()).collect()),
                 ..Default::default()
             };
-            resolve_orbital_reference(&mut orbital, &obj, &ctx, &orbital_core_base::collections::IndexMap::default(), &orbital_core_base::collections::IndexMap::default(), &HashMap::new(), None, &mut Vec::new(), None, &mut Vec::new())
+            resolve_orbital_reference(&mut orbital, &obj, &ctx, &orbital_core_base::collections::IndexMap::default(), ConsumerScope { schema_config: None, entity_ids: &orbital_core_base::collections::IndexMap::default(), listen_source_targets: &HashMap::new() }, None, OrbitalRefSinks { diagnostics: &mut Vec::new(), deferred_merges: &mut Vec::new() })
                 .expect("resolves");
             orbital
         };
@@ -4822,7 +4747,7 @@ mod tests {
                 omit: Some(omit.iter().map(|n| n.to_string()).collect()),
                 ..Default::default()
             };
-            resolve_orbital_reference(&mut orbital, &obj, &ctx, &orbital_core_base::collections::IndexMap::default(), &orbital_core_base::collections::IndexMap::default(), &HashMap::new(), None, &mut Vec::new(), None, &mut Vec::new())
+            resolve_orbital_reference(&mut orbital, &obj, &ctx, &orbital_core_base::collections::IndexMap::default(), ConsumerScope { schema_config: None, entity_ids: &orbital_core_base::collections::IndexMap::default(), listen_source_targets: &HashMap::new() }, None, OrbitalRefSinks { diagnostics: &mut Vec::new(), deferred_merges: &mut Vec::new() })
                 .expect("resolves");
             orbital
         };
@@ -4860,7 +4785,7 @@ mod tests {
         orbital.uses = Some(vec![UseDeclaration { lazy: None, from: orbital_core_base::schema::NonEmptyText::lit("queue"), alias: orbital_core_base::schema::NonEmptyText::lit("Up"), config: None }]);
         let obj = OrbitalRefObject { reference: "Up.orbitals.QueueOrbital".to_string(), ..Default::default() };
         super::super::trait_facts::reset_use_builds();
-        resolve_orbital_reference(&mut orbital, &obj, &ctx, &orbital_core_base::collections::IndexMap::default(), &orbital_core_base::collections::IndexMap::default(), &HashMap::new(), None, &mut Vec::new(), None, &mut Vec::new())
+        resolve_orbital_reference(&mut orbital, &obj, &ctx, &orbital_core_base::collections::IndexMap::default(), ConsumerScope { schema_config: None, entity_ids: &orbital_core_base::collections::IndexMap::default(), listen_source_targets: &HashMap::new() }, None, OrbitalRefSinks { diagnostics: &mut Vec::new(), deferred_merges: &mut Vec::new() })
             .expect("resolves");
         assert_eq!(super::super::trait_facts::use_builds(), 3, "one TraitUse build per distinct upstream trait, not one per read site");
     }
@@ -5094,12 +5019,9 @@ mod tests {
                 &obj,
                 &ctx,
                 &orbital_core_base::collections::IndexMap::default(),
-                &consumer_ids,
-                &HashMap::new(),
+                ConsumerScope { schema_config: None, entity_ids: &consumer_ids, listen_source_targets: &HashMap::new() },
                 None,
-                &mut Vec::new(),
-                None,
-                &mut merges,
+                OrbitalRefSinks { diagnostics: &mut Vec::new(), deferred_merges: &mut merges },
             )
             .map(|()| merges)
         };
@@ -5132,12 +5054,9 @@ mod tests {
             &obj,
             &ctx,
             &orbital_core_base::collections::IndexMap::default(),
-            &orbital_core_base::collections::IndexMap::default(),
-            &HashMap::new(),
+            ConsumerScope { schema_config: None, entity_ids: &orbital_core_base::collections::IndexMap::default(), listen_source_targets: &HashMap::new() },
             None,
-            &mut Vec::new(),
-            None,
-            &mut merges,
+            OrbitalRefSinks { diagnostics: &mut Vec::new(), deferred_merges: &mut merges },
         );
         assert!(merges.is_empty());
     }
@@ -5190,12 +5109,9 @@ mod tests {
             &obj,
             &ctx,
             &orbital_core_base::collections::IndexMap::default(),
-            &consumer_ids,
-            &HashMap::new(),
+            ConsumerScope { schema_config: None, entity_ids: &consumer_ids, listen_source_targets: &HashMap::new() },
             None,
-            &mut diagnostics,
-            None,
-            &mut Vec::new(),
+            OrbitalRefSinks { diagnostics: &mut diagnostics, deferred_merges: &mut Vec::new() },
         )
         .expect("resolves");
 
@@ -5299,12 +5215,9 @@ mod tests {
             obj,
             ctx,
             &orbital_core_base::collections::IndexMap::default(),
-            &orbital_core_base::collections::IndexMap::default(),
-            &HashMap::new(),
+            ConsumerScope { schema_config: None, entity_ids: &orbital_core_base::collections::IndexMap::default(), listen_source_targets: &HashMap::new() },
             None,
-            &mut Vec::new(),
-            None,
-            &mut Vec::new(),
+            OrbitalRefSinks { diagnostics: &mut Vec::new(), deferred_merges: &mut Vec::new() },
         )
         .expect("resolves");
         orbital
@@ -5473,12 +5386,9 @@ mod tests {
             &obj,
             &ctx,
             &orbital_core_base::collections::IndexMap::default(),
-            &orbital_core_base::collections::IndexMap::default(),
-            &HashMap::new(),
-            Some(&consumer_schema_config),
-            &mut diagnostics,
+            ConsumerScope { schema_config: Some(&consumer_schema_config), entity_ids: &orbital_core_base::collections::IndexMap::default(), listen_source_targets: &HashMap::new() },
             None,
-            &mut Vec::new(),
+            OrbitalRefSinks { diagnostics: &mut diagnostics, deferred_merges: &mut Vec::new() },
         )
         .expect("resolves");
 
@@ -5565,12 +5475,9 @@ mod tests {
             &obj,
             &ctx,
             &orbital_core_base::collections::IndexMap::default(),
-            &consumer_ids,
-            &HashMap::new(),
+            ConsumerScope { schema_config: None, entity_ids: &consumer_ids, listen_source_targets: &HashMap::new() },
             None,
-            &mut diagnostics,
-            None,
-            &mut Vec::new(),
+            OrbitalRefSinks { diagnostics: &mut diagnostics, deferred_merges: &mut Vec::new() },
         )
         .expect("resolves");
         let EntityRef::Inline(entity) = &orbital.entity else {
@@ -5646,12 +5553,9 @@ mod tests {
             &obj,
             &ctx,
             &orbital_core_base::collections::IndexMap::default(),
-            &orbital_core_base::collections::IndexMap::default(),
-            &HashMap::new(),
+            ConsumerScope { schema_config: None, entity_ids: &orbital_core_base::collections::IndexMap::default(), listen_source_targets: &HashMap::new() },
             None,
-            &mut diagnostics,
-            None,
-            &mut Vec::new(),
+            OrbitalRefSinks { diagnostics: &mut diagnostics, deferred_merges: &mut Vec::new() },
         )
         .expect("resolves");
 
@@ -5702,12 +5606,9 @@ mod tests {
             &obj,
             &ctx,
             &orbital_core_base::collections::IndexMap::default(),
-            &orbital_core_base::collections::IndexMap::default(),
-            &HashMap::new(),
+            ConsumerScope { schema_config: None, entity_ids: &orbital_core_base::collections::IndexMap::default(), listen_source_targets: &HashMap::new() },
             None,
-            &mut diagnostics,
-            None,
-            &mut Vec::new(),
+            OrbitalRefSinks { diagnostics: &mut diagnostics, deferred_merges: &mut Vec::new() },
         )
         .expect("resolves");
         // `Other` is out-of-orbital and unmapped in this test (it isn't
@@ -5756,12 +5657,9 @@ mod tests {
             &obj,
             &ctx,
             &orbital_core_base::collections::IndexMap::default(),
-            &orbital_core_base::collections::IndexMap::default(),
-            &HashMap::new(),
+            ConsumerScope { schema_config: None, entity_ids: &orbital_core_base::collections::IndexMap::default(), listen_source_targets: &HashMap::new() },
             None,
-            &mut diagnostics,
-            None,
-            &mut Vec::new(),
+            OrbitalRefSinks { diagnostics: &mut diagnostics, deferred_merges: &mut Vec::new() },
         )
         .expect("resolves");
         // `Other` is out-of-orbital and unmapped in this test (it isn't
@@ -5819,12 +5717,9 @@ mod tests {
             &obj,
             &ctx,
             &orbital_core_base::collections::IndexMap::default(),
-            &orbital_core_base::collections::IndexMap::default(),
-            &HashMap::new(),
+            ConsumerScope { schema_config: None, entity_ids: &orbital_core_base::collections::IndexMap::default(), listen_source_targets: &HashMap::new() },
             None,
-            &mut diagnostics,
-            None,
-            &mut Vec::new(),
+            OrbitalRefSinks { diagnostics: &mut diagnostics, deferred_merges: &mut Vec::new() },
         )
         .expect("resolves");
 
@@ -5924,12 +5819,9 @@ mod tests {
             &obj,
             &ctx,
             &orbital_core_base::collections::IndexMap::default(),
-            &consumer_ids,
-            &HashMap::new(),
+            ConsumerScope { schema_config: None, entity_ids: &consumer_ids, listen_source_targets: &HashMap::new() },
             None,
-            &mut diagnostics,
-            None,
-            &mut Vec::new(),
+            OrbitalRefSinks { diagnostics: &mut diagnostics, deferred_merges: &mut Vec::new() },
         )
         .expect("resolves");
 
@@ -6013,12 +5905,9 @@ mod tests {
             obj,
             &ctx,
             &orbital_core_base::collections::IndexMap::default(),
-            &orbital_core_base::collections::IndexMap::default(),
-            &HashMap::new(),
+            ConsumerScope { schema_config: None, entity_ids: &orbital_core_base::collections::IndexMap::default(), listen_source_targets: &HashMap::new() },
             None,
-            &mut diagnostics,
-            None,
-            &mut Vec::new(),
+            OrbitalRefSinks { diagnostics: &mut diagnostics, deferred_merges: &mut Vec::new() },
         )?;
         Ok(orbital)
     }
@@ -6114,12 +6003,9 @@ mod tests {
             &obj,
             &ctx,
             &orbital_core_base::collections::IndexMap::default(),
-            &orbital_core_base::collections::IndexMap::default(),
-            &HashMap::new(),
+            ConsumerScope { schema_config: None, entity_ids: &orbital_core_base::collections::IndexMap::default(), listen_source_targets: &HashMap::new() },
             None,
-            &mut diagnostics,
-            None,
-            &mut Vec::new(),
+            OrbitalRefSinks { diagnostics: &mut diagnostics, deferred_merges: &mut Vec::new() },
         )
         .expect("resolves");
         let blob = embedded_tokens(&orbital, "Host");
@@ -6139,12 +6025,9 @@ mod tests {
             &obj,
             &ctx,
             &orbital_core_base::collections::IndexMap::default(),
-            &orbital_core_base::collections::IndexMap::default(),
-            &HashMap::new(),
+            ConsumerScope { schema_config: None, entity_ids: &orbital_core_base::collections::IndexMap::default(), listen_source_targets: &HashMap::new() },
             None,
-            &mut diagnostics,
-            None,
-            &mut Vec::new(),
+            OrbitalRefSinks { diagnostics: &mut diagnostics, deferred_merges: &mut Vec::new() },
         )
         .expect("resolves");
         assert!(embedded_tokens(&orbital, "Host").contains("@trait.Mine"));
@@ -6197,12 +6080,9 @@ mod tests {
             &obj,
             &ctx,
             &orbital_core_base::collections::IndexMap::default(),
-            &orbital_core_base::collections::IndexMap::default(),
-            &HashMap::new(),
+            ConsumerScope { schema_config: None, entity_ids: &orbital_core_base::collections::IndexMap::default(), listen_source_targets: &HashMap::new() },
             None,
-            &mut diagnostics,
-            None,
-            &mut Vec::new(),
+            OrbitalRefSinks { diagnostics: &mut diagnostics, deferred_merges: &mut Vec::new() },
         )?;
         Ok(orbital)
     }
@@ -6260,12 +6140,9 @@ mod tests {
             &ref_with_listens(json!([]), None),
             &ctx,
             &orbital_core_base::collections::IndexMap::default(),
-            &orbital_core_base::collections::IndexMap::default(),
-            &HashMap::new(),
+            ConsumerScope { schema_config: None, entity_ids: &orbital_core_base::collections::IndexMap::default(), listen_source_targets: &HashMap::new() },
             None,
-            &mut diagnostics,
-            None,
-            &mut Vec::new(),
+            OrbitalRefSinks { diagnostics: &mut diagnostics, deferred_merges: &mut Vec::new() },
         )?;
         Ok(orbital)
     }
@@ -6332,12 +6209,9 @@ mod tests {
             &ref_with_listens(json!([]), None),
             &ctx,
             &orbital_core_base::collections::IndexMap::default(),
-            &orbital_core_base::collections::IndexMap::default(),
-            &HashMap::new(),
+            ConsumerScope { schema_config: None, entity_ids: &orbital_core_base::collections::IndexMap::default(), listen_source_targets: &HashMap::new() },
             None,
-            &mut diagnostics,
-            None,
-            &mut Vec::new(),
+            OrbitalRefSinks { diagnostics: &mut diagnostics, deferred_merges: &mut Vec::new() },
         )?;
         Ok(orbital)
     }
@@ -6433,12 +6307,9 @@ mod tests {
             &obj,
             &ctx,
             &orbital_core_base::collections::IndexMap::default(),
-            &orbital_core_base::collections::IndexMap::default(),
-            &HashMap::new(),
+            ConsumerScope { schema_config: None, entity_ids: &orbital_core_base::collections::IndexMap::default(), listen_source_targets: &HashMap::new() },
             None,
-            &mut diagnostics,
-            None,
-            &mut Vec::new(),
+            OrbitalRefSinks { diagnostics: &mut diagnostics, deferred_merges: &mut Vec::new() },
         )
         .expect("resolves");
 
@@ -6492,12 +6363,9 @@ mod tests {
             &obj,
             &ctx,
             &orbital_core_base::collections::IndexMap::default(),
-            &orbital_core_base::collections::IndexMap::default(),
-            &HashMap::new(),
+            ConsumerScope { schema_config: None, entity_ids: &orbital_core_base::collections::IndexMap::default(), listen_source_targets: &HashMap::new() },
             None,
-            &mut diagnostics,
-            None,
-            &mut Vec::new(),
+            OrbitalRefSinks { diagnostics: &mut diagnostics, deferred_merges: &mut Vec::new() },
         )
         .expect("resolves");
         let cfg = kept_trait(&orbital, "LocalA")
@@ -6595,12 +6463,9 @@ mod tests {
             &obj,
             &ctx,
             &orbital_core_base::collections::IndexMap::default(),
-            &orbital_core_base::collections::IndexMap::default(),
-            &HashMap::new(),
+            ConsumerScope { schema_config: None, entity_ids: &orbital_core_base::collections::IndexMap::default(), listen_source_targets: &HashMap::new() },
             None,
-            &mut diagnostics,
-            None,
-            &mut Vec::new(),
+            OrbitalRefSinks { diagnostics: &mut diagnostics, deferred_merges: &mut Vec::new() },
         )
         .expect("resolves");
 
@@ -6646,12 +6511,9 @@ mod tests {
             &obj,
             &ctx,
             &orbital_core_base::collections::IndexMap::default(),
-            &orbital_core_base::collections::IndexMap::default(),
-            &HashMap::new(),
+            ConsumerScope { schema_config: None, entity_ids: &orbital_core_base::collections::IndexMap::default(), listen_source_targets: &HashMap::new() },
             None,
-            &mut diagnostics,
-            None,
-            &mut Vec::new(),
+            OrbitalRefSinks { diagnostics: &mut diagnostics, deferred_merges: &mut Vec::new() },
         )
         .expect("resolves");
 
@@ -6699,12 +6561,9 @@ mod tests {
             &obj,
             &ctx,
             &orbital_core_base::collections::IndexMap::default(),
-            &orbital_core_base::collections::IndexMap::default(),
-            &HashMap::new(),
+            ConsumerScope { schema_config: None, entity_ids: &orbital_core_base::collections::IndexMap::default(), listen_source_targets: &HashMap::new() },
             None,
-            &mut diagnostics,
-            None,
-            &mut Vec::new(),
+            OrbitalRefSinks { diagnostics: &mut diagnostics, deferred_merges: &mut Vec::new() },
         )
         .expect("resolves");
 
@@ -6760,12 +6619,9 @@ mod tests {
             &obj,
             &ctx,
             &orbital_core_base::collections::IndexMap::default(),
-            &consumer_entity_ids,
-            &HashMap::new(),
+            ConsumerScope { schema_config: None, entity_ids: &consumer_entity_ids, listen_source_targets: &HashMap::new() },
             None,
-            &mut diagnostics,
-            None,
-            &mut Vec::new(),
+            OrbitalRefSinks { diagnostics: &mut diagnostics, deferred_merges: &mut Vec::new() },
         )
         .expect("resolves");
 
@@ -6848,12 +6704,9 @@ mod tests {
             &obj,
             &ctx,
             &orbital_core_base::collections::IndexMap::default(),
-            &orbital_core_base::collections::IndexMap::default(),
-            &HashMap::new(),
+            ConsumerScope { schema_config: None, entity_ids: &orbital_core_base::collections::IndexMap::default(), listen_source_targets: &HashMap::new() },
             None,
-            &mut Vec::new(),
-            None,
-            &mut Vec::new(),
+            OrbitalRefSinks { diagnostics: &mut Vec::new(), deferred_merges: &mut Vec::new() },
         )
         .expect("resolves");
         orbital
@@ -6910,12 +6763,9 @@ mod tests {
             &obj,
             &ctx,
             &orbital_core_base::collections::IndexMap::default(),
-            &orbital_core_base::collections::IndexMap::default(),
-            &HashMap::new(),
+            ConsumerScope { schema_config: None, entity_ids: &orbital_core_base::collections::IndexMap::default(), listen_source_targets: &HashMap::new() },
             None,
-            &mut Vec::new(),
-            None,
-            &mut Vec::new(),
+            OrbitalRefSinks { diagnostics: &mut Vec::new(), deferred_merges: &mut Vec::new() },
         )
         .expect("resolves");
         orbital
@@ -6945,8 +6795,9 @@ mod tests {
         resolve_orbital_reference(
             &mut orbital, &obj, &ctx,
             &orbital_core_base::collections::IndexMap::default(),
-            &orbital_core_base::collections::IndexMap::default(),
-            &HashMap::new(), None, &mut Vec::new(), None, &mut Vec::new(),
+            ConsumerScope { schema_config: None, entity_ids: &orbital_core_base::collections::IndexMap::default(), listen_source_targets: &HashMap::new() },
+            None,
+            OrbitalRefSinks { diagnostics: &mut Vec::new(), deferred_merges: &mut Vec::new() },
         )
         .expect("resolves");
         let out = serde_json::to_string(&orbital.traits).expect("json");
@@ -6986,12 +6837,9 @@ mod tests {
             &obj,
             &ctx,
             &orbital_core_base::collections::IndexMap::default(),
-            &orbital_core_base::collections::IndexMap::default(),
-            &HashMap::new(),
+            ConsumerScope { schema_config: None, entity_ids: &orbital_core_base::collections::IndexMap::default(), listen_source_targets: &HashMap::new() },
             None,
-            &mut Vec::new(),
-            None,
-            &mut Vec::new(),
+            OrbitalRefSinks { diagnostics: &mut Vec::new(), deferred_merges: &mut Vec::new() },
         )
         .expect("resolves");
         crate::phases::inline::rewrite::resolve_orbital_type_param_sentinels(&mut orbital).expect("shapes close");

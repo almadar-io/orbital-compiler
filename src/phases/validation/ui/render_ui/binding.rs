@@ -1719,7 +1719,7 @@ mod array_element_kind_tests {
     #[test]
     fn struct_array_knob_into_string_array_prop_is_an_error() {
         let t = trait_with_config(struct_knob());
-        let errs = mismatches(&t, "timeline", "fields", "@config.fields");
+        let errs = mismatches(&t, "timeline", "tagFields", "@config.fields");
         assert_eq!(errs.len(), 1, "{errs:?}");
         assert!(errs[0].message.contains("object"), "{errs:?}");
     }
@@ -1727,7 +1727,7 @@ mod array_element_kind_tests {
     #[test]
     fn control_string_array_knob_into_string_array_prop_is_fine() {
         let t = trait_with_config(serde_json::json!({ "fields": { "type": "[string]" } }));
-        assert!(mismatches(&t, "timeline", "fields", "@config.fields").is_empty());
+        assert!(mismatches(&t, "timeline", "tagFields", "@config.fields").is_empty());
     }
 
     #[test]
@@ -1748,8 +1748,8 @@ mod array_element_kind_tests {
     #[test]
     fn edge_unresolved_element_kind_defers() {
         let t = trait_with_config(serde_json::json!({ "fields": { "type": "[FieldSpec]" } }));
-        assert!(mismatches(&t, "timeline", "fields", "@config.fields").is_empty());
-        assert!(mismatches(&t, "timeline", "fields", "@config.missing").is_empty());
+        assert!(mismatches(&t, "timeline", "tagFields", "@config.fields").is_empty());
+        assert!(mismatches(&t, "timeline", "tagFields", "@config.missing").is_empty());
     }
 }
 

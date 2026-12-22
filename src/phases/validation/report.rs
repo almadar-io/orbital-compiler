@@ -413,7 +413,7 @@ fn inline_failure(e: &InlineError, options: &CompilerOptions, locator: Option<&d
         InlineError::Loader(LoaderError::StdLibNotConfigured)
             | InlineError::Loader(LoaderError::ScopedPackageNotConfigured(_))
             | InlineError::Loader(LoaderError::BehaviorAmbiguous { .. })
-            | InlineError::Loader(LoaderError::PrefixConflict { .. })
+            | InlineError::Loader(LoaderError::PrefixConflict(_))
     );
     let needs_install = inline_error_needs_install(e);
     let lookup = match e {
@@ -638,7 +638,7 @@ fn core_parts(
     }
 
     let comprehensive = tracing::info_span!(target: ns::COMPILER, "validate").in_scope(|| {
-        validate_comprehensive_full(&schema, extra_patterns, language, service_registry, options.inline.loader_config.packages.clone())
+        validate_comprehensive_full(&schema, extra_patterns, language, service_registry)
     });
     let unbound = undeclared_entity_knobs(&schema);
     for knob in &unbound {

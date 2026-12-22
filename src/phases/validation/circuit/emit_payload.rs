@@ -908,6 +908,7 @@ fn missing_into_non_null_field(
 ///     precisely the two `produces` declarations that were factually wrong
 ///     (`fetch`/`ref` claimed a bare entity while every executor emits
 ///     `{data, totalCount}`).
+///
 /// Because the rule is stated over any operator's real produced shape, it also
 /// catches the mirror-image defect the old checks were blind to: an event
 /// declaring a field that the operator never emits at all.

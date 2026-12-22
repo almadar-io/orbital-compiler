@@ -16,20 +16,25 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use super::compose_behaviors::{compose_behaviors, ComposeBehaviorsInput};
 use super::event_wiring::EventWiringEntry;
 
+pub type OrganismOf<'a> = &'a dyn Fn(&str) -> Option<String>;
+pub type OrganismOrderOf<'a> = &'a dyn Fn(&str) -> Option<f64>;
+pub type AtomTraitOf<'a> = &'a dyn Fn(&Value, &str) -> Option<Value>;
+pub type ImportLookup<'a> = &'a dyn Fn(&Value) -> Option<Value>;
+
 /// The registry answers composition reads. Each is optional, and its absence changes what composition does
 /// (no `organism_of`: no namespacing and no landing nav).
 #[derive(Default)]
 pub struct ComposeLookups<'a> {
     /// The organism an orbital came from.
-    pub organism_of: Option<&'a dyn Fn(&str) -> Option<String>>,
+    pub organism_of: Option<OrganismOf<'a>>,
     /// An orbital's position among its organism's declared orbitals.
-    pub organism_order_of: Option<&'a dyn Fn(&str) -> Option<f64>>,
+    pub organism_order_of: Option<OrganismOrderOf<'a>>,
     /// The atom's own declaration of a trait a reference names (`Alias.traits.T` through the orbital's `uses`).
-    pub atom_trait_of: Option<&'a dyn Fn(&Value, &str) -> Option<Value>>,
+    pub atom_trait_of: Option<AtomTraitOf<'a>>,
     /// An orbital import's source orbital.
-    pub imported_orbital_of: Option<&'a dyn Fn(&Value) -> Option<Value>>,
+    pub imported_orbital_of: Option<ImportLookup<'a>>,
     /// The program an orbital import's source orbital belongs to.
-    pub imported_program_of: Option<&'a dyn Fn(&Value) -> Option<Value>>,
+    pub imported_program_of: Option<ImportLookup<'a>>,
 }
 
 /// `compose_app_from_files`'s options beyond the lookups.
@@ -975,12 +980,19 @@ fn rewrite_demoted_identity_expects(
     Ok(rewrites)
 }
 
+/// One relation field moved from a demoted entity to the winner.
+struct FieldRetarget {
+    field: String,
+    from: String,
+    to: String,
+}
+
 fn retarget_owner_relation_fields(
     entity: &Value,
     field_names: Option<&BTreeSet<String>>,
     demoted: &HashSet<String>,
     winner: &Value,
-) -> Option<(Value, Vec<(String, String, String)>)> {
+) -> Option<(Value, Vec<FieldRetarget>)> {
     let field_names = field_names?;
     let winner_name = str_of(winner, "name").unwrap_or("").to_string();
     let mut applied = Vec::new();
@@ -999,7 +1011,7 @@ fn retarget_owner_relation_fields(
             if !demoted.contains(target) {
                 return f.clone();
             }
-            applied.push((name.to_string(), target.to_string(), winner_name.clone()));
+            applied.push(FieldRetarget { field: name.to_string(), from: target.to_string(), to: winner_name.clone() });
             let mut relation = f["relation"].clone();
             relation["entity"] = Value::string(winner_name.clone());
             if relation.get("entityId").is_some() {
@@ -1075,7 +1087,7 @@ fn retarget_demoted_owner_relations(
                 &winner_entity,
             ) {
                 def["entity"] = replaced;
-                for (field, from, to) in applied {
+                for FieldRetarget { field, from, to } in applied {
                     retargets.push(json!({ "orbitalName": def_name, "entityName": name, "field": field, "fromEntity": from, "toEntity": to }));
                 }
             }
@@ -1093,7 +1105,7 @@ fn retarget_demoted_owner_relations(
                     &winner_entity,
                 ) {
                     *er = replaced;
-                    for (field, from, to) in applied {
+                    for FieldRetarget { field, from, to } in applied {
                         retargets.push(json!({ "orbitalName": def_name, "entityName": name, "field": field, "fromEntity": from, "toEntity": to }));
                     }
                 }
@@ -1320,7 +1332,7 @@ fn imported_page_paths(
 
 fn collect_owned_pages(
     orbitals: &[Value],
-    imported: Option<&dyn Fn(&Value) -> Option<Value>>,
+    imported: Option<ImportLookup<'_>>,
 ) -> BTreeSet<String> {
     let mut owned = BTreeSet::new();
     let mut traits = BTreeSet::new();
@@ -1404,7 +1416,7 @@ fn link_landing_pages(
     config: &Value,
     organism_of: &dyn Fn(&str) -> Option<String>,
     nav_declaring: &[String],
-    organism_order_of: Option<&dyn Fn(&str) -> Option<f64>>,
+    organism_order_of: Option<OrganismOrderOf<'_>>,
 ) -> (Value, Vec<Value>) {
     let nav_knobs: Vec<(&Shared<String>, &Value)> = config
         .as_object()
@@ -1818,7 +1830,7 @@ fn rename_entity_in(
     orbital: &Value,
     from: &str,
     to: &str,
-    atom_trait_of: Option<&dyn Fn(&Value, &str) -> Option<Value>>,
+    atom_trait_of: Option<AtomTraitOf<'_>>,
 ) -> Value {
     let mut tree = orbital.clone();
     if let Some(atom_of) = atom_trait_of {
@@ -1911,7 +1923,7 @@ fn rename_entity_in_file(
     file: &Value,
     from: &str,
     to: &str,
-    atom_trait_of: Option<&dyn Fn(&Value, &str) -> Option<Value>>,
+    atom_trait_of: Option<AtomTraitOf<'_>>,
     now: &str,
 ) -> Value {
     if !is_schema(file) {
@@ -2694,7 +2706,7 @@ pub fn union_os_grants(a: Option<&Value>, b: Option<&Value>) -> Result<Value, St
 
 fn with_upstream_os_grants(
     files: Vec<Value>,
-    imported: Option<&dyn Fn(&Value) -> Option<Value>>,
+    imported: Option<ImportLookup<'_>>,
 ) -> Result<Vec<Value>, String> {
     let grant = |o: &mut Value| -> Result<(), String> {
         if o.get("reference").is_none() {
@@ -2733,7 +2745,7 @@ fn with_upstream_os_grants(
 
 fn declared_reach(
     files: &[Value],
-    imported_program: Option<&dyn Fn(&Value) -> Option<Value>>,
+    imported_program: Option<ImportLookup<'_>>,
 ) -> (Vec<Value>, Vec<Value>) {
     let mut inbound: Vec<Value> = Vec::new();
     let mut egress: Vec<Value> = Vec::new();
@@ -2880,8 +2892,8 @@ pub fn compose_programs(
                     continue;
                 };
                 let name = behavior_name(from).to_string();
-                if !loaded.contains_key(&name) {
-                    loaded.insert(name, load_source(from)?);
+                if let std::collections::hash_map::Entry::Vacant(slot) = loaded.entry(name) {
+                    slot.insert(load_source(from)?);
                 }
             }
         }
@@ -3038,7 +3050,7 @@ fn orbital_knob_is_read(orbital: &Value, knob: &str) -> bool {
         let declares = config.is_some_and(|c| c.get(knob).is_some());
         (!declares && body_reads_config_knob(t, knob, false))
             || config.into_iter().flatten().any(|(name, entry)| {
-                config_forward_tokens(entry).iter().any(|token| *token == forward) && body_reads_config_knob(t, name.as_ref(), false)
+                config_forward_tokens(entry).contains(&forward) && body_reads_config_knob(t, name.as_ref(), false)
             })
     })
 }
@@ -3079,7 +3091,7 @@ pub fn apply_compose_overrides(schema: &mut Value, overrides: &Value) -> Result<
             [one] => *one,
             many => return Err(format!("override \"{key}\" is ambiguous: {} traits or orbitals are named {trait_name}", many.len())),
         };
-        let owner = elem_of(&schema, "orbitals", oi).and_then(|o| str_of(o, "name")).unwrap_or_default().to_string();
+        let owner = elem_of(schema, "orbitals", oi).and_then(|o| str_of(o, "name")).unwrap_or_default().to_string();
         let Some(orbital) = elem_of_mut(schema, "orbitals", oi) else {
             return Err(format!("override \"{key}\" names no orbital {trait_name} in the composed program"));
         };

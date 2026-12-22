@@ -3,7 +3,7 @@
 use super::InlineError;
 use orbital_core_base::schema::{
     ConfigField, EntityDefinition, EntityRef, ExpectDeclaration, Orbital, PageRef, PayloadField,
-    ServiceRef, ThemeRef, TraitBinding, TraitReference,
+    ServiceRef, ThemeRef, TraitReference,
 };
 use std::collections::{BTreeMap, HashMap};
 
@@ -18,9 +18,11 @@ fn declares_id(tr: &TraitReference, want_id: &str) -> bool {
 fn declares_name(tr: &TraitReference, trait_name: &str) -> bool {
     match tr {
         TraitReference::Inline(_) | TraitReference::Bound { .. } => tr.trait_name() == Some(trait_name),
-        TraitReference::Reference { binding: TraitBinding { name: Some(n), .. }, .. } => n == trait_name,
-        TraitReference::Reference { reference: Some(r), .. } => r.ends_with(&format!(".{}", trait_name)),
-        TraitReference::Reference { .. } => false,
+        TraitReference::Reference { reference, binding, .. } => match (&binding.name, reference) {
+            (Some(n), _) => n == trait_name,
+            (None, Some(r)) => r.ends_with(&format!(".{}", trait_name)),
+            (None, None) => false,
+        },
     }
 }
 
@@ -563,7 +565,7 @@ impl InlineContext {
     ) -> Option<EntityDefinition> {
         let entry = self.aliases.get(alias)?;
         let (orbital, matched) = Self::find_orbital_for_trait(entry, trait_name, trait_ref_id)?;
-        let linked = orbital_core_eval::link::linked(&matched);
+        let linked = orbital_core_eval::link::linked(matched);
         let bound = match matched {
             TraitReference::Inline(_) | TraitReference::Bound { .. } => linked.as_ref().and_then(|def| def.linked_entity.as_deref()),
             TraitReference::Reference { binding, .. } => binding.linked_entity.as_deref(),
@@ -651,9 +653,10 @@ impl InlineContext {
                     }
                     TraitReference::Reference {
                         ref_id: rid,
-                        binding: TraitBinding { id, .. },
+                        binding,
                         ..
                     } => {
+                        let id = &binding.id;
                         // Match the entry's TARGET id (transitive re-export
                         // semantics) OR its LOCAL declaration id (the
                         // composed-surface backbone mints one per Reference
@@ -856,9 +859,10 @@ impl InlineContext {
                     }
                     TraitReference::Reference {
                         reference,
-                        binding: TraitBinding { name: trait_name, .. },
+                        binding,
                         ..
                     } => {
+                        let trait_name = &binding.name;
                         // Check if the reference matches or name matches
                         if trait_name.as_deref() == Some(name) {
                             // Return as-is - it's still a reference that might need further resolution

@@ -161,9 +161,9 @@ fn guard_narrows_into(
 /// the same "does the literal string still read `@config.<key>`" test
 /// `ORB_CONFIG_DANGLING_REF` / `ORB_O_CONFIG_DEAD_KNOB` run.
 ///
-/// Called alongside `validate_effect` from the same effects walk (mirrors
+/// Called alongside `validate_effect_in` from the same effects walk (mirrors
 /// `validate_emit_against_declaration`'s call-site shape) rather than from
-/// inside `validate_effect`'s per-operator dispatch, so the owning trait's
+/// inside `validate_effect_in`'s per-operator dispatch, so the owning trait's
 /// name reaches the message without widening that function's already-long
 /// argument list.
 pub(crate) fn validate_set_required_field_from_optional_knob(
@@ -499,15 +499,11 @@ pub(crate) fn validate_set_return_type(
 /// `(persist create|upsert|update E { field: <expr> })`: each expression-valued field of the row literal is checked
 /// against the declared type of `E`'s field, absence included, as `set` checks a value against its target (the same finding); literal
 /// values are the lint's (`ORB_X_ROW_LITERAL_FIELD_TYPE_MISMATCH` in std-orb-lint-effect-forms).
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn validate_persist_row_types(
     arr: &[SExpression],
     path: &str,
     entity_definitions: &HashMap<String, EntityDefinition>,
-    entity_field_types: &HashMap<String, EntityFieldMeta>,
-    payload_field_types: &HashMap<String, String>,
-    schema: Option<&OrbitalSchema>,
-    types: Option<&BindingTypes>,
+    ctx: &ExprReturnCtx<'_>,
     guard: Option<&SExpression>,
 ) -> ValidationResult {
     let mut result = ValidationResult::new();
@@ -526,12 +522,6 @@ pub(crate) fn validate_persist_row_types(
         return result;
     };
     let declared = entity_field_type_map(definition);
-    let ctx = ExprReturnCtx {
-        entity: entity_field_types,
-        payload: payload_field_types,
-        types,
-        schema,
-    };
     for (key, value) in row.iter() {
         let Some(meta) = declared.get(key.as_str()) else {
             continue;
@@ -540,7 +530,7 @@ pub(crate) fn validate_persist_row_types(
             continue;
         }
         // A persist writes what it is given, null included (G-CROSS-760/759): unlike `set`, absence is judged.
-        if let Some(inferred) = value_kind_incompatible(value, &meta.shape, &ctx, guard, true) {
+        if let Some(inferred) = value_kind_incompatible(value, &meta.shape, ctx, guard, true) {
             result.add_error(
                 ValidationError::error(
                     ErrorCode::SetReturnTypeMismatch,
@@ -829,10 +819,12 @@ mod return_type_tests {
             &arr,
             "p",
             &definitions,
-            &entity_field_type_map(&linked),
-            &HashMap::new(),
-            None,
-            None,
+            &ExprReturnCtx {
+                entity: &entity_field_type_map(&linked),
+                payload: &HashMap::new(),
+                types: None,
+                schema: None,
+            },
             None,
         );
         r.errors.len()

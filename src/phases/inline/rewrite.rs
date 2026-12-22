@@ -17,9 +17,11 @@ use orbital_core_base::schema::instantiate::{
 use orbital_core_eval::link::edit_linked;
 #[cfg(test)]
 use orbital_core_base::schema::instantiate::{rewrite_entity_field_paths, rewrite_identifiers, rewrite_payload_entity_refs};
+#[cfg(test)]
+use orbital_core_base::schema::SExpression;
 use orbital_core_base::schema::{
     compose_nullability, ConfigField, EntityDefinition, EntityRef,
-    FieldDefinition, FieldType, Orbital, PayloadField, SExpression, TraitDefinition,
+    FieldDefinition, FieldType, Orbital, PayloadField, TraitDefinition,
     TraitReference,
 };
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -157,7 +159,7 @@ pub(crate) fn try_resolve_type_param_sentinels(
                 .default
                 .as_deref()
                 .and_then(|d| resolve_type_arg_value(d, entities_by_name, types_by_name))
-                .or_else(|| (p.kind == "Entity").then(|| entity_def.map(|e| ParamSub::Entity(e.clone()))).flatten()),
+                .or_else(|| (p.kind == "Entity").then(|| entity_def.map(|e| ParamSub::Entity(Box::new(e.clone())))).flatten()),
         };
         if let Some(sub) = sub {
             subs.insert(p.name.to_string(), sub);
@@ -400,7 +402,7 @@ fn resolve_payload_entity_schema(
                 if explicit_args.is_some_and(|args| args.contains_key(param)) {
                     *payload_entity = Some(entity.name.clone());
                 }
-                Some(entity)
+                Some(&**entity)
             }
             Some(ParamSub::Scalar(_) | ParamSub::Struct(..)) => {
                 *payload_entity = None;
@@ -452,7 +454,7 @@ enum ParamSub {
     /// An entity-typed call-site arg (`:: E Booking`) or the Entity-kind
     /// no-arg default (the trait's own `linked_entity`) — the sentinel field
     /// becomes `field_type: "object"` + the entity's flattened fields.
-    Entity(EntityDefinition),
+    Entity(Box<EntityDefinition>),
     /// A struct-alias-typed call-site arg (`:: p PoApprovalPayload`) —
     /// resolved against the consuming orbital's `types` map (Gap A). The
     /// sentinel field becomes `field_type: "object"` + this flattened shape,
@@ -629,7 +631,7 @@ fn resolve_type_arg_value(
         return Some(ParamSub::Scalar(value.to_string()));
     }
     if let Some(e) = entities_by_name.get(value) {
-        return Some(ParamSub::Entity(e.clone()));
+        return Some(ParamSub::Entity(Box::new(e.clone())));
     }
     types_by_name
         .get(value)

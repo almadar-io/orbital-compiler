@@ -118,7 +118,6 @@ where
 
 /// [`generate_from_file`] for a schema written somewhere other than its
 /// source (a lowered `.lolo` or a translated copy): imports resolve against
-
 /// `source_path`.
 pub fn generate_from_file_with_source<S, B>(
     schema_path: &Path,
@@ -443,7 +442,7 @@ pub fn stamp_page_heads(
 mod tests {
     use orbital_core_base::json_value::{from_json_str};
     use super::*;
-    use crate::shell::BaseShell;
+    use crate::shell::{BaseShell, ShellCommands};
     use orbital_core_base::ir::OirModule;
 
     #[test]
@@ -581,9 +580,7 @@ mod tests {
             &[],
             std::path::PathBuf::new(),
             generated_dir,
-            "",
-            "",
-            "",
+            ShellCommands { build: "", dev: "", test: "" },
         )
     }
 

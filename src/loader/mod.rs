@@ -48,7 +48,7 @@ fn canonical_key(path: &Path) -> PathBuf {
 #[derive(Debug, Error)]
 pub enum LoaderError {
     #[error(transparent)]
-    BehaviorPackage(#[from] DiscoverError),
+    BehaviorPackage(Box<DiscoverError>),
     #[error("File not found: {0}")]
     FileNotFound(String),
 
@@ -114,17 +114,27 @@ pub enum LoaderError {
         package_b: String,
     },
 
-    #[error(
-        "Behavior prefix '{prefix}' is declared by both {package_a} ({path_a:?}) and \
-         {package_b} ({path_b:?})"
-    )]
-    PrefixConflict {
-        prefix: String,
-        package_a: String,
-        path_a: PathBuf,
-        package_b: String,
-        path_b: PathBuf,
-    },
+    #[error("{0}")]
+    PrefixConflict(Box<BehaviorPrefixConflict>),
+}
+
+#[derive(Debug, Error)]
+#[error(
+    "Behavior prefix '{prefix}' is declared by both {package_a} ({path_a:?}) and \
+     {package_b} ({path_b:?})"
+)]
+pub struct BehaviorPrefixConflict {
+    pub prefix: String,
+    pub package_a: String,
+    pub path_a: PathBuf,
+    pub package_b: String,
+    pub path_b: PathBuf,
+}
+
+impl From<DiscoverError> for LoaderError {
+    fn from(error: DiscoverError) -> Self {
+        LoaderError::BehaviorPackage(Box::new(error))
+    }
 }
 
 // ============================================================================

@@ -54,7 +54,7 @@ use entity::{
     merge_field_disagreements, merge_into_expected_entity_shape, merge_into_named_entity, trait_referenced_fields_of_entity_recursive,
 };
 use page::inline_pages;
-use r#trait::{alias_kept_entities, inline_traits};
+use r#trait::{alias_kept_entities, inline_traits, ConfigScopes, ForwardRungs};
 pub(crate) use r#trait::sibling_trait_refs_of;
 use orbital_core_eval::link::override_fold::fold_declared_config_override;
 use orbital_core_base::schema::instantiate::rename_relation_targets_in_fields;
@@ -64,7 +64,7 @@ use orbital::{
     derive_materialized_id, effective_page_remap,
     materialized_primary_entity, materialized_trait_subs, only_closure,
     trait_refs_unmemoized,
-    resolve_orbital_reference, SiblingImportInfo,
+    resolve_orbital_reference, ConsumerScope, OrbitalRefSinks, SiblingImportInfo,
 };
 pub use orbital::{OrbitalRefDiagnostic, UsesConfigSite};
 pub(crate) use orbital::{expected_entity_names, expected_entity_shape};
@@ -76,7 +76,7 @@ use splice::splice_lambda_trait_refs;
 // Test-only helpers exercised directly by the unit tests below; gated so a
 // non-test build doesn't flag them as unused.
 #[cfg(test)]
-use orbital_core_eval::link::overrides::apply_overrides_to_trait;
+use orbital_core_eval::link::overrides::{apply_overrides_to_trait, Overrides};
 #[cfg(test)]
 use orbital_core_base::schema::instantiate::{rewrite_entity_refs, rewrite_identifiers};
 
@@ -141,6 +141,9 @@ pub enum InlineError {
 
     #[error("Theme not found in schema '{0}'")]
     ThemeNotFound(String),
+
+    #[error("The program could not be read as written: {0}")]
+    Walk(#[from] orbital_core_base::serde_walk::WalkError),
 
     #[error(
         "Trait '{name}' has multiple references with conflicting names at {path}. \
@@ -211,23 +214,8 @@ pub enum InlineError {
         path: String,
     },
 
-    #[error(
-        "Type name '{name}' is declared by {first} and by {second} with DIFFERENT shapes ({difference}); \
-         a named type is one program-wide name, so one of the two would silently stand in for \
-         the other. Rename one of the two declarations."
-    )]
-    AmbiguousTypeName {
-        /// The type name both declarations carry.
-        name: String,
-        /// The first declaration's owner (`orbital 'X'` or `the program`).
-        first: String,
-        /// The second, differing declaration's owner.
-        second: String,
-        /// The first differing members: name with both types, or which side alone declares it.
-        difference: String,
-        /// Source-tagged path to the second declaration.
-        path: String,
-    },
+    #[error("{0}")]
+    AmbiguousTypeName(Box<AmbiguousTypeName>),
 
     #[error(
         "Entity '{entity}' bound by a pulled sibling at {path} is declared by both {first} and {second} with DIFFERENT fields; \
@@ -244,25 +232,8 @@ pub enum InlineError {
         path: String,
     },
 
-    #[error(
-        "Entity '{target}' (at {path}) already declares field '{field}' as {declared}, and the composed entity '{composed}' \
-         carries '{field}' as {carried}; one declaration would stand in for the other and the kernel would refuse the \
-         rows the other writes. Rename one of the two fields, or map the entities with `fields {{ ... }}` so they stop sharing the name."
-    )]
-    EntityFieldDisagrees {
-        /// The entity the merge lands on.
-        target: String,
-        /// The composed entity whose field was carried.
-        composed: String,
-        /// The field both declare.
-        field: String,
-        /// The target's declaration of it.
-        declared: String,
-        /// The composed entity's declaration of it.
-        carried: String,
-        /// Source-tagged path to the orbital holding the target.
-        path: String,
-    },
+    #[error("{0}")]
+    EntityFieldDisagrees(Box<EntityFieldDisagrees>),
 
     #[error(
         "Orbital import `listens` at {path} routes into '{target}', which is not a trait of the imported set (after omit/only)"
@@ -387,6 +358,46 @@ pub enum InlineError {
     LanguageData(#[from] orbital_core_base::language_data::LanguageDataError),
 }
 
+#[derive(Debug, Error)]
+#[error(
+    "Type name '{name}' is declared by {first} and by {second} with DIFFERENT shapes ({difference}); \
+     a named type is one program-wide name, so one of the two would silently stand in for \
+     the other. Rename one of the two declarations."
+)]
+pub struct AmbiguousTypeName {
+    /// The type name both declarations carry.
+    pub name: String,
+    /// The first declaration's owner (`orbital 'X'` or `the program`).
+    pub first: String,
+    /// The second, differing declaration's owner.
+    pub second: String,
+    /// The first differing members: name with both types, or which side alone declares it.
+    pub difference: String,
+    /// Source-tagged path to the second declaration.
+    pub path: String,
+}
+
+#[derive(Debug, Error)]
+#[error(
+    "Entity '{target}' (at {path}) already declares field '{field}' as {declared}, and the composed entity '{composed}' \
+     carries '{field}' as {carried}; one declaration would stand in for the other and the kernel would refuse the \
+     rows the other writes. Rename one of the two fields, or map the entities with `fields {{ ... }}` so they stop sharing the name."
+)]
+pub struct EntityFieldDisagrees {
+    /// The entity the merge lands on.
+    pub target: String,
+    /// The composed entity whose field was carried.
+    pub composed: String,
+    /// The field both declare.
+    pub field: String,
+    /// The target's declaration of it.
+    pub declared: String,
+    /// The composed entity's declaration of it.
+    pub carried: String,
+    /// Source-tagged path to the orbital holding the target.
+    pub path: String,
+}
+
 impl From<orbital_core_base::schema::instantiate::InstantiateError> for InlineError {
     fn from(error: orbital_core_base::schema::instantiate::InstantiateError) -> Self {
         match error {
@@ -423,9 +434,9 @@ impl InlineError {
             InlineError::LambdaStatefulTrait { path, .. } => path,
             InlineError::EmitMergeConflict { path, .. } => path,
             InlineError::ConflictingTypeAlias { path, .. } => path,
-            InlineError::AmbiguousTypeName { path, .. } => path,
+            InlineError::AmbiguousTypeName(detail) => &detail.path,
             InlineError::AmbiguousSiblingEntity { path, .. } => path,
-            InlineError::EntityFieldDisagrees { path, .. } => path,
+            InlineError::EntityFieldDisagrees(detail) => &detail.path,
             InlineError::TypeImportRefused { path, .. } => path,
             InlineError::DuplicateUseAlias { path, .. } => path,
             InlineError::OrbitalRefListenTargetUnknown { path, .. } => path,
@@ -451,9 +462,9 @@ impl InlineError {
             InlineError::LambdaStatefulTrait { .. } => T_LAMBDA_STATEFUL_TRAIT.code,
             InlineError::EmitMergeConflict { .. } => T_EMIT_MERGE_CONFLICT.code,
             InlineError::ConflictingTypeAlias { .. } => T_CONFLICTING_TYPE_ALIAS.code,
-            InlineError::AmbiguousTypeName { .. } => T_AMBIGUOUS_TYPE_NAME.code,
+            InlineError::AmbiguousTypeName(_) => T_AMBIGUOUS_TYPE_NAME.code,
             InlineError::AmbiguousSiblingEntity { .. } => O_SIBLING_ENTITY_AMBIGUOUS.code,
-            InlineError::EntityFieldDisagrees { .. } => O_ENTITY_FIELD_DISAGREES.code,
+            InlineError::EntityFieldDisagrees(_) => O_ENTITY_FIELD_DISAGREES.code,
             InlineError::TypeImportRefused { .. } => T_TYPE_IMPORT_REFUSED.code,
             InlineError::DuplicateUseAlias { .. } => "ORB_O_DUPLICATE_USE_ALIAS",
             InlineError::InvalidReference(_) => "ORB_GEN_INVALID_REFERENCE",
@@ -478,11 +489,13 @@ impl InlineError {
             }
             InlineError::Loader(LoaderError::BehaviorNotFound { .. }) => BEHAVIOR_NOT_FOUND.code,
             InlineError::Loader(LoaderError::BehaviorAmbiguous { .. }) => BEHAVIOR_AMBIGUOUS.code,
-            InlineError::Loader(LoaderError::BehaviorPackage(
-                orbital_core_base::behavior_packages::DiscoverError::DuplicateBehaviorName { .. },
-            )) => BEHAVIOR_NAME_DUPLICATE.code,
-            InlineError::Loader(LoaderError::BehaviorPackage(_)) => BEHAVIOR_PACKAGE_INVALID.code,
-            InlineError::Loader(LoaderError::PrefixConflict { .. }) => {
+            InlineError::Loader(LoaderError::BehaviorPackage(error)) => match **error {
+                orbital_core_base::behavior_packages::DiscoverError::DuplicateBehaviorName { .. } => {
+                    BEHAVIOR_NAME_DUPLICATE.code
+                }
+                _ => BEHAVIOR_PACKAGE_INVALID.code,
+            },
+            InlineError::Loader(LoaderError::PrefixConflict(_)) => {
                 BEHAVIOR_PREFIX_CONFLICT.code
             }
             _ => "INLINE_ERROR",
@@ -710,7 +723,7 @@ pub enum ReferenceKind {
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(untagged)]
 pub enum ReferenceCallSite {
-    Trait(TraitReference),
+    Trait(Box<TraitReference>),
     Orbital(orbital_core_base::schema::OrbitalRefObject),
     Uses(orbital_core_base::schema::UseDeclaration),
 }
@@ -851,6 +864,14 @@ impl FileKeys<'_> {
         key
     }
 }
+
+/// What one use of an import shares: its orbitals, composed names, qualified cache and trait facts.
+type SharedImport = (
+    std::rc::Rc<Vec<Orbital>>,
+    std::rc::Rc<HashMap<String, Vec<(String, String)>>>,
+    context::QualifiedCache,
+    std::rc::Rc<trait_facts::ImportTraitFacts>,
+);
 
 /// An imported behavior inlined once (keyed by its canonical file): its
 /// orbitals as `inline_orbital` left them, plus everything that work reported
@@ -1151,22 +1172,23 @@ fn inline_in_scope(
         references.gated_os_uses = GatedOsUses::default();
         if let Err(e) = inline_orbital(
             orbital,
-            loader,
-            &mut chain,
             source_path,
             true,
-            Some(&mut pulled),
-            &mut provenance,
-            schema_config.as_ref(),
-            &consumer_entity_ids,
-            &listen_source_targets,
-            orbital_ref_diagnostics,
-            uses_config_sites,
             Some(idx),
-            &mut deferred_merges,
-            imports,
-            references,
-            &mut spliced_wrapper_ids,
+            ConsumerScope {
+                schema_config: schema_config.as_ref(),
+                entity_ids: &consumer_entity_ids,
+                listen_source_targets: &listen_source_targets,
+            },
+            ImportRun { loader: &mut *loader, chain: &mut chain, imports: &mut *imports, references: &mut *references },
+            InlineOutputs {
+                pulled_names: Some(&mut pulled),
+                recorder: &mut provenance,
+                diagnostics: &mut *orbital_ref_diagnostics,
+                uses_config_sites: &mut *uses_config_sites,
+                deferred_merges: &mut deferred_merges,
+                spliced_wrapper_ids: &mut spliced_wrapper_ids,
+            },
         ) {
             let e = match e {
                 InlineError::UnknownAlias(alias) if lazy_aliases.contains(&alias) => {
@@ -1428,13 +1450,13 @@ fn reject_ambiguous_type_names(schema: &OrbitalSchema, loader: &ExternalOrbitalL
             };
             match seen.get(name.as_str()) {
                 Some((first, existing)) if *existing != shape => {
-                    return Err(InlineError::AmbiguousTypeName {
+                    return Err(InlineError::AmbiguousTypeName(Box::new(AmbiguousTypeName {
                         name: name.clone(),
                         first: first.clone(),
                         second: declared_by(orbital, &owner),
                         difference: differing_members(existing, shape),
                         path,
-                    });
+                    })));
                 }
                 Some(_) => {}
                 None => {
@@ -1615,8 +1637,11 @@ fn retarget_dropped_entity_ids(schema: &mut OrbitalSchema, dropped_ids: &HashMap
                     }
                 }
             })?,
-            TraitReference::Reference { binding: TraitBinding { config: Some(config), .. }, .. } => retarget(config),
-            TraitReference::Reference { .. } => {}
+            TraitReference::Reference { binding, .. } => {
+                if let Some(config) = binding.config.as_mut() {
+                    retarget(config);
+                }
+            }
         }
         Ok(())
     };
@@ -1753,7 +1778,7 @@ fn uniquify_cross_orbital_pulled_siblings(
 /// listens, `@trait.<name>` embeds and page references; returns old name -> new name.
 fn prefix_orbital_traits(
     orbitals: &mut [Orbital],
-    mut ledger: Option<&mut orbital_core_base::identity::IdentityLedger>,
+    ledger: Option<&mut orbital_core_base::identity::IdentityLedger>,
     id_claimed: &mut HashSet<String>,
     orbital_idx: usize,
     names: &[(String, String)],
@@ -1818,7 +1843,7 @@ fn prefix_orbital_traits(
             renames.insert(old_name.clone(), new_name);
         }
         if !ledger_ops.is_empty() {
-            if let Some(ledger) = ledger.as_deref_mut() {
+            if let Some(ledger) = ledger {
                 let at = RENAME_UNSTAMPED;
                 for (source_id, new_name, copy_id) in &ledger_ops {
                     match copy_id {
@@ -2252,11 +2277,7 @@ fn flattened_traits(
         .iter()
         .filter_map(|t| match t {
             TraitReference::Inline(td) => Some((td.name.clone(), td.id.clone())),
-            TraitReference::Reference {
-                binding: TraitBinding { name: Some(n), id, .. },
-                ..
-            } => Some((n.clone(), id.clone())),
-            TraitReference::Reference { .. } => None,
+            TraitReference::Reference { binding, .. } => binding.name.clone().map(|n| (n, binding.id.clone())),
             TraitReference::Bound { .. } => t.trait_name().map(|n| (n.to_string(), t.trait_decl_id().map(str::to_string))),
         })
         .collect();
@@ -2486,6 +2507,28 @@ fn written_import_label(from: &str, declaring_file: Option<&Path>) -> String {
     spelled
 }
 
+/// The import-loading state shared by every orbital of one `inline_schema` run.
+struct ImportRun<'a> {
+    loader: &'a mut ExternalOrbitalLoader,
+    chain: &'a mut ImportChain,
+    imports: &'a mut ImportMemo,
+    references: &'a mut ReferenceSink,
+}
+
+/// What inlining one orbital reports back to its caller.
+struct InlineOutputs<'a> {
+    /// When set (top-level orbitals only), receives the names of traits added by
+    /// the auto-pull loop so `inline_schema` can uniquify cross-orbital collisions.
+    pulled_names: Option<&'a mut Vec<String>>,
+    recorder: &'a mut Vec<ConfigProvenanceRecord>,
+    diagnostics: &'a mut Vec<orbital::OrbitalRefDiagnostic>,
+    uses_config_sites: &'a mut Vec<orbital::UsesConfigSite>,
+    /// §52 rebind-merge landing sites a call couldn't resolve locally, shared by every
+    /// `inline_orbital` call of the run (recursive alias loads included). See `DeferredMerge`.
+    deferred_merges: &'a mut Vec<DeferredMerge>,
+    spliced_wrapper_ids: &'a mut Vec<String>,
+}
+
 /// Inline all references in an orbital.
 ///
 /// `is_top_level` distinguishes the consumer-facing entry call (true) from
@@ -2495,36 +2538,10 @@ fn written_import_label(from: &str, declaring_file: Option<&Path>) -> String {
 /// pass needs the raw `@config.X` strings present so its override values can
 /// replace them. Eager default substitution at import-load time clobbers the
 /// override surface for any field that has a default declared on the atom.
-#[allow(clippy::too_many_arguments)]
 fn inline_orbital(
     orbital: &mut Orbital,
-    loader: &mut ExternalOrbitalLoader,
-    chain: &mut ImportChain,
     source_path: Option<&Path>,
     is_top_level: bool,
-    // When set (top-level orbitals only), receives the names of traits added by
-    // the auto-pull loop so `inline_schema` can uniquify cross-orbital collisions.
-    pulled_names_sink: Option<&mut Vec<String>>,
-    recorder: &mut Vec<ConfigProvenanceRecord>,
-    // Schema-level (app) declared `config {}` — the outermost §4.5 rung, for
-    // both `resolve_orbital_reference`'s config fold and (further down) the
-    // sibling-pull chain's fallback.
-    schema_config: Option<&orbital_core_base::collections::IndexMap<String, ConfigField>>,
-    // Stage B: every consumer orbital's own primary + aux entity name → id,
-    // built once in `inline_schema_with_orbital_diagnostics` — threaded
-    // through recursive `inline_orbital` calls unchanged (an import's OWN
-    // `entities {}` remap still resolves against the TOP-LEVEL consumer's
-    // roster, since that is what "declares an entity for this name" means).
-    consumer_entity_ids: &orbital_core_base::collections::IndexMap<String, String>,
-    // G1 (`docs/Almadar_Compiler_Gaps.md` §82): every reference-form orbital
-    // AMONG THIS CALL'S OWN SIBLINGS (the top-level `schema.orbitals`, or —
-    // for a recursive call loading an alias — that alias's own orbitals),
-    // keyed by (upstream alias, upstream orbital name). Recomputed fresh at
-    // each recursion depth (below) since a nested schema's own `uses`
-    // aliases are a different namespace than the caller's.
-    listen_source_targets: &HashMap<(String, String), SiblingImportInfo>,
-    orbital_ref_diagnostics: &mut Vec<orbital::OrbitalRefDiagnostic>,
-    uses_config_sites: &mut Vec<orbital::UsesConfigSite>,
     // `.lolo` spans (Stage C): this orbital's index into the TOP-LEVEL
     // `schema.orbitals` array (`Some` only when `is_top_level` — a
     // recursively-inlined alias orbital lives in a different file's index
@@ -2533,16 +2550,23 @@ fn inline_orbital(
     // never resolved before either). See `resolve_orbital_reference`'s own
     // `orbital_index` doc.
     orbital_index: Option<usize>,
-    // §52 rebind-merge landing sites this call couldn't resolve locally —
-    // shared across every `inline_orbital` call (top-level AND recursive
-    // alias loads) in this `inline_schema` run, so the schema-level retry
-    // after every orbital has inlined sees ALL of them, not just the
-    // top-level orbital's own. See `DeferredMerge`.
-    deferred_merges: &mut Vec<DeferredMerge>,
-    imports: &mut ImportMemo,
-    references: &mut ReferenceSink,
-    spliced_wrapper_ids: &mut Vec<String>,
+    // `entity_ids` stays the TOP-LEVEL consumer's roster through recursive calls (an import's own
+    // `entities {}` remap resolves against it), except for an alias's own orbitals, which name theirs;
+    // `listen_source_targets` is per `uses` namespace.
+    consumer: ConsumerScope<'_>,
+    run: ImportRun<'_>,
+    outputs: InlineOutputs<'_>,
 ) -> Result<(), InlineError> {
+    let ConsumerScope { schema_config, entity_ids: consumer_entity_ids, .. } = consumer;
+    let ImportRun { loader, chain, imports, references } = run;
+    let InlineOutputs {
+        pulled_names: pulled_names_sink,
+        recorder,
+        diagnostics: orbital_ref_diagnostics,
+        uses_config_sites,
+        deferred_merges,
+        spliced_wrapper_ids,
+    } = outputs;
     for reference in &mut orbital.traits {
         match reference {
             TraitReference::Inline(_) | TraitReference::Bound { .. } => edit_linked(reference, |definition| {
@@ -2595,11 +2619,7 @@ fn inline_orbital(
                         // arm (`phases/inline/trait.rs`).
                         if let Some(resolved) = r#trait::forwarded_sibling_config_from(
                             trait_def.config.as_ref(),
-                            &[],
-                            orbital.config.as_ref(),
-                            None,
-                            None,
-                            schema_config,
+                            &ForwardRungs { orbital_config: orbital.config.as_ref(), schema_config, ..Default::default() },
                         ) {
                             let cfg = trait_def.config.get_or_insert_with(orbital_core_base::collections::IndexMap::default);
                             for (key, field) in resolved {
@@ -2763,12 +2783,7 @@ fn inline_orbital(
             }
             _ => canonical,
         };
-        let (inlined_orbitals, composed, qualified, facts): (
-            std::rc::Rc<Vec<Orbital>>,
-            std::rc::Rc<HashMap<String, Vec<(String, String)>>>,
-            context::QualifiedCache,
-            std::rc::Rc<trait_facts::ImportTraitFacts>,
-        ) =
+        let (inlined_orbitals, composed, qualified, facts): SharedImport =
             if let Some(done) = imports.inlined.get_mut(&import_key) {
                 done.served += 1;
                 if done.served == 1 {
@@ -2839,22 +2854,28 @@ fn inline_orbital(
                         let mut pulled: Vec<String> = Vec::new();
                         inline_orbital(
                             inlined_orbital,
-                            loader,
-                            chain,
                             Some(&loaded_source),
                             false,
-                            Some(&mut pulled),
-                            recorder,
-                            alias_config.as_ref(),
-                            &nested_entity_ids,
-                            &nested_listen_source_targets,
-                            orbital_ref_diagnostics,
-                            uses_config_sites,
                             None,
-                            deferred_merges,
-                            imports,
-                            references,
-                            &mut Vec::new(),
+                            ConsumerScope {
+                                schema_config: alias_config.as_ref(),
+                                entity_ids: &nested_entity_ids,
+                                listen_source_targets: &nested_listen_source_targets,
+                            },
+                            ImportRun {
+                                loader: &mut *loader,
+                                chain: &mut *chain,
+                                imports: &mut *imports,
+                                references: &mut *references,
+                            },
+                            InlineOutputs {
+                                pulled_names: Some(&mut pulled),
+                                recorder: &mut *recorder,
+                                diagnostics: &mut *orbital_ref_diagnostics,
+                                uses_config_sites: &mut *uses_config_sites,
+                                deferred_merges: &mut *deferred_merges,
+                                spliced_wrapper_ids: &mut Vec::new(),
+                            },
                         )?;
                         // As at the top level: an orbital's final entities (an import's
                         // materialized auxiliaries included) are targets the alias's later
@@ -2958,12 +2979,9 @@ fn inline_orbital(
             &reference,
             &ctx,
             &alias_schema_configs,
-            consumer_entity_ids,
-            listen_source_targets,
-            schema_config,
-            orbital_ref_diagnostics,
+            consumer,
             orbital_index,
-            deferred_merges,
+            OrbitalRefSinks { diagnostics: &mut *orbital_ref_diagnostics, deferred_merges: &mut *deferred_merges },
         )?;
         references.pairs.append(ctx.reference_pairs.get_mut());
         references
@@ -3044,14 +3062,10 @@ fn inline_orbital(
             if let TraitReference::Reference {
                 reference: Some(ref ref_str),
                 ref_id,
-                binding:
-                    TraitBinding {
-                        linked_entity,
-                        fields: field_renames,
-                        ..
-                    },
+                binding,
             } = trait_ref
             {
+                let TraitBinding { linked_entity, fields: field_renames, .. } = &**binding;
                 if let Ok(ParsedReference::Trait { alias, name }) = parse_reference(ref_str) {
                     if let Some(mut imported_entity) =
                         ctx.get_bound_entity_for_trait_orbital(&alias, &name, ref_id.as_deref())
@@ -3299,13 +3313,12 @@ fn inline_orbital(
             let TraitReference::Reference {
                 reference: Some(ref_str),
                 ref_id,
-                binding:
-                    TraitBinding {
-                        linked_entity: Some(to),
-                        ..
-                    },
+                binding,
             } = trait_ref
             else {
+                continue;
+            };
+            let Some(to) = &binding.linked_entity else {
                 continue;
             };
             let Ok(ParsedReference::Trait { alias, name }) = parse_reference(ref_str) else {
@@ -3331,14 +3344,10 @@ fn inline_orbital(
             if let TraitReference::Reference {
                 reference: Some(ref ref_str),
                 ref_id,
-                binding:
-                    TraitBinding {
-                        linked_entity,
-                        fields: field_renames,
-                        ..
-                    },
+                binding,
             } = trait_ref
             {
+                let TraitBinding { linked_entity, fields: field_renames, .. } = &**binding;
                 if let Ok(ParsedReference::Trait { alias, name }) = parse_reference(ref_str) {
                     // The trait body reads the aliases its own file declares (a `json/parse x Name` shape).
                     let declaring_file = ctx.aliases.get(&alias).and_then(|entry| entry.source_path.clone());
@@ -3551,16 +3560,10 @@ fn inline_orbital(
             if let TraitReference::Reference {
                 reference: Some(ref ref_str),
                 ref_id,
-                binding:
-                    TraitBinding {
-                        name: local_name,
-                        linked_entity,
-                        events,
-                        fields,
-                        ..
-                    },
+                binding,
             } = trait_ref
             {
+                let TraitBinding { name: local_name, linked_entity, events, fields, .. } = &**binding;
                 if let Ok(ParsedReference::Trait { alias, name }) = parse_reference(ref_str) {
                     let Some(source) = ctx.get_trait_orbital(&alias, &name, ref_id.as_deref()) else { continue };
                     let events_plain = events.as_ref().map(context::plain_text_map);
@@ -3679,9 +3682,10 @@ fn inline_orbital(
             if let TraitReference::Reference {
                 reference: Some(ref ref_str),
                 ref_id,
-                binding: TraitBinding { type_args, .. },
+                binding,
             } = trait_ref
             {
+                let TraitBinding { type_args, .. } = &mut **binding;
                 if let Ok(ParsedReference::Trait { alias, name }) = parse_reference(ref_str) {
                     let source_types =
                         ctx.get_types_for_trait_orbital(&alias, &name, ref_id.as_deref());
@@ -3689,7 +3693,7 @@ fn inline_orbital(
                         .as_deref()
                         .and_then(|rid| ctx.get_trait_by_ref_id(&alias, rid))
                         .or_else(|| ctx.get_trait(&alias, &name).ok());
-                    let source_def = source_trait.as_ref().and_then(|tr| orbital_core_eval::link::linked(&tr));
+                    let source_def = source_trait.as_ref().and_then(|tr| orbital_core_eval::link::linked(tr));
 
                     // Inherit forward: fill only the params THIS reference
                     // left unset, from the source's own still-unconsumed
@@ -3842,9 +3846,7 @@ fn inline_orbital(
         &orbital_path_prefix,
         &entity_ids,
         recorder,
-        orbital.config.as_ref(),
-        schema_config,
-        &alias_schema_configs,
+        ConfigScopes { orbital_config: orbital.config.as_ref(), schema_config, alias_schema_configs: &alias_schema_configs },
     )?;
     orbital.traits = inlined_traits;
     if !alias_type_renames.is_empty() {
@@ -3972,7 +3974,7 @@ fn mount_pulled_receivers(orbital: &mut Orbital, receiver_mounts: &[(String, Str
                 mounted.push(TraitReference::Reference {
                     reference: Some(receiver.clone()),
                     ref_id: receiver_id.cloned(),
-                    binding: TraitBinding::default(),
+                    binding: Box::new(TraitBinding::default()),
                 });
             }
         }
@@ -5034,13 +5036,13 @@ mod tests {
                 "ORB_BEHAVIOR_AMBIGUOUS",
             ),
             (
-                LoaderError::PrefixConflict {
+                LoaderError::PrefixConflict(Box::new(crate::loader::BehaviorPrefixConflict {
                     prefix: "shared".to_string(),
                     package_a: "pkg-a".to_string(),
                     path_a: PathBuf::from("/a"),
                     package_b: "pkg-b".to_string(),
                     path_b: PathBuf::from("/b"),
-                },
+                })),
                 "ORB_BEHAVIOR_PREFIX_CONFLICT",
             ),
         ];
@@ -5358,14 +5360,7 @@ mod tests {
         let mut trait_def = make_trait("ModalRecordModal");
         apply_overrides_to_trait(
             &mut trait_def,
-            None,
-            &orbital_core_base::collections::IndexMap::default(),
-            None,
-            Some("CartItemAddItem"),
-            None,
-            None,
-            false,
-            None,
+            &Overrides { name: Some("CartItemAddItem"), ..Overrides::new(&orbital_core_base::collections::IndexMap::default()) },
         ).expect("overrides apply");
         assert_eq!(
             trait_def.name, "CartItemAddItem",
@@ -5382,14 +5377,7 @@ mod tests {
         let mut trait_def = make_trait("ModalRecordModal");
         apply_overrides_to_trait(
             &mut trait_def,
-            None,
-            &orbital_core_base::collections::IndexMap::default(),
-            None,
-            Some("ModalRecordModal"),
-            None,
-            None,
-            false,
-            None,
+            &Overrides { name: Some("ModalRecordModal"), ..Overrides::new(&orbital_core_base::collections::IndexMap::default()) },
         ).expect("overrides apply");
         assert_eq!(trait_def.name, "ModalRecordModal");
     }
@@ -5400,14 +5388,7 @@ mod tests {
         let mut trait_def = make_trait("ModalRecordModal");
         apply_overrides_to_trait(
             &mut trait_def,
-            None,
-            &orbital_core_base::collections::IndexMap::default(),
-            None,
-            None,
-            None,
-            None,
-            false,
-            None,
+            &Overrides::new(&orbital_core_base::collections::IndexMap::default()),
         ).expect("overrides apply");
         assert_eq!(trait_def.name, "ModalRecordModal");
     }
@@ -5444,14 +5425,11 @@ mod tests {
         let linked = "CartItem".to_string();
         apply_overrides_to_trait(
             &mut trait_def,
-            Some(&linked),
-            &orbital_core_base::collections::IndexMap::default(),
-            None,
-            Some("CartItemAddItem"),
-            None,
-            None,
-            false,
-            None,
+            &Overrides {
+                linked_entity: Some(&linked),
+                name: Some("CartItemAddItem"),
+                ..Overrides::new(&orbital_core_base::collections::IndexMap::default())
+            },
         ).expect("overrides apply");
 
         assert_eq!(
@@ -5500,14 +5478,7 @@ mod tests {
         let linked = "CartItem".to_string();
         apply_overrides_to_trait(
             &mut trait_def,
-            Some(&linked),
-            &entity_ids,
-            None,
-            None,
-            None,
-            None,
-            false,
-            None,
+            &Overrides { linked_entity: Some(&linked), ..Overrides::new(&entity_ids) },
         ).expect("overrides apply");
 
         assert_eq!(trait_def.linked_entity.as_deref(), Some("CartItem"));
@@ -5529,14 +5500,7 @@ mod tests {
         let linked = "CartItem".to_string();
         apply_overrides_to_trait(
             &mut trait_def,
-            Some(&linked),
-            &orbital_core_base::collections::IndexMap::default(),
-            None,
-            None,
-            None,
-            None,
-            false,
-            None,
+            &Overrides { linked_entity: Some(&linked), ..Overrides::new(&orbital_core_base::collections::IndexMap::default()) },
         ).expect("overrides apply");
         assert_eq!(trait_def.linked_entity.as_deref(), Some("CartItem"));
         assert_eq!(
@@ -5692,11 +5656,11 @@ mod tests {
         TraitReference::Reference {
             reference: Some("Modal.traits.ModalRecordModal".to_string()),
             ref_id: None,
-            binding: TraitBinding {
+            binding: Box::new(TraitBinding {
                 name: name_override.map(|s| s.to_string()),
                 linked_entity: linked_entity.map(|s| s.to_string()),
                 ..Default::default()
-            },
+            }),
         }
     }
 
@@ -5716,9 +5680,7 @@ mod tests {
             "<test>",
             &orbital_core_base::collections::IndexMap::default(),
             &mut Vec::new(),
-            None,
-            None,
-            &orbital_core_base::collections::IndexMap::default(),
+            ConfigScopes { orbital_config: None, schema_config: None, alias_schema_configs: &orbital_core_base::collections::IndexMap::default() },
         )
         .expect("inlines");
         let dispatch_of = |name: &str| {
@@ -5753,9 +5715,7 @@ mod tests {
             "<test>",
             &orbital_core_base::collections::IndexMap::default(),
             &mut Vec::new(),
-            None,
-            None,
-            &orbital_core_base::collections::IndexMap::default(),
+            ConfigScopes { orbital_config: None, schema_config: None, alias_schema_configs: &orbital_core_base::collections::IndexMap::default() },
         )
         .expect("inlines");
         let dispatch_of = |name: &str| {
@@ -5786,9 +5746,7 @@ mod tests {
             "<test>",
             &orbital_core_base::collections::IndexMap::default(),
             &mut Vec::new(),
-            None,
-            None,
-            &orbital_core_base::collections::IndexMap::default(),
+            ConfigScopes { orbital_config: None, schema_config: None, alias_schema_configs: &orbital_core_base::collections::IndexMap::default() },
         );
         match result {
             Err(InlineError::DuplicateTraitName { name, .. }) => {
@@ -5822,9 +5780,7 @@ mod tests {
             "<test>",
             &orbital_core_base::collections::IndexMap::default(),
             &mut Vec::new(),
-            None,
-            None,
-            &orbital_core_base::collections::IndexMap::default(),
+            ConfigScopes { orbital_config: None, schema_config: None, alias_schema_configs: &orbital_core_base::collections::IndexMap::default() },
         )
         .expect("two distinct `name` overrides must inline successfully without collision");
         assert_eq!(result.len(), 2, "both references must be inlined");
@@ -5870,9 +5826,7 @@ mod tests {
             "<test>",
             &orbital_core_base::collections::IndexMap::default(),
             &mut Vec::new(),
-            None,
-            None,
-            &orbital_core_base::collections::IndexMap::default(),
+            ConfigScopes { orbital_config: None, schema_config: None, alias_schema_configs: &orbital_core_base::collections::IndexMap::default() },
         )
         .expect("one renamed + one not-renamed must succeed (no name collision)");
         assert_eq!(result.len(), 2);
@@ -5905,9 +5859,7 @@ mod tests {
             "<test>",
             &orbital_core_base::collections::IndexMap::default(),
             &mut Vec::new(),
-            None,
-            None,
-            &orbital_core_base::collections::IndexMap::default(),
+            ConfigScopes { orbital_config: None, schema_config: None, alias_schema_configs: &orbital_core_base::collections::IndexMap::default() },
         );
         match result {
             Err(InlineError::DuplicateTraitName { name, .. }) => {
@@ -7207,14 +7159,7 @@ mod tests {
 
         apply_overrides_to_trait(
             &mut trait_def,
-            None,
-            &orbital_core_base::collections::IndexMap::default(),
-            None,
-            None,
-            Some(&events_arg),
-            None,
-            false,
-            None,
+            &Overrides { events: Some(&events_arg), ..Overrides::new(&orbital_core_base::collections::IndexMap::default()) },
         ).expect("overrides apply");
 
         // Structured field rewritten.
@@ -7497,14 +7442,7 @@ mod tests {
         let linked = "Target".to_string();
         apply_overrides_to_trait(
             &mut trait_def,
-            Some(&linked),
-            &orbital_core_base::collections::IndexMap::default(),
-            None,
-            None,
-            None,
-            None,
-            false,
-            None,
+            &Overrides { linked_entity: Some(&linked), ..Overrides::new(&orbital_core_base::collections::IndexMap::default()) },
         ).expect("overrides apply");
 
         // linked_entity field flipped.
@@ -8832,11 +8770,11 @@ mod tests {
         let trait_ref = TraitReference::Reference {
             reference: Some("Pickup.traits.Pickup".to_string()),
             ref_id: None,
-            binding: TraitBinding {
+            binding: Box::new(TraitBinding {
                 linked_entity: Some("HostEntity".to_string()),
                 fields: field_rename,
                 ..Default::default()
-            },
+            }),
         };
         let consumer_orbital = Orbital {
             spec: false,
@@ -9581,10 +9519,10 @@ mod tests {
         TraitReference::Reference {
             reference: Some(format!("Toolkit.traits.{name}")),
             ref_id: None,
-            binding: TraitBinding {
+            binding: Box::new(TraitBinding {
                 linked_entity: linked_entity.map(|s| s.to_string()),
                 ..Default::default()
-            },
+            }),
         }
     }
 
@@ -10197,10 +10135,10 @@ mod tests {
         TraitReference::Reference {
             reference: Some(format!("Refs.traits.{name}")),
             ref_id: None,
-            binding: TraitBinding {
+            binding: Box::new(TraitBinding {
                 linked_entity: linked_entity.map(|s| s.to_string()),
                 ..Default::default()
-            },
+            }),
         }
     }
 
@@ -10570,10 +10508,10 @@ mod tests {
         TraitReference::Reference {
             reference: Some(format!("Board.traits.{name}")),
             ref_id: None,
-            binding: TraitBinding {
+            binding: Box::new(TraitBinding {
                 name: Some(local_name.to_string()),
                 ..Default::default()
-            },
+            }),
         }
     }
 
@@ -11018,14 +10956,14 @@ fn reject_disagreeing_entity_merges(orbitals: &[Orbital], deferred_merges: &[Def
                 }
                 let found = merge_field_disagreements(target, &dm.imported, dm.intrinsic_only, &dm.required_data, &dm.referenced_fields, &dm.written_fields);
                 if let Some((field, declared, carried)) = found.into_iter().next() {
-                    return Err(InlineError::EntityFieldDisagrees {
+                    return Err(InlineError::EntityFieldDisagrees(Box::new(EntityFieldDisagrees {
                         target: target.name.clone(),
                         composed: dm.imported.name.clone(),
                         field,
                         declared,
                         carried,
                         path: format!("orbitals[name={}]", orbital.name),
-                    });
+                    })));
                 }
             }
         }
@@ -11162,8 +11100,8 @@ fn repoint_entity_ids(orbitals: &mut [Orbital], map: &HashMap<String, String>) {
         }
     }
     fn fix_trait(tr: &mut TraitReference, map: &HashMap<String, String>) {
-        if let TraitReference::Reference { binding: TraitBinding { config: Some(config), .. }, .. } = tr {
-            for field in config.values_mut() {
+        if let TraitReference::Reference { binding, .. } = tr {
+            for field in binding.config.iter_mut().flat_map(|c| c.values_mut()) {
                 fix(&mut field.ref_id, map);
             }
         }

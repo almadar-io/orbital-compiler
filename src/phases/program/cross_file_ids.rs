@@ -523,7 +523,7 @@ mod tests {
         TraitReference::Reference {
             reference: Some(reference.to_string()),
             ref_id: None,
-            binding: orbital_core_base::schema::TraitBinding::default(),
+            binding: Box::new(orbital_core_base::schema::TraitBinding::default()),
         }
     }
 

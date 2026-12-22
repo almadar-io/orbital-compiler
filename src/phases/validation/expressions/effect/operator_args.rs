@@ -1176,7 +1176,7 @@ mod tests {
     #[test]
     fn a_substituted_config_list_carrying_its_declared_type_is_typed() {
         let mixed = serde_json::json!(["list", { "anchor": "exe-dir", "path": "tool" }, "tool"]);
-        let ty = crate::phases::resolve::config_field_carried_type(
+        let ty = orbital_core_eval::type_scope::declared_types::config_field_carried_type(
             &from_json_value(&serde_json::json!({
                 "type": "[CliCommand]",
                 "items": { "type": "union", "values": ["string", "AnchoredPath"], "properties": {
@@ -1224,7 +1224,7 @@ mod tests {
                         "env": { "name": "env", "type": "string", "required": true } } } } }
             }
         })).expect("knob");
-        let ty = crate::phases::resolve::config_field_carried_type(&knob).unwrap();
+        let ty = orbital_core_eval::type_scope::declared_types::config_field_carried_type(&knob).unwrap();
         let wrap = |literal: &str, ty: &str| {
             serde_json::json!(["os/tcp-connect", ["let", [["knob_host", literal, ty]], "@knob_host"], 80, { "key": "c" }]).to_string()
         };

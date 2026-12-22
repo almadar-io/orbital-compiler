@@ -275,6 +275,6 @@ pub fn nominalize_module(module: &mut OirModule) -> NominalizeStats {
     }
 
     module.named_types = ctx.named_types;
-    module.named_types.extend(ctx.registrations.into_iter());
+    module.named_types.extend(ctx.registrations);
     ctx.stats
 }

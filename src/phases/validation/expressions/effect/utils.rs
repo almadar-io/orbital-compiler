@@ -33,11 +33,10 @@ pub(crate) fn is_upper_snake_case(s: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use orbital_core_base::json_value::{from_json_str};
-    use super::super::super::{ErrorCode, PageInitPayload};
-    use super::super::{validate_effect, DeclaredEmit};
+    use super::super::super::ErrorCode;
+    use super::super::validate_effect;
     use super::is_upper_snake_case;
     use orbital_core_base::schema::SExpression;
-    use std::collections::{HashMap, HashSet};
 
     #[test]
     fn test_valid_set_effect() {
@@ -50,77 +49,8 @@ mod tests {
             .into(),
         );
 
-        let result = validate_effect(
-            &effect,
-            "test",
-            &HashSet::new(),
-            &HashMap::new(),
-            &HashSet::new(),
-            &HashMap::new(),
-            &Default::default(),
-            None,
-            &HashMap::new(),
-            &HashMap::new(),
-        );
+        let result = validate_effect(&effect, "test");
         assert!(result.is_valid(), "Errors: {:?}", result.errors);
-    }
-
-    /// email.send with the real contract shape: to/subject/body required,
-    /// from optional — the I-13 reproducer surface.
-    fn email_registry() -> crate::embedded::ServiceRegistryData {
-        use crate::embedded::{EmbeddedServiceParam, ServiceRegistryData};
-        let param = |name: &str, ty: &str, required: bool| EmbeddedServiceParam {
-            name: name.to_string(),
-            param_type: ty.to_string(),
-            required,
-            items: None,
-            properties: None,
-            map_value: None,
-        };
-        ServiceRegistryData {
-            runtimes: HashMap::new(),
-            response_shapes: HashMap::new(),
-            actions: [(
-                "email".to_string(),
-                ["send".to_string()].into_iter().collect(),
-            )]
-            .into_iter()
-            .collect(),
-            params: [(
-                "email".to_string(),
-                [(
-                    "send".to_string(),
-                    vec![
-                        param("to", "string", true),
-                        param("subject", "string", true),
-                        param("body", "string", true),
-                        param("from", "string", false),
-                    ],
-                )]
-                .into_iter()
-                .collect(),
-            )]
-            .into_iter()
-            .collect(),
-        }
-    }
-
-    fn run_effect(
-        effect: &SExpression,
-        registry: &crate::embedded::ServiceRegistryData,
-    ) -> super::super::super::ValidationResult {
-        validate_effect(
-            effect,
-            "test",
-            &HashSet::new(),
-            &HashMap::new(),
-            &HashSet::new(),
-            &HashMap::new(),
-            registry,
-            None,
-            &HashMap::new(),
-            &HashMap::new(),
-        )
     }
 
     fn call_service_with_emit(keys: &[(&str, &str)]) -> SExpression {
@@ -166,7 +96,7 @@ mod tests {
     fn test_call_service_emit_on_message_is_a_valid_envelope_key() {
         // A running call's live messages (`emit: { onMessage }`).
         let effect = call_service_with_emit(&[("onMessage", "STEP"), ("success", "SENT")]);
-        let result = run_effect(&effect, &email_registry());
+        let result = validate_effect(&effect, "test");
         assert!(
             !result
                 .errors
@@ -179,16 +109,6 @@ mod tests {
 
     #[test]
     fn test_navigate_with_required_payload() {
-        // Set up a page that requires an "id" field on INIT
-        let mut page_init_payloads: HashMap<String, PageInitPayload> = HashMap::new();
-        page_init_payloads.insert(
-            "/inspection/:id".to_string(),
-            PageInitPayload {
-                required_fields: vec!["id".to_string()],
-                all_fields: vec!["id".to_string()],
-            },
-        );
-
         // Navigate with payload
         let effect = SExpression::Array(
             vec![
@@ -206,38 +126,13 @@ mod tests {
             .into(),
         );
 
-        let result = validate_effect(
-            &effect,
-            "test",
-            &HashSet::new(),
-            &HashMap::new(),
-            &HashSet::new(),
-            &page_init_payloads,
-            &Default::default(),
-            None,
-            &HashMap::new(),
-            &HashMap::new(),
-        );
+        let result = validate_effect(&effect, "test");
         assert!(result.is_valid(), "Errors: {:?}", result.errors);
     }
 
     fn unknown_effect(json: &str) -> bool {
         let effect: SExpression = from_json_str(json).unwrap();
-        validate_effect(
-            &effect,
-            "fx",
-            &HashSet::new(),
-            &HashMap::new(),
-            &HashSet::new(),
-            &HashMap::new(),
-            &Default::default(),
-            None,
-            &HashMap::new(),
-            &HashMap::new(),
-        )
-        .errors
-        .iter()
-        .any(|e| e.code == ErrorCode::HeadUnknown)
+        validate_effect(&effect, "fx").errors.iter().any(|e| e.code == ErrorCode::HeadUnknown)
     }
 
     #[test]
@@ -270,27 +165,4 @@ mod tests {
         assert!(!is_upper_snake_case("_INVALID"));
         assert!(!is_upper_snake_case("INVALID_"));
     }
-
-    fn nested_check(json: &str, declared: &[DeclaredEmit]) -> Vec<(ErrorCode, String)> {
-        let effect: SExpression = from_json_str(json).unwrap();
-        let known: HashSet<String> = ["Message".to_string()].into_iter().collect();
-        validate_effect(
-            &effect,
-            "fx",
-            &known,
-            &HashMap::new(),
-            &HashSet::new(),
-            &HashMap::new(),
-            &Default::default(),
-            Some(declared),
-            &HashMap::new(),
-            &HashMap::new(),
-        )
-        .errors
-        .into_iter()
-        .map(|e| (e.code, e.path))
-        .collect()
-    }
 }
-
-

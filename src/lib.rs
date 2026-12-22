@@ -48,9 +48,7 @@ pub mod mixed;
 #[path = "codegen/shell.rs"]
 pub mod shell;
 
-// testing — the exhaustive-test generator
-#[path = "testing/exhaustive_tests.rs"]
-pub mod exhaustive_tests;
+// testing — the test generator
 #[path = "testing/test_generator.rs"]
 pub mod test_generator;
 
@@ -58,10 +56,6 @@ pub use orbital_core_base::language::pattern_registry;
 pub use orbital_core_base::language::registry as embedded;
 
 pub use composition::ComposeError;
-pub use exhaustive_tests::{
-    resolve_transition, ExhaustiveTestGenerator, JourneyStep, TestCase, TestCategory,
-    TraitTestResult,
-};
 pub use generate::{
     generate_from_file, generate_from_oir, Backend, BackendRegistry, GenerateError,
     GenerateOptions, GenerateResult, GeneratedFile, GeneratedOutput, ShellMode,

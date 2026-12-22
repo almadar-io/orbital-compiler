@@ -134,26 +134,18 @@ fn collect_trait_id_names(orbital: &Orbital) -> orbital_core_base::collections::
                     insert_unambiguous(&mut out, &mut poisoned, id, &td.name);
                 }
             }
-            TraitReference::Reference {
-                binding:
-                    orbital_core_base::schema::TraitBinding {
-                        id: Some(id),
-                        name,
-                        ..
-                    },
-                reference,
-                ..
-            } => {
-                let current = name.clone().or_else(|| {
-                    reference
-                        .as_ref()
-                        .map(|r| r.rsplit('.').next().unwrap_or(r).to_string())
-                });
-                if let Some(current) = current {
-                    insert_unambiguous(&mut out, &mut poisoned, id, &current);
+            TraitReference::Reference { binding, reference, .. } => {
+                if let Some(id) = &binding.id {
+                    let current = binding.name.clone().or_else(|| {
+                        reference
+                            .as_ref()
+                            .map(|r| r.rsplit('.').next().unwrap_or(r).to_string())
+                    });
+                    if let Some(current) = current {
+                        insert_unambiguous(&mut out, &mut poisoned, id, &current);
+                    }
                 }
             }
-            TraitReference::Reference { .. } => {}
             TraitReference::Bound { .. } => {
                 if let (Some(id), Some(name)) = (tr.trait_decl_id(), tr.trait_name()) {
                     insert_unambiguous(&mut out, &mut poisoned, id, name);
