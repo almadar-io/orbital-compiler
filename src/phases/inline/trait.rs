@@ -1195,6 +1195,9 @@ pub(crate) fn inline_traits(
                                 &name,
                                 ref_id.as_deref(),
                             );
+                            // A use whose target is itself a shared use reads the trait that use stands for, so the
+                            // caller's own name, id and overrides apply to it like to any other.
+                            let inlined = ctx.linked_use(&alias, inlined)?;
                             let source_origin = match &inlined {
                                 TraitReference::Inline(td) => ctx.trait_origin(td, &alias),
                                 _ => None,

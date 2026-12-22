@@ -325,3 +325,108 @@ fn a_derived_orbitals_own_single_use_pull_keeps_its_clean_name() {
     assert!(tech.iter().any(|n| n == "CheckinStepper"), "single-use pull keeps its source name: {tech:?}");
     assert!(tech.iter().any(|n| n == "TechnicianOrbitalCheckinStepper"), "the upstream's copy is carried: {tech:?}");
 }
+
+/// Every trait of `schema` as its binding makes it, beside its orbital's name.
+fn linked_traits(schema: &orbital_core_base::schema::OrbitalSchema) -> Vec<(String, std::sync::Arc<orbital_core_base::schema::TraitDefinition>)> {
+    schema
+        .orbitals
+        .iter()
+        .flat_map(|o| o.traits.iter().filter_map(|t| orbital_core_eval::link::linked(t)).map(|td| (o.name.clone(), td)))
+        .collect()
+}
+
+/// Each trait-sourced listen names a trait of its own orbital, by name and by that trait's id; no two traits share an id.
+fn assert_listens_name_their_own_sibling(schema: &orbital_core_base::schema::OrbitalSchema, expected: usize) {
+    let traits = linked_traits(schema);
+    let mut ids: Vec<&str> = traits.iter().filter_map(|(_, td)| td.id.as_deref()).collect();
+    let declared = ids.len();
+    ids.sort_unstable();
+    ids.dedup();
+    assert_eq!(ids.len(), declared, "no two declarations share an id");
+    let mut seen = 0;
+    for (orbital, td) in &traits {
+        for listen in td.listens.iter().flat_map(|l| l.iter()) {
+            let Some(ListenSource::Trait { trait_name, trait_id }) = listen.source.as_ref() else { continue };
+            let (_, source) = traits
+                .iter()
+                .find(|(o, t)| o == orbital && t.name == *trait_name)
+                .unwrap_or_else(|| panic!("{orbital}.{}: no sibling {trait_name}", td.name));
+            assert_eq!(trait_id.as_deref(), source.id.as_deref(), "{orbital}.{} listens to {trait_name} by its id", td.name);
+            seen += 1;
+        }
+    }
+    assert_eq!(seen, expected, "trait-sourced listens");
+}
+
+fn stamped(json: &str, ids: &[(&str, &str)]) -> String {
+    ids.iter().fold(json.to_string(), |text, (name, id)| {
+        let key = format!("\"name\": \"{name}\",\n          \"linkedEntity\"");
+        assert!(text.contains(&key), "{name} is declared");
+        text.replacen(&key, &format!("\"name\": \"{name}\", \"id\": \"{id}\",\n          \"linkedEntity\""), 1)
+    })
+}
+
+/// G-CROSS-1299: a pulled sibling two orbitals share by id is renamed and re-identified in the second; the listen that
+/// names it follows both, so a page never hears another page's sibling.
+#[test]
+fn g_cross_1299_a_listen_follows_a_pulled_siblings_new_id() {
+    let dir = tempfile::TempDir::new().expect("temp dir");
+    let atom = stamped(ATOM, &[("CheckinScan", "trt_SCAN"), ("CheckinStepper", "trt_STEPPER")])
+        .replace(r#""trait": "CheckinStepper" }"#, r#""trait": "CheckinStepper", "traitId": "trt_STEPPER" }"#);
+    std::fs::write(dir.path().join("atom.orb"), atom).expect("write atom");
+    let path = dir.path().join("consumer.orb");
+    std::fs::write(&path, CONSUMER).expect("write consumer");
+    let mut schema = parse_file(&path).expect("consumer parses");
+    inline_schema(&mut schema, &InlineConfig::default(), Some(&path)).expect("inline succeeds");
+    assert_listens_name_their_own_sibling(&schema, 2);
+}
+
+const PRESENCE: &str = r#"{ "name": "presence", "version": "1.0.0", "orbitals": [{
+  "name": "PresenceOrbital",
+  "entity": { "name": "Scene", "persistence": "runtime", "fields": [{ "name": "id", "type": "string", "required": true }] },
+  "traits": [
+    { "name": "Beat", "id": "trt_ATOMBEAT", "linkedEntity": "Scene", "emits": [{ "event": "BEAT" }],
+      "stateMachine": { "states": [{ "name": "idle", "isInitial": true }], "events": [{ "key": "BEAT" }], "transitions": [] } },
+    { "name": "Model", "id": "trt_ATOMMODEL", "linkedEntity": "Scene",
+      "listens": [{ "event": "BEAT", "triggers": "BEAT", "source": { "kind": "trait", "trait": "Beat", "traitId": "trt_ATOMBEAT" } }],
+      "stateMachine": { "states": [{ "name": "idle", "isInitial": true }], "events": [{ "key": "BEAT" }],
+        "transitions": [{ "from": "idle", "to": "idle", "event": "BEAT", "effects": [] }] } }
+  ] }] }"#;
+
+fn uses_presence(name: &str, orbital: &str, from: &str, beat: &str, model: &str, prefix: &str, id: &str) -> String {
+    format!(
+        r#"{{ "name": "{name}", "version": "1.0.0", "orbitals": [{{
+  "name": "{orbital}", "uses": [{{ "from": "./{from}.orb", "as": "Up" }}],
+  "entity": {{ "name": "{orbital}Row", "persistence": "runtime", "fields": [{{ "name": "id", "type": "string", "required": true }}] }},
+  "traits": [
+    {{ "ref": "Up.traits.{beat}", "id": "trt_{id}BEAT", "name": "{prefix}Beat" }},
+    {{ "ref": "Up.traits.{model}", "id": "trt_{id}MODEL", "name": "{prefix}Model",
+       "listens": [{{ "event": "BEAT", "triggers": "BEAT", "source": {{ "kind": "trait", "trait": "{prefix}Beat", "traitId": "trt_{id}BEAT" }} }}] }}
+  ] }}] }}"#
+    )
+}
+
+/// G-ORBITAL-COMPILER-042: a use whose target is itself a use of another atom takes the caller's name, id and
+/// provenance, whether or not the target arrives shared.
+#[test]
+fn g_orbital_compiler_042_a_use_of_a_shared_use_is_the_callers_own_declaration() {
+    let dir = tempfile::TempDir::new().expect("temp dir");
+    let write = |name: &str, text: String| std::fs::write(dir.path().join(format!("{name}.orb")), text).expect("write");
+    write("presence", PRESENCE.to_string());
+    write("shell", uses_presence("shell", "ShellOrbital", "presence", "Beat", "Model", "Shell", "SHELL"));
+    write("page", uses_presence("page", "PageOrbital", "shell", "ShellBeat", "ShellModel", "Page", "PAGE"));
+    let path = dir.path().join("page.orb");
+    let mut schema = parse_file(&path).expect("page parses");
+    let declared: Vec<Option<String>> = schema.orbitals[0].traits.iter().map(|t| t.trait_decl_id().map(str::to_string)).collect();
+    assert!(declared.iter().all(Option::is_some), "control: the page declares its own ids: {declared:?}");
+    inline_schema(&mut schema, &InlineConfig::default(), Some(&path)).expect("inline succeeds");
+    let traits = linked_traits(&schema);
+    for (name, id, original) in [("PageBeat", &declared[0], "ShellBeat"), ("PageModel", &declared[1], "ShellModel")] {
+        let names: Vec<&str> = traits.iter().map(|(_, td)| td.name.as_str()).collect();
+        let (_, td) = traits.iter().find(|(_, td)| td.name == name).unwrap_or_else(|| panic!("{name} in {names:?}"));
+        assert_eq!(&td.id, id, "{name} keeps the id its caller declared");
+        let from = td.source_behavior.as_ref().expect("provenance");
+        assert_eq!((from.alias.as_str(), from.original_name.as_str()), ("Up", original), "{name} comes from the atom its caller imports");
+    }
+    assert_listens_name_their_own_sibling(&schema, 1);
+}
