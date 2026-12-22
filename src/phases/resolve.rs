@@ -1126,8 +1126,7 @@ impl<'a> Resolver<'a> {
         let Some(linked) = oir_trait.linked_entity.as_deref() else {
             return Ok(());
         };
-        let Some(entity) = std::iter::once(&orbital.entity)
-            .chain(orbital.auxiliary_entities.iter().flatten())
+        let Some(entity) = orbital.entity_refs()
             .filter_map(|r| self.get_entity_from_ref(r))
             .find(|e| e.name == linked)
         else {

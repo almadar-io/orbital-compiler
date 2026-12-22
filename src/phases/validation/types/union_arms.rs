@@ -14,12 +14,7 @@ fn refuse(result: &mut ValidationResult, path: String, collision: UnionArmCollis
 
 fn check(schema: &OrbitalSchema, result: &mut ValidationResult) {
     for orbital in &schema.orbitals {
-        let entities = orbital
-            .entity
-            .as_inline()
-            .into_iter()
-            .chain(orbital.auxiliary_entities.iter().flatten().filter_map(|aux| aux.as_inline()));
-        for entity in entities {
+        for entity in orbital.entity_refs().filter_map(|e| e.as_inline()) {
             for field in &entity.fields {
                 if let Some(collision) = field_union_arm_collision(field) {
                     let name = field.name.as_deref().unwrap_or_default();

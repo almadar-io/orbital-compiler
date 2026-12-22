@@ -27,8 +27,7 @@ pub fn expected_types(schema: &OrbitalSchema) -> BTreeMap<String, String> {
                 .filter_map(|e| e.payload_schema.as_deref().map(|p| (e.event.as_str(), p.as_slice())))
                 .collect();
             let entity = trait_def.linked_entity.as_deref().and_then(|name| {
-                std::iter::once(&orbital.entity)
-                    .chain(orbital.auxiliary_entities.iter().flatten())
+                orbital.entity_refs()
                     .filter_map(|e| e.as_inline())
                     .find(|e| e.name == name)
             });

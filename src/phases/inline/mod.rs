@@ -724,7 +724,7 @@ pub enum ReferenceKind {
 #[serde(untagged)]
 pub enum ReferenceCallSite {
     Trait(Box<TraitReference>),
-    Orbital(orbital_core_base::schema::OrbitalRefObject),
+    Orbital(Box<orbital_core_base::schema::OrbitalRefObject>),
     Uses(orbital_core_base::schema::UseDeclaration),
 }
 
@@ -3548,8 +3548,7 @@ fn inline_orbital(
     {
         let mut imported: Vec<ExpectDeclaration> = Vec::new();
         // The entities this orbital holds once the auxiliary ones travelled with their traits (above).
-        let held: HashSet<String> = std::iter::once(&orbital.entity)
-            .chain(orbital.auxiliary_entities.iter().flatten())
+        let held: HashSet<String> = orbital.entity_refs()
             .filter_map(|e| match e {
                 EntityRef::Inline(def) => Some(def.name.clone()),
                 _ => None,
@@ -3693,7 +3692,7 @@ fn inline_orbital(
                         .as_deref()
                         .and_then(|rid| ctx.get_trait_by_ref_id(&alias, rid))
                         .or_else(|| ctx.get_trait(&alias, &name).ok());
-                    let source_def = source_trait.as_ref().and_then(|tr| orbital_core_eval::link::linked(tr));
+                    let source_def = source_trait.as_ref().and_then(orbital_core_eval::link::linked);
 
                     // Inherit forward: fill only the params THIS reference
                     // left unset, from the source's own still-unconsumed
@@ -3987,13 +3986,8 @@ fn mount_pulled_receivers(orbital: &mut Orbital, receiver_mounts: &[(String, Str
 /// entity node instead of the source file's.
 fn collect_orbital_entity_ids(orbital: &Orbital) -> orbital_core_base::collections::IndexMap<String, String> {
     let mut ids = orbital_core_base::collections::IndexMap::default();
-    if let EntityRef::Inline(e) = &orbital.entity {
-        if let Some(id) = &e.id {
-            ids.insert(e.name.clone(), id.clone());
-        }
-    }
-    for aux in orbital.auxiliary_entities.iter().flatten() {
-        if let EntityRef::Inline(e) = aux {
+    for entity in orbital.entity_refs() {
+        if let EntityRef::Inline(e) = entity {
             if let Some(id) = &e.id {
                 ids.insert(e.name.clone(), id.clone());
             }
@@ -4328,9 +4322,8 @@ fn collect_declared_ids(schema: &OrbitalSchema) -> HashSet<String> {
         if let Some(id) = &orbital.id {
             out.insert(id.clone());
         }
-        decl_entity(orbital.entity.as_inline(), &mut out);
-        for aux in orbital.auxiliary_entities.iter().flatten() {
-            decl_entity(aux.as_inline(), &mut out);
+        for entity in orbital.entity_refs() {
+            decl_entity(entity.as_inline(), &mut out);
         }
         for tr in &orbital.traits {
             decl_trait(tr, &mut out);
@@ -4642,8 +4635,7 @@ fn drop_ids_of_expected_entities(orbital: &mut Orbital) -> Result<(), InlineErro
 }
 
 fn owned_entity(orbital: &Orbital, name: &str) -> bool {
-    std::iter::once(&orbital.entity)
-        .chain(orbital.auxiliary_entities.iter().flatten())
+    orbital.entity_refs()
         .any(|e| matches!(e, EntityRef::Inline(def) if def.name == name))
 }
 
@@ -10948,8 +10940,7 @@ mod tests {
 fn reject_disagreeing_entity_merges(orbitals: &[Orbital], deferred_merges: &[DeferredMerge]) -> Result<(), InlineError> {
     for dm in deferred_merges {
         for orbital in orbitals {
-            let primary = std::iter::once(&orbital.entity);
-            for entity_ref in primary.chain(orbital.auxiliary_entities.iter().flatten()) {
+            for entity_ref in orbital.entity_refs() {
                 let EntityRef::Inline(target) = entity_ref else { continue };
                 if target.name != dm.target {
                     continue;
@@ -11120,8 +11111,7 @@ fn repoint_entity_ids(orbitals: &mut [Orbital], map: &HashMap<String, String>) {
     }
     use orbital_core_base::schema::PageRef;
     for orbital in orbitals.iter_mut() {
-        let entities = std::iter::once(&mut orbital.entity).chain(orbital.auxiliary_entities.iter_mut().flatten());
-        for e in entities {
+        for e in orbital.entity_refs_mut() {
             if let EntityRef::Inline(def) = e {
                 for f in &mut def.fields {
                     fix_field(f, map);

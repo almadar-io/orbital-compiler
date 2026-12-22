@@ -397,10 +397,7 @@ impl LocalTypes {
         if let Some(types) = orbital.types.as_mut() {
             *types = self.types(types);
         }
-        if let EntityRef::Inline(entity) = &mut orbital.entity {
-            self.entity(entity);
-        }
-        for entity in orbital.auxiliary_entities.iter_mut().flatten() {
+        for entity in orbital.entity_refs_mut() {
             if let EntityRef::Inline(entity) = entity {
                 self.entity(entity);
             }

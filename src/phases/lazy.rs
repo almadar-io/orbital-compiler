@@ -247,8 +247,7 @@ pub fn check_lazy_split(schema: &OrbitalSchema, plan: &[LazyPlan]) -> Result<(),
 }
 
 fn declared_entities(o: &Orbital) -> Vec<String> {
-    std::iter::once(&o.entity)
-        .chain(o.auxiliary_entities.iter().flatten())
+    o.entity_refs()
         .filter_map(|e| e.as_inline().map(|d| d.name.clone()))
         .collect()
 }
@@ -265,8 +264,7 @@ fn referenced_entities(orbital: &Orbital) -> Vec<String> {
             .flat_map(|def| def.linked_entity.iter().cloned().chain(def.entity_ref_ids.iter().flat_map(|m| m.keys().cloned())).collect::<Vec<_>>())
             .collect(),
     });
-    let relations = std::iter::once(&orbital.entity)
-        .chain(orbital.auxiliary_entities.iter().flatten())
+    let relations = orbital.entity_refs()
         .filter_map(|e| e.as_inline())
         .flat_map(|d| d.fields.iter().filter_map(|f| f.relation.as_ref().map(|r| r.entity.clone())).collect::<Vec<_>>());
     traits.chain(relations).filter(|e| !own.contains(e)).collect()

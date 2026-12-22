@@ -214,9 +214,7 @@ pub(crate) fn merge_into_named_entity(
     // on all of them: a copy left without the merged fields would disagree with the one its trait reads.
     let mut landed = false;
     for orbital in orbitals.iter_mut() {
-        let primary = std::iter::once(&mut orbital.entity);
-        let auxiliaries = orbital.auxiliary_entities.iter_mut().flatten();
-        for entity_ref in primary.chain(auxiliaries) {
+        for entity_ref in orbital.entity_refs_mut() {
             if let EntityRef::Inline(entity) = entity_ref {
                 if entity.name == target {
                     merge_imported_entity_fields(entity, imported, intrinsic_only, required_data, referenced_fields);
@@ -662,7 +660,7 @@ pub(crate) fn drop_unreferenced_merged_fields(orbitals: &mut [Orbital]) {
     {
         let entities: Vec<&EntityDefinition> = orbitals
             .iter()
-            .flat_map(|o| std::iter::once(&o.entity).chain(o.auxiliary_entities.iter().flatten()))
+            .flat_map(|o| o.entity_refs())
             .filter_map(|e| match e {
                 EntityRef::Inline(ed) if ed.fields.iter().any(|f| f.merged_from.is_some()) => Some(ed),
                 _ => None,
@@ -689,7 +687,7 @@ pub(crate) fn drop_unreferenced_merged_fields(orbitals: &mut [Orbital]) {
         }
     }
     for o in orbitals.iter_mut() {
-        for e in std::iter::once(&mut o.entity).chain(o.auxiliary_entities.iter_mut().flatten()) {
+        for e in o.entity_refs_mut() {
             if let EntityRef::Inline(ed) = e {
                 if let Some(used) = kept.get(&ed.name) {
                     ed.fields.retain(|f| {

@@ -235,8 +235,7 @@ fn no_rebind_consumer(primary: &str, aux: Option<&str>) -> String {
 
 fn entity_field_names(schema: &OrbitalSchema, name: &str) -> Vec<String> {
     let orbital = &schema.orbitals[0];
-    std::iter::once(&orbital.entity)
-        .chain(orbital.auxiliary_entities.iter().flatten())
+    orbital.entity_refs()
         .find_map(|e| match e {
             EntityRef::Inline(def) if def.name == name => Some(def.fields.iter().filter_map(|f| f.name.clone()).collect()),
             _ => None,
@@ -300,7 +299,7 @@ fn record_copies(schema: &OrbitalSchema) -> Vec<(String, Vec<String>)> {
         .orbitals
         .iter()
         .flat_map(|o| {
-            std::iter::once(&o.entity).chain(o.auxiliary_entities.iter().flatten()).filter_map(move |e| match e {
+            o.entity_refs().filter_map(move |e| match e {
                 EntityRef::Inline(def) if def.name == "Record" => {
                     Some((o.name.clone(), def.fields.iter().filter_map(|f| f.name.clone()).collect()))
                 }

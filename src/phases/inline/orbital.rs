@@ -618,7 +618,7 @@ pub(crate) fn resolve_orbital_reference(
             alias: alias.clone(),
             name: name.clone(),
             path: diag_path.clone(),
-            call_site: super::ReferenceCallSite::Orbital(obj.clone()),
+            call_site: super::ReferenceCallSite::Orbital(Box::new(obj.clone())),
             declaration: super::ReferenceDeclaration::Orbital(super::OrbitalDeclaration::new(orbitals, index, file, import)),
         });
     }
@@ -2436,7 +2436,7 @@ pub(crate) fn bind_inherited_entity_expectations(
 ) -> Result<(), InlineError> {
     let mut entity_ids: orbital_core_base::collections::IndexMap<String, String> = orbital_core_base::collections::IndexMap::default();
     for orbital in &schema.orbitals {
-        for er in std::iter::once(&orbital.entity).chain(orbital.auxiliary_entities.iter().flatten()) {
+        for er in orbital.entity_refs() {
             if let EntityRef::Inline(def) = er {
                 if let Some(id) = def.id.as_ref() {
                     entity_ids.entry(def.name.clone()).or_insert_with(|| id.clone());
@@ -2506,10 +2506,7 @@ pub(crate) fn bind_inherited_entity_expectations(
                 TraitReference::Reference { .. } => {}
             }
         }
-        if let EntityRef::Inline(def) = &mut orbital.entity {
-            rename_entity_refs_in_entity(def, &subs, &entity_ids);
-        }
-        for er in orbital.auxiliary_entities.iter_mut().flatten() {
+        for er in orbital.entity_refs_mut() {
             if let EntityRef::Inline(def) = er {
                 rename_entity_refs_in_entity(def, &subs, &entity_ids);
             }

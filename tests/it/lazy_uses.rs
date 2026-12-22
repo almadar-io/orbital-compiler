@@ -1184,7 +1184,7 @@ fn entity_count(schema: &OrbitalSchema, name: &str) -> usize {
     schema
         .orbitals
         .iter()
-        .flat_map(|o| std::iter::once(&o.entity).chain(o.auxiliary_entities.iter().flatten()))
+        .flat_map(|o| o.entity_refs())
         .filter(|e| e.as_inline().is_some_and(|d| d.name == name))
         .count()
 }

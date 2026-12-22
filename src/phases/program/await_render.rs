@@ -55,8 +55,7 @@ pub fn predict_await_renders(schema: &OrbitalSchema) -> Result<AwaitRenderMap, A
 
     let residence =
         orbital_core_base::runs_on::Residence::of_entities(schema.orbitals.iter().flat_map(|o| {
-            std::iter::once(&o.entity)
-                .chain(o.auxiliary_entities.iter().flatten())
+            o.entity_refs()
                 .filter_map(|e| match e {
                     orbital_core_base::schema::EntityRef::Inline(def) => Some(def),
                     _ => None,

@@ -917,15 +917,14 @@ pub(crate) fn resolve_orbital_type_param_sentinels(orbital: &mut Orbital) -> Res
 pub(crate) fn resolve_schema_type_param_sentinels(orbitals: &mut [Orbital]) -> Result<(), InlineError> {
     let mut all: HashMap<String, EntityDefinition> = HashMap::new();
     for orbital in orbitals.iter() {
-        for e in std::iter::once(&orbital.entity).chain(orbital.auxiliary_entities.iter().flatten()) {
+        for e in orbital.entity_refs() {
             if let EntityRef::Inline(def) = e {
                 all.entry(def.name.clone()).or_insert_with(|| def.clone());
             }
         }
     }
     for orbital in orbitals.iter_mut() {
-        let own: HashSet<String> = std::iter::once(&orbital.entity)
-            .chain(orbital.auxiliary_entities.iter().flatten())
+        let own: HashSet<String> = orbital.entity_refs()
             .filter_map(|e| match e {
                 EntityRef::Inline(def) => Some(def.name.clone()),
                 _ => None,

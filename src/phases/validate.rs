@@ -382,7 +382,7 @@ fn validate_state_machine(trait_def: &TraitDefinition, path: &str, ctx: &mut Val
         }
     }
 
-    // Check that exactly one state is marked as initial (or none, will be inferred)
+    // More than one marked initial state is refused here; none is `ORB_T_NO_INITIAL_STATE`
     let initial_count = sm
         .states
         .iter()

@@ -571,13 +571,8 @@ impl InlineContext {
             TraitReference::Reference { binding, .. } => binding.linked_entity.as_deref(),
         };
         if let Some(name) = bound {
-            if let EntityRef::Inline(e) = &orbital.entity {
-                if e.name == name {
-                    return Some(e.clone());
-                }
-            }
-            for aux in orbital.auxiliary_entities.iter().flatten() {
-                if let EntityRef::Inline(e) = aux {
+            for entity in orbital.entity_refs() {
+                if let EntityRef::Inline(e) = entity {
                     if e.name == name {
                         return Some(e.clone());
                     }
@@ -747,8 +742,7 @@ impl InlineContext {
             return Ok(None);
         };
         let declared = |orbital: &Orbital| -> Option<EntityDefinition> {
-            std::iter::once(&orbital.entity)
-                .chain(orbital.auxiliary_entities.iter().flatten())
+            orbital.entity_refs()
                 .find_map(|e| match e {
                     EntityRef::Inline(e) if e.name == bound => Some(e.clone()),
                     _ => None,

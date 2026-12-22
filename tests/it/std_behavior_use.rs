@@ -841,7 +841,7 @@ fn imported_trait_entity_ref_ids_resolve_when_a_later_orbital_declares_the_same_
     inline_schema(&mut schema, &std_inline_config(), Some(&path)).expect("inline must succeed");
     let mut declared = std::collections::HashSet::new();
     for o in &schema.orbitals {
-        for e in std::iter::once(&o.entity).chain(o.auxiliary_entities.iter().flatten()) {
+        for e in o.entity_refs() {
             if let Some(id) = e.as_inline().and_then(|d| d.id.clone()) {
                 declared.insert(id);
             }

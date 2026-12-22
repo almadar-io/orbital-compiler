@@ -62,7 +62,7 @@ pub fn enrich_schema(schema: &mut OrbitalSchema, config: &EnrichmentConfig) {
 }
 
 fn enrich_orbital(orbital: &mut Orbital) {
-    for entity in std::iter::once(&mut orbital.entity).chain(orbital.auxiliary_entities.iter_mut().flatten()) {
+    for entity in orbital.entity_refs_mut() {
         if let EntityRef::Inline(def) = entity {
             def.persistence.get_or_insert_with(Persistence::default);
         }

@@ -780,7 +780,7 @@ fn knob_noted(notes: &[(String, String)], code: &str, path: &str, suggestion: Op
 fn undeclared_entity_knobs(schema: &OrbitalSchema) -> Vec<UnboundEntityKnob> {
     let mut known: Vec<&str> = Vec::new();
     for orbital in &schema.orbitals {
-        for entity in std::iter::once(&orbital.entity).chain(orbital.auxiliary_entities.iter().flatten()) {
+        for entity in orbital.entity_refs() {
             match entity {
                 EntityRef::Inline(def) => known.push(def.name.as_str()),
                 EntityRef::Extends(_) | EntityRef::Reference(_) => return Vec::new(),
