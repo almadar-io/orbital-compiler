@@ -1154,6 +1154,7 @@ fn inline_in_scope(
         .iter()
         .filter_map(|o| o.os_grants.clone().map(|g| (o.name.clone(), g)))
         .collect();
+    let loop_span = tracing::info_span!(target: orbital_core_base::logging::ns::COMPILER, "inline loop").entered();
     for (idx, orbital) in schema.orbitals.iter_mut().enumerate() {
         let mut pulled: Vec<String> = Vec::new();
         let mut provenance: Vec<ConfigProvenanceRecord> = Vec::new();
@@ -1296,6 +1297,8 @@ fn inline_in_scope(
             all_provenance.insert(orbital.name.clone(), provenance);
         }
     }
+    drop(loop_span);
+    let _post_span = tracing::info_span!(target: orbital_core_base::logging::ns::COMPILER, "inline post").entered();
     if let Some(e) = first_error {
         return Err(e);
     }
@@ -2338,21 +2341,10 @@ fn flattened_traits(
 fn inline_entity_ids(orbitals: &[Orbital]) -> orbital_core_base::collections::IndexMap<String, String> {
     orbitals
         .iter()
-        .flat_map(|o| {
-            let primary = match &o.entity {
-                EntityRef::Inline(def) => Some((def.name.clone(), def.id.clone())),
-                _ => None,
-            };
-            let aux: Vec<(String, Option<String>)> = o
-                .auxiliary_entities
-                .iter()
-                .flatten()
-                .filter_map(|e| match e {
-                    EntityRef::Inline(def) => Some((def.name.clone(), def.id.clone())),
-                    _ => None,
-                })
-                .collect();
-            primary.into_iter().chain(aux)
+        .flat_map(Orbital::entity_refs)
+        .filter_map(|e| match e {
+            EntityRef::Inline(def) => Some((def.name.clone(), def.id.clone())),
+            _ => None,
         })
         .filter_map(|(name, id)| id.map(|id| (name, id)))
         .collect()
@@ -3048,11 +3040,9 @@ fn inline_orbital(
         // silently dropped every rebind after the first one encountered.
         let mut merged_aliases: HashSet<(String, String, Option<String>)> = HashSet::new();
         let mut pending: Vec<PendingMerge> = Vec::new();
-        let declared_aux_names: HashSet<String> = orbital
-            .auxiliary_entities
-            .iter()
-            .flatten()
-            .filter_map(|aux| match aux {
+        let declared_entity_names: HashSet<String> = orbital
+            .entity_refs()
+            .filter_map(|entity| match entity {
                 EntityRef::Inline(e) => Some(e.name.clone()),
                 _ => None,
             })
@@ -3081,8 +3071,7 @@ fn inline_orbital(
                             // them; a missing DATA field surfaces as an error.
                             // The same-named entity may be one of its auxiliaries.
                             None => (
-                                imported_entity.name == caller_entity_name
-                                    || declared_aux_names.contains(imported_entity.name.as_str()),
+                                declared_entity_names.contains(imported_entity.name.as_str()),
                                 true,
                             ),
                         };
@@ -3255,16 +3244,9 @@ fn inline_orbital(
     // entity gets a single registration.
     {
         let mut seen_aux_names: HashSet<String> = HashSet::new();
-        // Seed with the primary entity name so we never duplicate it as
-        // an auxiliary (the primary is already in the orbital's entity
-        // field — the auxiliary list is strictly for additional ones).
-        if let EntityRef::Inline(ref primary_entity) = orbital.entity {
-            seen_aux_names.insert(primary_entity.name.clone());
-        }
-        // Author-declared auxiliary entities (lowered by L1) are already
-        // present — never register an imported same-named entity beside one.
-        for aux in orbital.auxiliary_entities.iter().flatten() {
-            if let EntityRef::Inline(e) = aux {
+        // Never register an imported entity beside a same-named one the orbital already declares.
+        for entity in orbital.entity_refs() {
+            if let EntityRef::Inline(e) = entity {
                 seen_aux_names.insert(e.name.clone());
             }
         }
@@ -4408,17 +4390,8 @@ fn collect_referenced_ids(schema: &OrbitalSchema) -> HashSet<String> {
     };
 
     for orbital in &schema.orbitals {
-        match &orbital.entity {
-            EntityRef::Extends(e) => add(&e.extends_id, &mut out),
-            EntityRef::Inline(entity) => {
-                for f in &entity.fields {
-                    field_relations(f, &mut out);
-                }
-            }
-            EntityRef::Reference(_) => {}
-        }
-        for aux in orbital.auxiliary_entities.iter().flatten() {
-            match aux {
+        for entity_ref in orbital.entity_refs() {
+            match entity_ref {
                 EntityRef::Extends(e) => add(&e.extends_id, &mut out),
                 EntityRef::Inline(entity) => {
                     for f in &entity.fields {

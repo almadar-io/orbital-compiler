@@ -287,7 +287,7 @@ pub(crate) fn resolve_schema_with_inline(
 
     let session = inline.session.clone().unwrap_or_default();
     let inline = &inline::InlineConfig { session: Some(session), ..inline.clone() };
-    prelower_imports(&schema, inline, source_path);
+    tracing::info_span!(target: ns::COMPILER, "prelower").in_scope(|| prelower_imports(&schema, inline, source_path));
 
     // Phase 2: Inline (resolve uses declarations — must happen before validation
     //           so that trait/entity/page references are present when checked).

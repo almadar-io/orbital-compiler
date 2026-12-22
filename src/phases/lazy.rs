@@ -522,6 +522,8 @@ pub fn resolve_program_with_path(
     let mut plan = join_lazy(&mut schema);
     let inline = program_inline(options);
     let mut schema = resolve_schema_with_inline(schema, options, &inline, source_path)?;
+    let refusals = inline.session.as_ref().map(|session| session.take_refusals()).unwrap_or_default();
+    tracing::info_span!(target: ns::COMPILER, "session drop").in_scope(|| drop(inline));
     tracing::info_span!(target: ns::COMPILER, "fold").in_scope(|| super::reflect::fold_program(&mut schema, &mut [], source_path, &options.inline.loader_config.reads))?;
     if options.split_pages {
         plan_page_parts(&schema, &mut plan);
@@ -531,7 +533,6 @@ pub fn resolve_program_with_path(
         store_lazy(&mut lazy, options, source_path);
         Ok(lazy)
     })?;
-    let refusals = inline.session.as_ref().map(|session| session.take_refusals()).unwrap_or_default();
     Ok((schema, lazy, refusals))
 }
 
