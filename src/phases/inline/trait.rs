@@ -1173,6 +1173,7 @@ pub(crate) fn inline_traits(
                                 Some(t) => t,
                                 None => ctx.get_trait(&alias, &name)?,
                             };
+                            let declared = inlined.clone();
                             // STUDIO-1: capture provenance BEFORE override
                             // application. `source_label` is the imported
                             // behavior's human-readable name (set by
@@ -1202,8 +1203,13 @@ pub(crate) fn inline_traits(
                             match inlined {
                                 TraitReference::Inline(trait_def) => {
                                     let source_facts = ctx.trait_facts(&alias, &trait_def);
-                                    let upstream_declaration =
-                                        ctx.collect_references.then(|| Arc::clone(&trait_def));
+                                    let upstream_declaration = match ctx.collect_references {
+                                        true => match ctx.linked_use(&alias, declared.clone())? {
+                                            TraitReference::Inline(definition) => Some(definition),
+                                            _ => None,
+                                        },
+                                        false => None,
+                                    };
                                     let pristine = Arc::clone(&trait_def);
                                     let mut body_touched = false;
                                     let mut config_forwarded = false;
@@ -1225,7 +1231,7 @@ pub(crate) fn inline_traits(
                                             .iter()
                                             .enumerate()
                                             .find_map(|(oi, o)| {
-                                                o.traits.iter().position(|t| matches!(t, TraitReference::Inline(a) if Arc::ptr_eq(a, &definition))).map(|ti| (oi, ti))
+                                                o.traits.iter().position(|t| super::context::same_use(t, &declared)).map(|ti| (oi, ti))
                                             })
                                             .ok_or_else(|| InlineError::TraitNotFound(name.clone(), entry.source_label.clone()))?;
                                         let declaration = super::TraitDeclaration::new(
@@ -2039,7 +2045,7 @@ pub(crate) fn inline_traits(
             if !trait_sourced_listen && trait_def.config.as_ref().is_none_or(|config| config.is_empty()) {
                 return;
             }
-            let trait_def = Arc::make_mut(trait_def);
+            let (mut config, mut edited_listens) = (trait_def.config.clone(), trait_def.listens.clone());
             // A pulled sibling resolves its listen sources against ITS OWNER's
             // map, not the orbital-wide `rename_map`: the map holds one entry per
             // source name, so when one atom is bound twice the second rebind
@@ -2052,8 +2058,8 @@ pub(crate) fn inline_traits(
                 .or_else(|| owner_subs.get(&trait_def.name));
             // A `Trait.EVENT` config value is the same address as a sourced
             // listen: it follows the host rename and the host's event renames.
-            orbital_core_base::schema::instantiate::map_config_event_addresses(
-                trait_def,
+            let config_changed = config.as_mut().is_some_and(|config| orbital_core_base::schema::instantiate::map_config_fields_event_addresses(
+                config,
                 &mut |event, source| {
                     let orbital_core_base::schema::ListenSource::Trait { trait_name, .. } = source
                     else {
@@ -2080,8 +2086,8 @@ pub(crate) fn inline_traits(
                         },
                     ))
                 },
-            );
-            if let Some(listens) = trait_def.listens.as_mut() {
+            ));
+            if let Some(listens) = edited_listens.as_mut() {
                 listens.edit(|listens| {
                     // Rewrite listen SOURCES through the consumer's rename map
                     // BEFORE the retain: a sub-trait pulled alongside a renamed
@@ -2147,6 +2153,16 @@ pub(crate) fn inline_traits(
                         }
                     }
                 });
+            }
+            let listens_changed = edited_listens.as_deref() != trait_def.listens.as_deref();
+            // P-086 R18: a use this pass leaves unchanged still becomes its own copy here; staying shared changes the
+            // stored program (digest gate), so the copy stays until the passes after this one read shared uses alike.
+            let trait_def = Arc::make_mut(trait_def);
+            if config_changed {
+                trait_def.config = config;
+            }
+            if listens_changed {
+                trait_def.listens = edited_listens;
             }
         })?;
     }

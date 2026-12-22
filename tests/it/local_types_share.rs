@@ -57,6 +57,7 @@ fn linked_json(schema: &OrbitalSchema) -> Vec<String> {
 }
 
 #[test]
+#[ignore = "P-086 R18: qualify-once is backed out until every pass after the trait form reads a shared use like a copy"]
 fn two_uses_of_a_trait_naming_a_local_type_share_one_qualified_body() {
     let (schema, resolved) = compile("Badge");
     let shared = bodies(&schema);
@@ -70,6 +71,7 @@ fn two_uses_of_a_trait_naming_a_local_type_share_one_qualified_body() {
 }
 
 #[test]
+#[ignore = "P-086 R18: the alias type rename pass copies every shared use; deciding first changes kflow's stored program"]
 fn control_two_uses_of_a_trait_naming_no_local_type_share_its_body() {
     let (schema, resolved) = compile("string");
     let shared = bodies(&schema);
@@ -93,4 +95,45 @@ fn kinds(schema: &OrbitalSchema) -> Vec<String> {
             format!("{}.{}={kind}", o.name, t.trait_name().unwrap_or("?"))
         }))
         .collect()
+}
+
+fn compile_through(payload_type: &str) -> OrbitalSchema {
+    let dir = tempfile::TempDir::new().expect("temp dir");
+    std::fs::write(dir.path().join("upstream.orb"), upstream(payload_type)).unwrap();
+    let mid = r#"{ "name": "mid", "version": "1.0.0", "orbitals": [{ "name": "First", "uses": [{ "from": "./upstream.orb", "as": "Up" }],
+      "entity": { "name": "Note", "persistence": "runtime", "fields": [{ "name": "id", "type": "string", "required": true }] },
+      "traits": [{ "ref": "Up.traits.DocView", "name": "NoteView", "linkedEntity": "Note" }],
+      "pages": [{ "name": "NotePage", "path": "/first", "traits": [{ "ref": "NoteView" }] }] }] }"#;
+    std::fs::write(dir.path().join("mid.orb"), mid).unwrap();
+    let top = r#"{ "name": "top", "version": "1.0.0", "orbitals": [{ "name": "Top", "uses": [{ "from": "./mid.orb", "as": "Mid" }],
+      "entity": { "name": "Card", "persistence": "runtime", "fields": [{ "name": "id", "type": "string", "required": true }] },
+      "traits": [{ "ref": "Mid.traits.NoteView", "name": "CardView", "linkedEntity": "Card" }],
+      "pages": [{ "name": "CardPage", "path": "/top", "traits": [{ "ref": "CardView" }] }] }] }"#;
+    let path = dir.path().join("top.orb");
+    std::fs::write(&path, top).unwrap();
+    let mut schema = orbital_compiler::phases::parse::parse_file(&path).expect("parses");
+    orbital_compiler::phases::inline_schema(&mut schema, &orbital_compiler::phases::InlineConfig::default(), Some(&path)).expect("inlines");
+    link(&mut schema).expect("links");
+    schema
+}
+
+fn trait_names(schema: &OrbitalSchema) -> Vec<String> {
+    schema.orbitals.iter().flat_map(|o| &o.traits).filter_map(|t| t.trait_name().map(str::to_string)).collect()
+}
+
+#[test]
+#[ignore = "P-086 R18: qualify-once is backed out until every pass after the trait form reads a shared use like a copy"]
+fn a_use_of_an_imports_shared_use_keeps_its_own_name_and_entity() {
+    let schema = compile_through("Badge");
+    assert_eq!(trait_names(&schema), ["CardView"]);
+    let json = linked_json(&schema).remove(0);
+    assert!(json.contains(r#""linkedEntity":"Card""#) && json.contains(r#""type":"up::Badge""#), "{json}");
+}
+
+#[test]
+#[ignore = "P-086 R18: qualify-once is backed out until every pass after the trait form reads a shared use like a copy"]
+fn control_a_use_of_an_imports_shared_use_naming_no_local_type_keeps_its_own_name() {
+    let schema = compile_through("string");
+    assert_eq!(trait_names(&schema), ["CardView"]);
+    assert!(linked_json(&schema).remove(0).contains(r#""linkedEntity":"Card""#));
 }

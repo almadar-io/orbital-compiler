@@ -367,6 +367,38 @@ impl InlineContext {
         (!local.is_empty()).then_some(local)
     }
 
+    /// The trait a use of `alias` reads, from the import's copy with its behavior's local type names qualified: the
+    /// qualifier is the declaring behavior, so the import holds one qualified body for every use.
+    pub(crate) fn local_types_qualified(&self, alias: &str, found: TraitReference) -> Result<TraitReference, InlineError> {
+        if matches!(found, TraitReference::Reference { .. }) {
+            return Ok(found);
+        }
+        let entry = self.get_entry(alias)?;
+        let owner = entry.orbitals.iter().find_map(|orbital| {
+            let index = orbital.traits.iter().position(|t| same_use(t, &found))?;
+            Some((orbital, index))
+        });
+        let Some((orbital, index)) = owner else {
+            return Ok(found);
+        };
+        if !entry.orbitals.iter().find(|o| o.name == orbital.name).is_some_and(|first| std::ptr::eq(first, orbital)) {
+            return Ok(found);
+        }
+        match self.get_orbital(alias, &orbital.name)? {
+            UpstreamOrbital::Qualified(qualified) => Ok(qualified.traits.get(index).cloned().unwrap_or(found)),
+            UpstreamOrbital::Borrowed(_) => Ok(found),
+        }
+    }
+
+    /// A use of `alias`'s import as an importer reads it: a shared use is the trait it stands for, linked once per import.
+    pub(crate) fn linked_use(&self, alias: &str, found: TraitReference) -> Result<TraitReference, InlineError> {
+        let facts = &self.get_entry(alias)?.facts;
+        match facts.linked(&found).map_err(orbital_core_eval::link::overrides::LinkError::from)? {
+            Some(linked) => Ok(TraitReference::Inline(linked)),
+            None => Ok(found),
+        }
+    }
+
     /// The facts of a trait of `alias`'s import, as `get_trait` returned it.
     pub(crate) fn trait_facts(
         &self,
@@ -1023,5 +1055,16 @@ impl InlineContext {
             cache.insert(name.to_string(), std::rc::Rc::new(copy));
         }
         Ok(UpstreamOrbital::Qualified(std::rc::Rc::clone(&cache[name])))
+    }
+}
+
+/// Whether two uses are one use of one import: the same allocations.
+pub(crate) fn same_use(a: &TraitReference, b: &TraitReference) -> bool {
+    match (a, b) {
+        (TraitReference::Inline(x), TraitReference::Inline(y)) => std::sync::Arc::ptr_eq(x, y),
+        (TraitReference::Bound { body: x, binding: p }, TraitReference::Bound { body: y, binding: q }) => {
+            std::sync::Arc::ptr_eq(x, y) && std::sync::Arc::ptr_eq(p, q)
+        }
+        _ => false,
     }
 }

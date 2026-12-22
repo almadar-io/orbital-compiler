@@ -297,9 +297,27 @@ fn collect_sites(expr: &SExpression, linked_entity: Option<&str>, sites: &mut Ve
 #[derive(Default)]
 pub(crate) struct ImportTraitFacts {
     by_ptr: RefCell<HashMap<*const TraitDefinition, Rc<TraitFacts>>>,
+    linked: RefCell<HashMap<(*const TraitDefinition, *const orbital_core_base::schema::TraitBinding), LinkedUse>>,
 }
 
+/// A shared use of an import with the trait it stands for; the use is held so its addresses stay its own.
+type LinkedUse = (TraitReference, Arc<TraitDefinition>);
+
 impl ImportTraitFacts {
+    /// The trait a shared use of this import stands for, instantiated once however many importers read it.
+    pub(crate) fn linked(&self, shared: &TraitReference) -> Result<Option<Arc<TraitDefinition>>, orbital_core_base::schema::instantiate::InstantiateError> {
+        let TraitReference::Bound { body, binding } = shared else {
+            return Ok(None);
+        };
+        let key = (Arc::as_ptr(body), Arc::as_ptr(binding));
+        if let Some((_, linked)) = self.linked.borrow().get(&key) {
+            return Ok(Some(Arc::clone(linked)));
+        }
+        let linked = orbital_core_eval::link::instantiate(body, binding)?;
+        self.linked.borrow_mut().insert(key, (shared.clone(), Arc::clone(&linked)));
+        Ok(Some(linked))
+    }
+
     pub(crate) fn of(&self, td: &Arc<TraitDefinition>) -> Rc<TraitFacts> {
         let key = Arc::as_ptr(td);
         if let Some(facts) = self.by_ptr.borrow().get(&key) {
@@ -322,7 +340,7 @@ impl ImportTraitFacts {
             .zip(new)
             .filter_map(|(old, new)| by_ptr.get(old).map(|facts| (*new, Rc::clone(facts))))
             .collect();
-        Self { by_ptr: RefCell::new(moved) }
+        Self { by_ptr: RefCell::new(moved), linked: RefCell::default() }
     }
 }
 
