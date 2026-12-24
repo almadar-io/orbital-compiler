@@ -11,7 +11,13 @@ Every open gap this repo owns lives here. This file is the source of truth; the 
   Pillar: none. Severity: medium. Root cause: one-off. Evidence: finding. Validate-preventable: yes (orb validate rule).
 
 
-Next code: `G-ORBITAL-COMPILER-046`
+- **G-ORBITAL-COMPILER-046** [mechanical] — `orb validate` accepts node properties the 3D renderer refuses at run time, and one refused property blanks the whole page ("scene not drawn", "3D canvas contract is unsupported"). A `draw-shape` inside a 3D scene or an effect's emitter template draws only cell, rect, ellipse, poly (`points`) and path (`d`); `sides`, `starRatio`, gradient, blur, `strokeDash`, `fillPattern` and any anchor but `center` are refused. Seen 2026-12-24: seven star shapes in the 3D boards of minigolf, arcade hall and market validated 0/0, and the arcade page came up empty the moment its effect first showed. Owner: the pattern data in orbital-canvas should state which properties each dimension draws; the validator then reads it. Reproduce: add `sides: 5` to an emitter template of `game/sim/organisms/arcade-hall-depth-3d.lolo`, validate, open the page. Prevention rung: (2), one lint that extends the existing pattern-property rule.
+  Pillar: none. Severity: medium.
+  Root cause: one-off.
+  Evidence: observed.
+  Validate-preventable: yes (`orb validate` rule).
+
+Next code: `G-ORBITAL-COMPILER-047`
 
 - **G-ORBITAL-COMPILER-043** [architectural] — Shared-use class, top-level bake: at the top level `inline_traits` bakes `@config.<knob>` reads for a trait that arrives as a copy, and only name-checks one that arrives shared (`Bound`) from an orbital-form import (`shared_use`, `phases/inline/orbital.rs`), so its knob reads stay live. Not seen in a shipped program today because earlier passes copy every such use; proven reachable in the lab when unchanged uses stay shared: kflow `Theme.ThemeKflowThemeLocal` keeps `@config.store`, Friday `ContentStudio.ArticleStatusControl`, `ContentStudio.ArticleDivider` and `ClientReportDesk.ClientReportUploadingInlineSpinnerRender2` keep a knob read. Owner: orbital-compiler `phases/inline` (`inline_traits`, the `Bound` input arm). Reproduce and fix shape: P-086 R18 log, experiment 1c (the linked-content gate returns to identical on kflow). Prevention: a compiler test importing an atom in orbital form whose shared trait reads a defaulted knob.
   Pillar: none. Severity: medium.

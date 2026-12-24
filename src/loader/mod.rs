@@ -8,6 +8,7 @@
 use orbital_core_base::json_value::{from_json_str};
 use orbital_core_base::behavior_packages::{BehaviorPackage, DiscoverError, RegistrySource};
 pub use orbital_core_base::behavior_packages::index_registry_source;
+use orbital_core_base::schema::behavior_value::{specifier_source, SpecifierSource, BROWSE_MOUNTS};
 use orbital_core_base::schema::OrbitalSchema;
 use std::cell::RefCell;
 use std::collections::hash_map::Entry;
@@ -429,10 +430,7 @@ pub enum BrowseMapping {
 /// path basename verbatim. A browse-prefixed specifier with no basename is
 /// `Malformed`; anything not starting with a mount alias is `NotBrowseForm`.
 pub fn map_browse_specifier(import_path: &str) -> BrowseMapping {
-    for (prefix, package) in [
-        ("@std/", "std/behaviors/"),
-        ("@behaviors/", "almadar-behaviors/"),
-    ] {
+    for (prefix, package) in BROWSE_MOUNTS {
         let Some(rest) = import_path.strip_prefix(prefix) else {
             continue;
         };
@@ -1022,15 +1020,8 @@ impl ExternalOrbitalLoader {
             return self.locate_std_behavior(behavior_name);
         }
 
-        // Bare `<prefix>/<name>` against an installed package — not std/, @,
-        // ./, ../, or absolute.
-        if import_path.contains('/')
-            && !import_path.starts_with("./")
-            && !import_path.starts_with("../")
-            && !import_path.starts_with('@')
-            && !import_path.starts_with("std/")
-            && !Path::new(import_path).is_absolute()
-        {
+        // Bare `<prefix>/<name>` against an installed package.
+        if specifier_source(import_path) == SpecifierSource::Installed && !import_path.starts_with("std/") {
             return self.locate_scoped_behavior(import_path);
         }
 
