@@ -17,7 +17,13 @@ Every open gap this repo owns lives here. This file is the source of truth; the 
   Evidence: observed.
   Validate-preventable: yes (`orb validate` rule).
 
-Next code: `G-ORBITAL-COMPILER-047`
+Next code: `G-ORBITAL-COMPILER-048`
+
+- **G-ORBITAL-COMPILER-047** [mechanical] — `orb validate` never sees a second declaration of an entity with different access lines: inlining drops the narrower copy first. `drop_shadowed_auxiliaries` (`phases/inline/mod.rs:11020-11070`) drops an auxiliary copy that `narrower_view` accepts without comparing `@read/@create/@update/@delete` or waivers, so `std-orb-lint-collection-policy` reads one declaration and `ORB_S_COLLECTION_POLICY_CONFLICT` stays silent; the author's line has no effect and nothing says so. Owner: orbital-compiler (inline); `drop_unreferenced_colliding_auxiliaries` (same file) does not look at policies either. Seen by reading (2026-12-24, nothing run) on `app/organisms/std-fleet-mgmt.lolo`: `Vehicle` at :1243 (primary) and :1475 (auxiliary) with different policies. That every serving path registers the inlined program is not verified. Fix: keep a copy written in the file whose access differs from the owner's, so the existing rule reports it; imported copies stay dropped. Reproduction: a compiler unit test giving the auxiliary copy a different `read_policy` and expecting it kept (control: the same copy with none is dropped). Prevention rung: (2) `orb validate` (the existing rule, once its input holds the copy).
+  Pillar: none. Severity: medium.
+  Root cause: one-off.
+  Evidence: finding.
+  Validate-preventable: yes (orb validate rule).
 
 - **G-ORBITAL-COMPILER-043** [architectural] — Shared-use class, top-level bake: at the top level `inline_traits` bakes `@config.<knob>` reads for a trait that arrives as a copy, and only name-checks one that arrives shared (`Bound`) from an orbital-form import (`shared_use`, `phases/inline/orbital.rs`), so its knob reads stay live. Not seen in a shipped program today because earlier passes copy every such use; proven reachable in the lab when unchanged uses stay shared: kflow `Theme.ThemeKflowThemeLocal` keeps `@config.store`, Friday `ContentStudio.ArticleStatusControl`, `ContentStudio.ArticleDivider` and `ClientReportDesk.ClientReportUploadingInlineSpinnerRender2` keep a knob read. Owner: orbital-compiler `phases/inline` (`inline_traits`, the `Bound` input arm). Reproduce and fix shape: P-086 R18 log, experiment 1c (the linked-content gate returns to identical on kflow). Prevention: a compiler test importing an atom in orbital form whose shared trait reads a defaulted knob.
   Pillar: none. Severity: medium.
