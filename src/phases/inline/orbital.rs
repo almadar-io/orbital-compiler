@@ -4924,6 +4924,7 @@ mod tests {
             schema_version: None,
             ledger: None,
             dispatch_kernel: None,
+            trace: None,
     egress: None,
     inbound: None,
     hosts: None,

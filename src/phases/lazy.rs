@@ -231,6 +231,7 @@ fn lazy_program(importer: &OrbitalSchema, orbital: Orbital, ledger: Option<orbit
         schema_version: importer.schema_version,
         ledger,
         dispatch_kernel: None,
+        trace: None,
         egress: importer.egress.clone(),
         inbound: importer.inbound.clone(),
         hosts: None,
