@@ -250,7 +250,7 @@ fn literal_of<'a>(
             None if text.starts_with('@') => None,
             None => Some(value),
         },
-        SExpression::Number(_) => Some(value),
+        SExpression::Number(_) | SExpression::Array(_) | SExpression::Object(_) => Some(value),
         _ => None,
     }
 }
@@ -341,6 +341,15 @@ fn address_problems(
             }
             continue;
         };
+        if let Some(problem) = literal_of(value, schema, orbital)
+            .and_then(|literal| orbital_core_base::schema::address_value_problem(&field.ty, literal))
+        {
+            problems.push(format!(
+                "'{}' of the '{}' address: {problem}",
+                field.name, spec.name
+            ));
+            continue;
+        }
         let declared = orbital_core_base::type_compat::compat_kind_oir(&field.ty);
         if let Some(found) = expr_return_incompatible_in_ctx(value, &declared, &ctx) {
             problems.push(format!(
@@ -821,6 +830,21 @@ mod endpoint_tests {
             grants(),
             Value::Null,
         );
+        assert!(!codes.contains(&ErrorCode::PageAddressInvalid), "{codes:?}");
+    }
+
+    #[test]
+    fn an_http_address_log_level_is_typed_by_its_enum() {
+        let at = |level: &str| {
+            with_http(
+                json!({"host": "0.0.0.0", "port": 8080, "logLevels": [{"name": "almadar:trace:delivery", "level": level}]}),
+                grants(),
+                Value::Null,
+            )
+        };
+        let codes = at("loud");
+        assert!(codes.contains(&ErrorCode::PageAddressInvalid), "{codes:?}");
+        let codes = at("debug");
         assert!(!codes.contains(&ErrorCode::PageAddressInvalid), "{codes:?}");
     }
 
