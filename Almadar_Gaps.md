@@ -17,7 +17,23 @@ Every open gap this repo owns lives here. This file is the source of truth; the 
   Evidence: observed.
   Validate-preventable: yes (`orb validate` rule).
 
-Next code: `G-ORBITAL-COMPILER-048`
+Next code: `G-ORBITAL-COMPILER-051`
+
+- **G-ORBITAL-COMPILER-048** [mechanical] — One entity declaration is written as unequal copies: a relation field's `entityId` is stamped only on copies an import renamed or rebound, so the kernel's cross-program entity check refuses a lazy load. Owner: orbital-compiler (inline, before the lazy split). Symptom: `entity `PresenceBeat` differs from the one program 'project-friday' declares`; Project Friday cannot be opened. Reproduction: `orb resolve` project-friday, expand the `$def` bodies and compare the `PresenceBeat` copies (26 main copies lack `entityId`, the one in `lazy/ClientOnboardingOrbital.orb` has it). Prevention rung: (3) a compiler test that all copies of one entity are equal.
+  Pillar: 3. Severity: critical.
+  Root cause: one-off.
+  Evidence: observed.
+  Validate-preventable: no.
+- **G-ORBITAL-COMPILER-049** [owner-decision] — A misspelled key in a config record default is silently accepted and dropped. Owner: orbital-compiler (`phases/validation/types/config_type.rs:1543` walks only declared props, nested :1979; serde drops the rest). Owner call: where it is refused. Reproduction: add an unknown key to a record default and run `orb validate`. Prevention rung: (2) `orb validate`.
+  Pillar: 3. Severity: medium.
+  Root cause: one-off.
+  Evidence: finding.
+  Validate-preventable: yes (`orb validate` rule).
+- **G-ORBITAL-COMPILER-050** [mechanical] — `orb validate` and program load accept a `persist` whose row field type is wider than the entity's field, and one refused row then refuses the whole batch at run time. Owner: orbital-compiler (validation of persist operands). Symptom: a batch writes nothing because one row holds a value the field does not admit. Reproduction: persist a batch from a row type whose field is wider (for example `string` into an enum field) with one value outside the field's type. Prevention rung: (2) `orb validate`.
+  Pillar: 3. Severity: medium.
+  Root cause: one-off.
+  Evidence: latent.
+  Validate-preventable: yes (`orb validate` rule).
 
 - **G-ORBITAL-COMPILER-047** [mechanical] — `orb validate` never sees a second declaration of an entity with different access lines: inlining drops the narrower copy first. `drop_shadowed_auxiliaries` (`phases/inline/mod.rs:11020-11070`) drops an auxiliary copy that `narrower_view` accepts without comparing `@read/@create/@update/@delete` or waivers, so `std-orb-lint-collection-policy` reads one declaration and `ORB_S_COLLECTION_POLICY_CONFLICT` stays silent; the author's line has no effect and nothing says so. Owner: orbital-compiler (inline); `drop_unreferenced_colliding_auxiliaries` (same file) does not look at policies either. Seen by reading (2026-12-24, nothing run) on `app/organisms/std-fleet-mgmt.lolo`: `Vehicle` at :1243 (primary) and :1475 (auxiliary) with different policies. That every serving path registers the inlined program is not verified. Fix: keep a copy written in the file whose access differs from the owner's, so the existing rule reports it; imported copies stay dropped. Reproduction: a compiler unit test giving the auxiliary copy a different `read_policy` and expecting it kept (control: the same copy with none is dropped). Prevention rung: (2) `orb validate` (the existing rule, once its input holds the copy).
   Pillar: none. Severity: medium.
