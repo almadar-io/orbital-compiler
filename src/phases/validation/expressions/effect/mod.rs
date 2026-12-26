@@ -47,16 +47,22 @@ pub fn validate_all_effects(schema: &OrbitalSchema, ctx: &mut ValidationContext)
     // Note: Traits are now only defined inline within orbitals, not at schema level.
     let guaranteed = GuaranteedPayloads::new();
     let declared = orbital_core_eval::type_scope::declared_types::DeclaredTypes::new(schema);
-    for (trait_def, path) in super::inline_traits(schema) {
-        let result = validate_trait_effects(
-            schema,
-            &trait_def,
-            &path,
-            &ctx.entity_definitions,
-            &guaranteed,
-            &declared,
-        );
-        ctx.merge(result);
+    for (oi, orbital) in schema.orbitals.iter().enumerate() {
+        for (ti, trait_ref) in orbital.traits.iter().enumerate() {
+            let Some(trait_def) = orbital_core_eval::link::linked(trait_ref) else {
+                continue;
+            };
+            let result = validate_trait_effects(
+                schema,
+                &orbital.name,
+                &trait_def,
+                &super::trait_path(oi, &orbital.name, ti, trait_ref),
+                &ctx.entity_definitions,
+                &guaranteed,
+                &declared,
+            );
+            ctx.merge(result);
+        }
     }
     ctx.merge(validate_browser_calls(schema));
     ctx.merge(validate_dispatch_residence(schema, &ctx.entity_definitions));
@@ -65,6 +71,7 @@ pub fn validate_all_effects(schema: &OrbitalSchema, ctx: &mut ValidationContext)
 /// Validate all effects in a trait definition
 pub fn validate_trait_effects(
     schema: &OrbitalSchema,
+    orbital: &str,
     trait_def: &TraitDefinition,
     path: &str,
     entity_definitions: &HashMap<String, EntityDefinition>,
@@ -80,7 +87,7 @@ pub fn validate_trait_effects(
     // (via `payload_mapping`) but no declared types, so they cannot seed a
     // type-comparison entry — the check fires only where a declared type
     // exists on both sides.
-    let scopes = TraitScopes::with_declared(schema, trait_def, entity_definitions, guaranteed, declared);
+    let scopes = TraitScopes::with_declared(schema, orbital, trait_def, entity_definitions, guaranteed, declared);
     let entity_field_types = &scopes.entity_field_types;
     let payload_field_types = &scopes.payload_field_types;
     let tick_types = &scopes.tick_types;

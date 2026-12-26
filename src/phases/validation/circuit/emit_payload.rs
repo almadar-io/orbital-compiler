@@ -37,11 +37,9 @@ use crate::embedded::ServiceRegistryData;
 /// validation (phase 5) and before closed-circuit (phase 12). Accumulates
 /// warnings into the shared `ValidationContext`.
 pub fn validate_all_emit_payloads(schema: &OrbitalSchema, ctx: &mut ValidationContext) {
-    // L2.7 prep: every event name fired anywhere in the schema. The walker is
-    // shared with `cross_orbital::event_wiring`, whose fired-but-unheard check
-    // is this one's dual — one definition of "produced", so the two can never
-    // disagree about the same event.
-    let all_fired_events = super::fired_events::collect_schema_fired_events(schema);
+    // L2.7 prep: every event name some configuration can fire (dead means never reachable under any knob value).
+    // Same walker as `collect_schema_fired_events`, without reading knob defaults.
+    let all_fired_events = orbital_core_eval::type_scope::fired_events::collect_schema_offered_events(schema);
     let guaranteed = GuaranteedPayloads::new();
     let declared = orbital_core_eval::type_scope::declared_types::DeclaredTypes::new(schema);
 
@@ -79,7 +77,7 @@ pub fn validate_all_emit_payloads(schema: &OrbitalSchema, ctx: &mut ValidationCo
             // `(emit EVT { f: (op …) })` value is type-checked identically to
             // `(set @entity.f (op …))`. Both resolve `@entity`/`@payload` bindings
             // inside the expression; absent entries degrade to `Json` (permissive).
-            let scopes = TraitScopes::with_declared(schema, trait_def, &ctx.entity_definitions, &guaranteed, &declared);
+            let scopes = TraitScopes::with_declared(schema, &orbital.name, trait_def, &ctx.entity_definitions, &guaranteed, &declared);
 
             for (i, transition) in trait_def.state_machine.transitions.iter().enumerate() {
                 let payload = scopes.payload_for(&transition.event);
@@ -3307,6 +3305,49 @@ mod tests {
             !has_unfired(&ctx, "VIEW_ITEM"),
             "else-branch event must not warn as declared-but-unfired"
         );
+    }
+
+    fn button_behind(condition: &str) -> ValidationContext {
+        let json = r#"{
+            "name": "hub-app",
+            "orbitals": [{
+                "name": "ProbeOrbital",
+                "entity": "Probe",
+                "traits": [{
+                    "name": "ProbeView",
+                    "emits": [{ "event": "OPEN_HUB", "payloadSchema": [] }],
+                    "config": { "hubPrefix": { "type": "string", "default": "" } },
+                    "stateMachine": {
+                        "states": [{ "name": "open", "isInitial": true }],
+                        "transitions": [{
+                            "from": "open", "to": "open", "event": "INIT",
+                            "effects": [["render-ui", "main", {
+                                "type": "stack",
+                                "children": ["if", @CONDITION@, [{ "type": "button", "action": "OPEN_HUB", "label": "Hub" }], []]
+                            }]]
+                        }]
+                    }
+                }]
+            }]
+        }"#
+        .replace("@CONDITION@", condition);
+        let schema: OrbitalSchema = from_json_str(&json).expect("schema parses");
+        let mut ctx = ValidationContext::new();
+        validate_all_emit_payloads(&schema, &mut ctx);
+        ctx
+    }
+
+    #[test]
+    fn a_control_behind_a_knob_left_off_by_default_is_not_declared_but_unfired() {
+        let ctx = button_behind(r#"["validate/required", "@config.hubPrefix"]"#);
+        assert!(!has_unfired(&ctx, "OPEN_HUB"), "an importer can switch the knob on");
+    }
+
+    /// The body a composer's `hubPrefix: ""` bakes: the knob is a constant for that instance.
+    #[test]
+    fn control_a_control_behind_a_knob_the_composer_fixed_off_is_declared_but_unfired() {
+        let ctx = button_behind(r#"["validate/required", ""]"#);
+        assert!(has_unfired(&ctx, "OPEN_HUB"), "no configuration of this instance reaches it");
     }
 
     #[test]

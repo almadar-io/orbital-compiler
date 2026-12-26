@@ -523,6 +523,7 @@ mod tests {
             optional_payload: Default::default(),
             locals: Default::default(),
             type_params: Default::default(),
+            orbital: None,
         };
         let meta = |shape| EntityFieldMeta {
             field_type: "number".into(),

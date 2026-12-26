@@ -412,6 +412,8 @@ impl EventRefIndex {
 struct ReferenceBindingCtx<'a> {
     trait_def: &'a TraitDefinition,
     schema: &'a OrbitalSchema,
+    /// The orbital using the trait: its own `expects` types the entities it borrows.
+    orbital: &'a str,
     entity_definitions: &'a HashMap<String, EntityDefinition>,
     entity_names: &'a std::collections::HashSet<String>,
     /// The record aliases in scope: the orbital's own, then the program's.
@@ -692,6 +694,7 @@ pub fn validate_all_config_types(schema: &OrbitalSchema, ctx: &mut ValidationCon
                         let binding_ctx = ReferenceBindingCtx {
                             trait_def: &trait_def,
                             schema,
+                            orbital: &orbital.name,
                             entity_definitions: &ctx.entity_definitions,
                             entity_names: &ctx.entity_names,
                             aliases: orbital.types.iter().chain(schema.types.iter()).collect(),
@@ -1158,7 +1161,7 @@ fn related_entity_field(
     let relation = field.relation.as_ref()?;
     let target: &[FieldDefinition] = match bctx.entity_definitions.get(relation.entity.as_str()) {
         Some(target) => &target.fields,
-        None => crate::phases::inline::expected_entity_shape(bctx.schema, relation.entity.as_str())?,
+        None => crate::phases::inline::expected_entity_shape(bctx.schema, Some(bctx.orbital), relation.entity.as_str())?,
     };
     let declared = || target.iter().filter(|f| f.merged_from.is_none());
     Some(match declared().find(|f| f.name.as_deref() == Some(tail)) {

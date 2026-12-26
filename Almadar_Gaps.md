@@ -17,13 +17,14 @@ Every open gap this repo owns lives here. This file is the source of truth; the 
   Evidence: observed.
   Validate-preventable: yes (`orb validate` rule).
 
-Next code: `G-ORBITAL-COMPILER-051`
+Next code: `G-ORBITAL-COMPILER-052`
 
-- **G-ORBITAL-COMPILER-048** [mechanical] — One entity declaration is written as unequal copies: a relation field's `entityId` is stamped only on copies an import renamed or rebound, so the kernel's cross-program entity check refuses a lazy load. Owner: orbital-compiler (inline, before the lazy split). Symptom: `entity `PresenceBeat` differs from the one program 'project-friday' declares`; Project Friday cannot be opened. Reproduction: `orb resolve` project-friday, expand the `$def` bodies and compare the `PresenceBeat` copies (26 main copies lack `entityId`, the one in `lazy/ClientOnboardingOrbital.orb` has it). Prevention rung: (3) a compiler test that all copies of one entity are equal.
-  Pillar: 3. Severity: critical.
+- **G-ORBITAL-COMPILER-051** [owner-decision] — `orb validate` accepts a required config knob or prop left unset. Owner: orbital-compiler. Occurrences: orb-story-home opened alone has 14 required link knobs with no value (nav dead); ui-flow-canvas and its siblings crash opened alone with no `schema` (web `useLinkedProgram.ts:24`). Reproduction: open either alone. Prevention rung: (2) `orb validate`.
+  Pillar: 3. Severity: medium.
   Root cause: one-off.
   Evidence: observed.
-  Validate-preventable: no.
+  Validate-preventable: yes (`orb validate` rule).
+
 - **G-ORBITAL-COMPILER-049** [owner-decision] — A misspelled key in a config record default is silently accepted and dropped. Owner: orbital-compiler (`phases/validation/types/config_type.rs:1543` walks only declared props, nested :1979; serde drops the rest). Owner call: where it is refused. Reproduction: add an unknown key to a record default and run `orb validate`. Prevention rung: (2) `orb validate`.
   Pillar: 3. Severity: medium.
   Root cause: one-off.

@@ -437,6 +437,7 @@ mod tests {
             optional_payload: Default::default(),
             locals: Default::default(),
             type_params: Default::default(),
+            orbital: None,
         }
     }
 
@@ -1019,6 +1020,7 @@ mod tests {
             optional_payload: Default::default(),
             locals: Default::default(),
             type_params: Default::default(),
+            orbital: None,
         };
         let run = |json: &str| {
             let r = validate_operator_arg_types(
@@ -2862,6 +2864,7 @@ mod tests {
                     };
                     let scopes = crate::phases::validation::effect::TraitScopes::with_declared(
                         schema,
+                        &orbital.name,
                         trait_def,
                         &definitions,
                         &guaranteed,

@@ -1,6 +1,6 @@
 //! Reflection answered at build time: a `behavior/describe` whose argument is a literal trait value
 //! names a trait the build already has, so its answer is computed here and the effect becomes the
-//! emit its success route would have delivered: `(emit S { value: (quote <description>) })`, the kernel's answer shape.
+//! emit its success route would have delivered: `(emit S { value: (quote <description>) })`, the kernel's answer shape, with the call's `key` when it has one.
 //! Every runtime already runs that, so a program with no host (a static site) still gets the
 //! answer. Runs on the program a runtime receives, after validation has seen the program as written.
 
@@ -248,9 +248,8 @@ fn answer(
     let Some(value) = value else {
         return Ok(None);
     };
-    let success = items
-        .get(2)
-        .and_then(SExpression::as_object)
+    let options = items.get(2).and_then(SExpression::as_object);
+    let success = options
         .and_then(|o| o.get("emit"))
         .and_then(SExpression::as_object)
         .and_then(|e| e.get("success"))
@@ -271,6 +270,9 @@ fn answer(
         .map_err(|e| reflection_error(format!("the description is not program data: {e}")))?;
     let mut payload = orbital_core_base::schema::SObject::new();
     payload.insert(orbital_core_base::emit_contract::ANSWER_FIELD.into(), quote_expr(&description));
+    if let Some(key) = options.and_then(|o| o.get("key")) {
+        payload.insert("key".into(), key.clone());
+    }
     Ok(Some(SExpression::Array(vec![
         SExpression::string("emit"),
         SExpression::string(success.to_string()),
@@ -537,6 +539,15 @@ mod tests {
         let payload = effects(&schema)[0][2].clone();
         let fields: Vec<&String> = payload.as_object().expect("a record").keys().collect();
         assert_eq!(fields, vec!["value"], "{payload}");
+    }
+
+    #[test]
+    fn a_folded_keyed_describe_answers_under_its_key_as_the_kernel_does() {
+        let lit = serde_json::json!({ "behavior": "almadar-behaviors/std-checkout", "trait": "CheckoutRules" });
+        let key = serde_json::json!(["str/concat", "ask-", "@entity.attempt"]);
+        let mut schema = program(serde_json::json!([["behavior/describe", lit, { "key": key, "emit": { "success": "DESCRIBED" } }]]));
+        fold_literal_reflection(&mut schema, None).expect("fold");
+        assert_eq!(effects(&schema)[0][2]["key"], key);
     }
 
     #[test]

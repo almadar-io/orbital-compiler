@@ -282,6 +282,7 @@ fn config_types(
         optional_payload: HashSet::new(),
         locals: HashMap::new(),
         type_params: HashSet::new(),
+        orbital: Some(orbital.name.clone()),
     }
 }
 

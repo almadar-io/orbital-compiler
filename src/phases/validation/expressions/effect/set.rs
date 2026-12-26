@@ -1774,6 +1774,7 @@ mod set_value_type_tests {
             optional_payload: Default::default(),
             locals: HashMap::new(),
             type_params: Default::default(),
+            orbital: None,
         };
         let arr = vec![st("set"), st("@entity.out"), st(value)];
         validate_set_value_type(
@@ -1842,6 +1843,7 @@ mod set_value_type_tests {
             },
             locals: HashMap::new(),
             type_params: Default::default(),
+            orbital: None,
         };
         types.type_optional_payload();
         let payload = types.payload.clone();
@@ -2163,6 +2165,7 @@ mod absent_entity_read_tests {
             optional_payload: std::collections::HashSet::new(),
             locals: HashMap::new(),
             type_params: std::collections::HashSet::new(),
+            orbital: None,
         };
         let (entity, payload) = (HashMap::new(), HashMap::new());
         let ctx = ExprReturnCtx { entity: &entity, payload: &payload, types: Some(&types), schema: None };
@@ -2192,6 +2195,7 @@ mod absent_entity_read_tests {
             optional_payload: std::collections::HashSet::new(),
             locals: HashMap::new(),
             type_params: std::collections::HashSet::new(),
+            orbital: None,
         };
         let (entity, payload) = (HashMap::new(), HashMap::new());
         let ctx = ExprReturnCtx { entity: &entity, payload: &payload, types: Some(&types), schema: None };
