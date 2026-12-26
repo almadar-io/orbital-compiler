@@ -145,13 +145,20 @@ fn a_lazy_reference_is_split_out_and_its_pages_stay_on_the_importer() {
             links: Vec::new(),
             protocol: None,
             after: Some(orbital_core_base::schema::NonEmptyText::lit("Home")),
+            name: lazy[0].schema.orbitals.iter().flat_map(|o| o.pages.iter().flatten()).find_map(|p| match p {
+                PageRef::Inline(def) => Some(orbital_core_base::schema::NonEmptyText::new(def.name.clone()).expect("a page has a name")),
+                _ => None,
+            }).expect("the lazy program has a page"),
+            access: None,
             places: vec![orbital_core_base::schema::NonEmptyText::lit("BlogWhyPostView")],
             traits: vec![LazyTrait {
                 name: orbital_core_base::schema::NonEmptyText::lit("BlogWhyPostView"),
                 dispatch_mode: DispatchMode::PersistedAwaited,
                 listens: Vec::new(),
-                background_ticks: false
+                background_ticks: false,
+                embeds: Vec::new()
             }],
+            browser_stores: Default::default(),
         }])
     );
     assert_eq!(lazy.len(), 1);
@@ -171,6 +178,19 @@ fn a_lazy_reference_is_split_out_and_its_pages_stay_on_the_importer() {
         vec!["/blog/why"],
         "the remap applies inside the split schema"
     );
+}
+
+/// The main program states the browser-stored entities a lazy page brings, each with its store, so a browser opens them
+/// before the page is read; the test above is the control: a `[runtime]` entity is not listed.
+#[test]
+fn a_lazy_page_states_its_browser_stored_entities_and_their_stores() {
+    let post = POST.replace(r#""persistence": "runtime""#, r#""persistence": "persistent", "collection": "posts", "browser": true"#);
+    assert_ne!(post, POST);
+    let (schema, _) = split(&site_with(&[home(LAZY_USE, ""), blog(LAZY_USE, REMAP)], Some(&post))).expect("split");
+    let text = serde_json::to_string(&schema).expect("writes");
+    let read: OrbitalSchema = orbital_core_base::json_value::from_json_str(&text).expect("reads back");
+    let stores: Vec<_> = read.lazy_pages.iter().flatten().flat_map(|page| page.browser_stores.values().cloned()).collect();
+    assert_eq!(stores, vec!["posts".to_string()]);
 }
 
 /// A lazily used orbital's endpoint page (`protocol`, no route) splits out with its empty path, and the split program
@@ -513,6 +533,22 @@ fn the_importer_records_a_lazy_traits_declared_dispatch_mode_and_where_the_orbit
     assert_eq!(schema.lazy_pages.as_ref().unwrap()[0].after, None, "control: a lazy orbital that came first follows nothing");
 }
 
+/// The lazy page's `PostView` renders `@trait.HomeView` of the eager orbital, which renders `@trait.HomeLeaf`.
+#[test]
+fn a_lazy_stub_carries_the_pages_access_its_listed_traits_and_each_traits_embeds() {
+    let embed = |children: &str| format!(r#""type": "stack", "children": [{children}]"#);
+    let post = POST.replace(r#""type": "typography", "content": "Why we started""#, &embed(r#""@trait.HomeView", "@trait.HomeLeaf""#));
+    let leaf = r#", { "name": "HomeLeaf", "linkedEntity": "HomeState", "stateMachine": { "states": [ { "name": "idle", "isInitial": true } ], "events": [], "transitions": [ { "from": "idle", "to": "idle", "event": "INIT", "effects": [ ["render-ui", "main", { "type": "typography", "content": "Leaf" }] ] } ] } }"#;
+    let main = home(LAZY_USE, leaf).replace(r#""type": "typography", "content": "Home""#, &embed(r#""@trait.HomeLeaf""#));
+    let post = post.replace(r#""path": "/post", "#, r#""path": "/post", "access": "authenticated", "#);
+    let s = site_with(&[main, blog(LAZY_USE, REMAP)], Some(&post));
+    let (schema, _) = split(&s).expect("split");
+    let page = &schema.lazy_pages.as_ref().expect("lazy pages")[0];
+    assert_eq!(page.access, Some(orbital_core_base::schema::types::PageAccess::Authenticated));
+    assert_eq!(page.places, ["BlogWhyPostView"]);
+    assert_eq!(page.traits[0].embeds, ["HomeView", "HomeLeaf"]);
+}
+
 #[test]
 fn a_lazy_child_carries_the_atom_header_grants_on_its_orbital_and_the_importer_does_not() {
     let net = r#""osGrants": { "net": [ { "target": "api.stripe.com:443", "kinds": ["tcp"] } ] },"#;
@@ -584,6 +620,8 @@ fn two_lazy_pages_that_keep_their_upstream_name_get_app_unique_trait_names() {
     assert_eq!(names, vec![vec!["IntroENBody".to_string(), "IntroENScreen".to_string()], vec!["IntroARBody".to_string(), "IntroARScreen".to_string()]]);
     let places: Vec<Vec<String>> = schema.lazy_pages.iter().flatten().map(|p| p.places.iter().map(|t| t.to_string()).collect()).collect();
     assert_eq!(places, vec![vec!["IntroENScreen".to_string()], vec!["IntroARScreen".to_string()]]);
+    let screen_embeds: Vec<String> = schema.lazy_pages.iter().flatten().flat_map(|p| p.traits.iter().flat_map(|t| t.embeds.iter().map(|e| e.to_string()))).collect();
+    assert_eq!(screen_embeds, ["IntroENBody", "IntroARBody"], "the stub's embeds follow the rename");
     let embeds = serde_json::to_string(&lazy[0].schema).unwrap();
     assert!(embeds.contains("@trait.IntroENBody"), "the page's own @trait embed follows the rename: {embeds}");
     assert!(!embeds.contains("\"@trait.Body\""), "no embed is left on the old name");

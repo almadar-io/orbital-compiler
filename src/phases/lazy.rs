@@ -5,7 +5,7 @@
 
 use super::inline::InlineError;
 use super::{resolve_schema_with_inline, CompileResult, CompilerOptions};
-use orbital_core_base::schema::{EntityRef, LazyPage, LazyTrait, NonEmptyText, Orbital, OrbitalSchema, PageRef, TraitReference};
+use orbital_core_base::schema::{embedded_trait_refs, EntityRef, LazyPage, LazyTrait, NonEmptyText, Orbital, OrbitalSchema, PageRef, TraitReference};
 use orbital_core_base::logging::ns;
 use orbital_core_eval::link::RefusalLog;
 use std::path::Path;
@@ -449,8 +449,8 @@ fn store_lazy(lazy: &mut [ResolvedLazy], options: &CompilerOptions, source_path:
     });
 }
 
-/// Records the pages of a resolved lazy behavior on its importer.
-pub fn record_lazy_pages(importer: &mut OrbitalSchema, plan: &LazyPlan, resolved: &OrbitalSchema) -> Result<(), InlineError> {
+/// Records the pages of a resolved lazy behavior on its importer, with what the kernel judges them by before it loads.
+fn record_lazy_pages(importer: &mut OrbitalSchema, plan: &LazyPlan, resolved: &OrbitalSchema) -> Result<(), InlineError> {
     let text = |value: &str, what: &str| {
         NonEmptyText::new(value.to_string()).map_err(|e| InlineError::InvalidReference(format!("lazy {what}: {e}")))
     };
@@ -468,21 +468,30 @@ pub fn record_lazy_pages(importer: &mut OrbitalSchema, plan: &LazyPlan, resolved
             dispatch_mode: def.dispatch_mode(None, &orbital_core_base::runs_on::Residence::none()),
             listens: def.listens.iter().flat_map(|l| l.iter()).cloned().collect(),
             background_ticks: def.ticks_in_background_at_rest(),
+            embeds: embedded_trait_refs(&def)?.iter().map(|child| text(child, "embed")).collect::<Result<Vec<_>, _>>()?,
         });
     }
     let orbital = text(&plan.orbital, "orbital")?;
     let orb_ref = text(&plan.orb_ref, "orb_ref")?;
     let after = plan.after.as_deref().map(|after| text(after, "after")).transpose()?;
+    let browser_stores = resolved
+        .orbitals
+        .iter()
+        .flat_map(|o| o.entity_refs())
+        .filter_map(|entity| match entity {
+            EntityRef::Inline(def) if def.browser => Some((def.name.clone(), def.collection.clone().unwrap_or_else(|| def.name.clone()))),
+            _ => None,
+        })
+        .collect::<std::collections::BTreeMap<_, _>>();
     let mut pages: Vec<LazyPage> = Vec::new();
     for def in resolved.orbitals.iter().flat_map(|o| o.pages.iter().flatten()).filter_map(|p| match p {
         PageRef::Inline(def) => Some(def),
         _ => None,
     }) {
-        let mut places = Vec::new();
-        for place in def.listed_traits() {
-            places.push(text(place, "place")?);
-        }
+        let places = def.listed_traits().map(|place| text(place, "place")).collect::<Result<Vec<_>, _>>()?;
         pages.push(LazyPage {
+            name: text(&def.name, "page name")?,
+            access: def.access,
             path: def.path.clone(),
             orbital: orbital.clone(),
             orb_ref: orb_ref.clone(),
@@ -491,6 +500,7 @@ pub fn record_lazy_pages(importer: &mut OrbitalSchema, plan: &LazyPlan, resolved
             after: after.clone(),
             places,
             traits: traits.clone(),
+            browser_stores: browser_stores.clone(),
         });
     }
     if pages.is_empty() {
