@@ -33,6 +33,7 @@ use orbital_core_base::schema::instantiate::{
 use super::trait_facts::{trait_use, TraitFacts};
 use super::InlineError;
 use crate::phases::validation::user_identity::{identity_entities_of, vocabulary};
+use orbital_core_base::schema::trait_use::declared_entity_links;
 use orbital_core_base::schema::{
     ConfigField, EntityDefinition, EntityRef, ExpectDeclaration, FieldDefinition, ListenSource, Orbital,
     OrbitalRefObject, PageRef, Persistence, SExpression, TraitDefinition, TraitReference,
@@ -820,6 +821,7 @@ pub(crate) fn resolve_orbital_reference(
         .collect();
     // An auxiliary travels with the traits that read it: one a removed trait read and no surviving
     // trait, page or entity reads leaves with them.
+    let mut pruned_refs: HashSet<String> = HashSet::new();
     if !removed_names.is_empty() {
         let aux_names: HashSet<String> = aux_entities.iter().map(|e| e.name.clone()).collect();
         let removed_reads: HashSet<String> = upstream
@@ -833,6 +835,7 @@ pub(crate) fn resolve_orbital_reference(
             Some(facts) => reads_any(td, &facts.entity_slots, &aux_names),
             None => reads_any(td, &trait_use(td).entity_slots, &aux_names),
         }).collect();
+        surviving.extend(kept.iter().flat_map(declared_entity_links).filter(|name| aux_names.contains(name)));
         let mut relation_sites: Vec<(String, String)> = Vec::new();
         collect_relation_targets_referenced(&upstream_entity.fields, "", &aux_names, &mut relation_sites);
         for page in upstream.pages.iter().flatten() {
@@ -854,6 +857,18 @@ pub(crate) fn resolve_orbital_reference(
             }
         }
         aux_entities.retain(|e| surviving.contains(&e.name) || !removed_reads.contains(&e.name));
+        let dropped: HashSet<&String> = aux_names.iter().filter(|name| !aux_entities.iter().any(|e| &e.name == *name)).collect();
+        for td in &mut kept {
+            let Some(refs) = td.entity_ref_ids.as_mut() else { continue };
+            let before = refs.len();
+            refs.retain(|name, _| !dropped.contains(name));
+            if refs.len() != before {
+                pruned_refs.insert(td.name.clone());
+            }
+            if refs.is_empty() {
+                td.entity_ref_ids = None;
+            }
+        }
     }
     let mut subs: orbital_core_base::collections::IndexMap<String, String> = orbital_core_base::collections::IndexMap::default();
     for td in &kept {
@@ -1459,6 +1474,9 @@ pub(crate) fn resolve_orbital_reference(
                 Err(ShareRefusal::OrbitalTraitOverride)
             } else if listened {
                 Err(ShareRefusal::ListenedTrait)
+            } else if pruned_refs.iter().any(|name| subs.get(name) == Some(&td.name)) {
+                // A binding carries no removal, so the shared body would keep the dropped entry.
+                Err(ShareRefusal::StaleEntityKey)
             } else if !expressible_by_binding(td, &rewrites) {
                 Err(ShareRefusal::ConfigForward)
             } else {
@@ -3966,6 +3984,79 @@ mod tests {
                 })
                 .collect::<Vec<_>>()
         );
+    }
+
+    /// `Panel` names the auxiliary `KeyValue` in its id side-map; `Form`, its only other reader, is omitted.
+    /// Returns whether the import carries the entity, and whether `Panel` still names it.
+    fn omit_form(panel_payload: serde_json::Value, panel_effects: serde_json::Value, shared: bool) -> (bool, bool) {
+        let mut upstream: Orbital = from_json_value(&json!({
+            "name": "MainOrbital",
+            "entity": { "name": "Widget", "persistence": "runtime", "fields": [ { "name": "id", "type": "string", "required": true } ] },
+            "auxiliaryEntities": [ { "name": "KeyValue", "persistence": "runtime", "fields": [ { "name": "id", "type": "string", "required": true } ] } ],
+            "traits": [
+                { "name": "Panel", "linkedEntity": "Widget", "entityRefIds": { "KeyValue": "ent_KEYVALUE" },
+                  "stateMachine": { "states": [ { "name": "idle", "isInitial": true } ],
+                    "events": [ { "key": "SUBMIT", "payloadSchema": [ panel_payload ] } ],
+                    "transitions": [ { "from": "idle", "to": "idle", "event": "SUBMIT", "effects": panel_effects } ] } },
+                { "name": "Form", "linkedEntity": "KeyValue",
+                  "stateMachine": { "states": [ { "name": "idle", "isInitial": true } ], "events": [], "transitions": [] } }
+            ]
+        }))
+        .expect("upstream");
+        if shared {
+            let TraitReference::Inline(body) = upstream.traits[0].clone() else {
+                panic!("inline fixture");
+            };
+            upstream.traits[0] = TraitReference::Bound { body, binding: Arc::new(Default::default()) };
+        }
+        let mut ctx = InlineContext::new();
+        ctx.add_alias_multi("Up", vec![upstream], "omit-aux".to_string());
+        let mut orbital = consumer_orbital("Local");
+        let obj = OrbitalRefObject {
+            reference: "Up.orbitals.MainOrbital".to_string(),
+            omit: Some(vec!["Form".to_string()]),
+            ..Default::default()
+        };
+        resolve_orbital_reference(
+            &mut orbital,
+            &obj,
+            &ctx,
+            &orbital_core_base::collections::IndexMap::default(),
+            ConsumerScope { schema_config: None, entity_ids: &orbital_core_base::collections::IndexMap::default(), listen_source_targets: &HashMap::new() },
+            None,
+            OrbitalRefSinks { diagnostics: &mut Vec::new(), deferred_merges: &mut Vec::new() },
+        )
+        .expect("resolves");
+        let entity = orbital
+            .auxiliary_entities
+            .iter()
+            .flatten()
+            .any(|e| matches!(e, EntityRef::Inline(d) if d.name == "LocalKeyValue"));
+        let named = orbital
+            .traits
+            .iter()
+            .filter_map(orbital_core_eval::link::linked)
+            .any(|td| td.entity_ref_ids.as_ref().is_some_and(|refs| refs.keys().any(|k| k.ends_with("KeyValue"))));
+        (entity, named)
+    }
+
+    #[test]
+    fn an_auxiliary_leaving_with_an_omitted_trait_leaves_no_id_entry_behind() {
+        let payload = json!({ "name": "data", "type": "string" });
+        assert_eq!(omit_form(payload.clone(), json!([]), false), (false, false));
+        assert_eq!(omit_form(payload, json!([]), true), (false, false));
+    }
+
+    #[test]
+    fn a_kept_payload_typed_by_an_auxiliary_keeps_it() {
+        let payload = json!({ "name": "data", "type": "object", "entity": "KeyValue" });
+        assert_eq!(omit_form(payload, json!([]), false), (true, true));
+    }
+
+    #[test]
+    fn a_kept_fetch_of_an_auxiliary_keeps_it_and_its_id_entry() {
+        let payload = json!({ "name": "data", "type": "string" });
+        assert_eq!(omit_form(payload, json!([["fetch", "KeyValue", {}]]), false), (true, true));
     }
 
     /// Pins the defect the coordinator found on `orbital_import_disjoint.lolo`:
