@@ -378,3 +378,36 @@ fn a_lazy_behavior_holds_what_the_resolve_answers_for_it_build_time_answers_incl
         assert!(!text.contains(r#"["behavior/describe","#), "the resolve answers {}'s literal describe: {text}", child.orbital);
     }
 }
+
+/// `post` whose trait holds a text in a knob and draws it from a record, never through a literal `i18n/t` call.
+fn post_with_a_text_knob() -> String {
+    POST.replace(
+        r#""name": "PostView", "linkedEntity": "PostState", "#,
+        r#""name": "PostView", "linkedEntity": "PostState", "config": { "label": { "type": "MessageKey", "default": "post:title" } },"#,
+    )
+}
+
+#[test]
+fn a_text_held_by_a_shared_traits_own_knob_stays_with_the_program_and_with_the_lazy_page_that_use_it() {
+    let p = program(
+        &[
+            reference("BlogA", "./post.orb", "Why", "Post", "/post", "/a", false),
+            reference("BlogB", "./post.orb", "Why", "Post", "/post", "/b", false),
+            reference("BlogC", "./post.orb", "Later", "Post", "/post", "/c", true),
+            reference("Elsewhere", "./other.orb", "O", "Other", "/other", "/elsewhere", true),
+        ],
+        true,
+    );
+    let dir = p.path.parent().unwrap();
+    std::fs::create_dir_all(dir.join("locales/en")).unwrap();
+    std::fs::write(dir.join("locales/en/post.json"), r#"{"title":"Why"}"#).unwrap();
+    std::fs::write(dir.join("post.orb"), post_with_a_text_knob()).unwrap();
+    let (importer, lazy, _) = resolve_program_with_path(parse_file(&p.path).unwrap(), &CompilerOptions::default(), Some(&p.path)).expect("resolves");
+    let shared = |schema: &OrbitalSchema| schema.orbitals.iter().flat_map(|o| &o.traits).any(|t| matches!(t, orbital_core_base::schema::TraitReference::Bound { .. }));
+    let title = |schema: &OrbitalSchema| schema.messages.as_ref().and_then(|m| m.get("en")).and_then(|en| en.get("post:title")).cloned();
+    let page = |name: &str| &lazy.iter().find(|l| l.orbital == name).expect("a lazy page").schema;
+    assert!(shared(&importer) && shared(page("BlogC")), "the fixture must hold the trait as one shared body");
+    assert_eq!(title(&importer).as_deref(), Some("Why"), "the program draws it");
+    assert_eq!(title(page("BlogC")).as_deref(), Some("Why"), "the lazy page draws it");
+    assert_eq!(title(page("Elsewhere")), None, "control: a page that does not use it carries no copy");
+}
