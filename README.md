@@ -4,7 +4,7 @@
 
 **The L2 compiler: validates an `.orb` program, resolves composition, and hands the IR to a shell backend to generate code.**
 
-[![CI](https://github.com/almadar-io/orbital-compiler/actions/workflows/ci.yml/badge.svg)](https://github.com/almadar-io/orbital-compiler/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+[![CI](https://github.com/almadar-io/orbital-compiler/actions/workflows/ci.yml/badge.svg)](https://github.com/almadar-io/orbital-compiler/actions/workflows/ci.yml) [![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue)](LICENSE)
 
 </div>
 
@@ -69,4 +69,4 @@ Open gaps are tracked in [Almadar_Gaps.md](Almadar_Gaps.md). Work on `main`; nev
 
 ## License
 
-[MIT](LICENSE).
+[Apache 2.0](LICENSE).

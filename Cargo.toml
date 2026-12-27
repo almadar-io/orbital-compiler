@@ -2,7 +2,7 @@
 name = "orbital-compiler"
 version = "19.0.0"
 edition = "2021"
-license = "MIT"
+license = "Apache-2.0"
 description = "Compiler for Orbital schemas to Rust code"
 
 [dependencies]
