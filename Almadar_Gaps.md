@@ -17,7 +17,13 @@ Every open gap this repo owns lives here. This file is the source of truth; the 
   Evidence: observed.
   Validate-preventable: yes (`orb validate` rule).
 
-Next code: `G-ORBITAL-COMPILER-052`
+Next code: `G-ORBITAL-COMPILER-053`
+
+- **G-ORBITAL-COMPILER-052** [mechanical] — `orb validate` silently passes an arm that reads a payload field of another event's contract when the arm's event name comes from config. Owner: orbital-compiler. Found in `ui-search-input`: its `SEARCH` arm read `?value`, a field of the `@config.onSearch` contract, while the emit that raises `SEARCH` carries `searchTerm` (the atom is fixed in almadar-std 53e3b4961; the check is not). Prevention rung: (2) `orb validate`: an arm's payload reads are checked against the contract of the event the config value names.
+  Pillar: none. Severity: medium.
+  Root cause: one-off.
+  Evidence: finding.
+  Validate-preventable: yes (`orb validate` rule).
 
 - **G-ORBITAL-COMPILER-051** [owner-decision] — `orb validate` accepts a required config knob or prop left unset. Owner: orbital-compiler. Occurrences: orb-story-home opened alone has 14 required link knobs with no value (nav dead); ui-flow-canvas and its siblings crash opened alone with no `schema` (web `useLinkedProgram.ts:24`). Reproduction: open either alone. Prevention rung: (2) `orb validate`.
   Pillar: 3. Severity: medium.

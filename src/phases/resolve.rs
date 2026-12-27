@@ -2606,8 +2606,8 @@ mod tests {
         assert_eq!(
             fields,
             serde_json::json!([
-                { "name": "title", "label": "title", "type": "string", "required": true },
-                { "name": "status", "label": "S", "type": "string", "values": ["open", "done"] },
+                { "name": "title", "label": "title", "type": "string", "required": true, "nullable": false },
+                { "name": "status", "label": "S", "nullable": false, "type": "string", "values": ["open", "done"] },
                 "ghost"
             ])
         );
