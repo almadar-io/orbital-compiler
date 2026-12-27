@@ -172,6 +172,9 @@ fn edge_a_private_or_unindexed_translation_drops_out_of_the_alternates() {
         manifest["routes"][0].get("alternates").is_none(),
         "only one indexable translation is left"
     );
+    assert_eq!(manifest["routes"][1]["noindex"], true, "declared noindex");
+    assert_eq!(manifest["routes"][2]["noindex"], true, "a page that refuses the anonymous viewer");
+    assert!(manifest["routes"][0].get("noindex").is_none(), "control: a public page");
 }
 
 #[test]

@@ -321,6 +321,9 @@ pub fn route_manifest(
                 .into(),
             );
         }
+        if PageIndexing::excludes(page.access, page.indexing) {
+            obj.insert("noindex".into(), true.into());
+        }
         if let Some(title) = head.title {
             obj.insert("title".into(), title.into());
         }
