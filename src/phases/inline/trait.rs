@@ -1012,6 +1012,12 @@ pub(crate) fn inline_traits(
         }
     }
 
+    if let Some((alias, bound)) = &ctx.reference_entities {
+        for (from, to) in bound {
+            alias_entity_renames.entry(alias.clone()).or_default().entry(from.clone()).or_insert_with(|| to.clone());
+        }
+    }
+
     for (idx, trait_ref) in traits.iter().enumerate() {
         let trait_path = format!("{path_prefix}.traits[{idx}]");
         match trait_ref {
@@ -1884,6 +1890,9 @@ pub(crate) fn inline_traits(
             // Sibling pulls come from an `@trait.<Sibling>` string literal in
             // render-ui — there is no ref object here, so no `ref_id` to try.
             sibling_def.source_entity_definition = source_entity;
+            if let Some((_, bound)) = ctx.reference_entities.as_ref().filter(|(from, _)| *from == alias) {
+                orbital_core_base::schema::instantiate::rename_entities_in_trait(&mut sibling_def, bound, entity_ids);
+            }
             // No-rebind sibling: it keeps its OWN bound entity (e.g. a
             // step-flow's `ProgressVerticalView`). That entity is auxiliary in
             // the source behavior; carry it into the consumer so the sibling's

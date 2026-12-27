@@ -511,16 +511,22 @@ fn resolve_config_sentinel(
     true
 }
 
+/// A struct binding that is one nameless field is that shape itself, not a record of members.
+fn whole_shape(fields: &[PayloadField]) -> Option<&PayloadField> {
+    match fields {
+        [shape] if shape.name.is_empty() => Some(shape),
+        _ => None,
+    }
+}
+
 /// A parameter's binding as the field shape that replaces its type variable:
 /// a primitive's tag, or an entity row / struct alias as an object of its fields.
 fn param_sub_field(sub: &ParamSub) -> Option<FieldDefinition> {
     if let ParamSub::Struct(fields, _) = sub {
-        if let [shape] = fields.as_slice() {
-            if shape.name.is_empty() {
-                let mut shape = super::sigil_types::field_of(shape);
-                shape.name = None;
-                return Some(shape);
-            }
+        if let Some(shape) = whole_shape(fields) {
+            let mut shape = super::sigil_types::field_of(shape);
+            shape.name = None;
+            return Some(shape);
         }
     }
     let (field_type, properties) = match sub {
@@ -754,10 +760,26 @@ fn resolve_sentinel_fields(
                         field.entity = entity_text(&entity.name);
                         field.items = None;
                     }
-                    ParamSub::Struct(_, alias) => {
-                        let mut bound = super::sigil_types::payload_field_of(
-                            &param_sub_field(sub).expect("a structural binding has a field shape"),
-                        );
+                    ParamSub::Struct(fields, alias) => {
+                        // The declared fields as they stand, as `resolve_payload_spread` takes them.
+                        let mut bound = match whole_shape(fields) {
+                            Some(shape) => shape.clone(),
+                            None => PayloadField {
+                                nullable: None,
+                                additional_properties: None,
+                                values: None,
+                                name: String::new(),
+                                field_type: "object".to_string(),
+                                required: None,
+                                description: None,
+                                properties: (!fields.is_empty()).then(|| fields.clone().into()),
+                                type_when: None,
+                                entity: None,
+                                projected_from: None,
+                                items: None,
+                                relation: None,
+                            },
+                        };
                         bound.projected_from = Some(Box::new(orbital_core_base::schema::FieldProjection {
                             type_name: alias.clone(),
                             field: None,
@@ -2399,6 +2421,29 @@ mod payload_entity_marker_tests {
         let mut td = make(None);
         resolve_type_param_sentinels(&mut td, Some(&note), &HashMap::new(), &types);
         assert_eq!(payload_fields(&td)[0].entity.as_deref(), Some("Note"), "control: no default falls back to the linked entity");
+    }
+
+    /// A record bound to a type variable keeps each member's declared type: a map stays a map, as the same
+    /// member declared plainly does.
+    #[test]
+    fn a_map_member_of_a_bound_record_keeps_its_map_type() {
+        let map = json!({
+            "name": "relationsData", "type": "Map<string,[string]>",
+            "items": { "name": "", "type": "[string]", "items": { "name": "", "type": "string" } }
+        });
+        let mut td = trait_with_payload_fields(json!([{ "name": "value", "type": "$a" }, map.clone()]));
+        td.type_params = Some(vec![orbital_core_base::schema::TraitTypeParamDef {
+            name: orbital_core_base::schema::NonEmptyText::lit("a"),
+            kind: orbital_core_base::schema::NonEmptyText::lit("Type"),
+            default: Some(orbital_core_base::schema::NonEmptyText::lit("Answer")),
+        }]);
+        let member: PayloadField = from_json_value(&map).unwrap();
+        let types = BTreeMap::from([("Answer".to_string(), vec![member])]);
+        resolve_type_param_sentinels(&mut td, None, &HashMap::new(), &types);
+        let fields = payload_fields(&td);
+        let bound = fields[0].properties.as_deref().expect("the bound record");
+        assert_eq!(bound[0].field_type, "Map<string,[string]>", "{bound:?}");
+        assert_eq!(fields[1].field_type, "Map<string,[string]>", "control: declared plainly");
     }
 
     fn trait_with_emit(

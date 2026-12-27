@@ -230,6 +230,8 @@ pub(crate) struct InlineContext {
     /// The `os/` needs of the knob-reading guards the composed traits' substitutions found.
     pub(crate) gated_os_uses: std::cell::RefCell<orbital_core_eval::link::overrides::GatedOsUses>,
     pub(crate) refusals: std::cell::RefCell<orbital_core_eval::link::RefusalLog>,
+    /// (alias, the `entities {}` entries its orbital reference applied): the orbital's redeclared traits take them too.
+    pub(crate) reference_entities: Option<(String, orbital_core_base::collections::IndexMap<String, String>)>,
 }
 
 impl InlineContext {
@@ -247,6 +249,7 @@ impl InlineContext {
             knob_reads: Default::default(),
             gated_os_uses: Default::default(),
             refusals: Default::default(),
+            reference_entities: None,
         }
     }
 

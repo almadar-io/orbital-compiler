@@ -587,7 +587,7 @@ pub(crate) fn resolve_orbital_reference(
     // `orbitals[name=X]` shape it always rejected outright.
     orbital_index: Option<usize>,
     sinks: OrbitalRefSinks<'_>,
-) -> Result<(), InlineError> {
+) -> Result<orbital_core_base::collections::IndexMap<String, String>, InlineError> {
     let ConsumerScope {
         schema_config: consumer_schema_config,
         entity_ids: consumer_entity_ids,
@@ -1225,12 +1225,12 @@ pub(crate) fn resolve_orbital_reference(
     {
         let kept_facts: std::cell::OnceCell<Vec<TraitFacts>> = std::cell::OnceCell::new();
         for (up_name, target) in &entities_to_map {
-            if expected_entities.contains(up_name) {
-                expected_entity_map.insert(up_name.clone(), target.clone());
-                continue;
-            }
+            // A name the upstream only expects binds here like any other: an importer of these traits
+            // has no later pass. A target nobody has declared yet is left to that pass.
+            let expected = expected_entities.contains(up_name);
             let in_closure_aux = in_closure_targets.contains_key(up_name);
-            if !in_closure_aux
+            if !expected
+                && !in_closure_aux
                 && !upstream_universe.contains(up_name.as_str())
                 && !expected_identities.contains(up_name.as_str())
             {
@@ -1252,6 +1252,9 @@ pub(crate) fn resolve_orbital_reference(
                 None if in_closure_aux && target == up_name => false,
                 None => false,
             };
+            if expected && !mapped {
+                expected_entity_map.insert(up_name.clone(), target.clone());
+            }
             // The retarget shares the consumer's entity, so it must carry the
             // fields this import's traits use: queue the upstream definition's
             // fields onto the target (missing names only, the owner's win).
@@ -2284,7 +2287,13 @@ pub(crate) fn resolve_orbital_reference(
         expected_entity_map,
     });
 
-    Ok(())
+    Ok(obj
+        .entities
+        .iter()
+        .flatten()
+        .filter(|(from, to)| subs.get(from.as_str()) == Some(*to))
+        .map(|(from, to)| (from.clone(), to.clone()))
+        .collect())
 }
 
 /// Deterministic id for a materialized trait/entity/page node: rooted in the
@@ -5112,7 +5121,7 @@ mod tests {
                 None,
                 OrbitalRefSinks { diagnostics: &mut Vec::new(), deferred_merges: &mut merges },
             )
-            .map(|()| merges)
+            .map(|_| merges)
         };
         let merges = run(Some(<orbital_core_base::collections::IndexMap<_, _>>::from_iter([(
             "Other".to_string(),

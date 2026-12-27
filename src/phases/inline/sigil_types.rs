@@ -97,6 +97,8 @@ fn field_type_of(name: &str) -> FieldType {
 
 pub(crate) fn field_of(p: &PayloadField) -> FieldDefinition {
     let element = orbital_core_base::ir::types::payload_array_item_type(&p.field_type);
+    // `payload_field_of` spells a map `Map<K,V>`: read it back as the object-with-items it came from.
+    let map_value = orbital_core_base::ir::types::payload_map_item_types(&p.field_type).map(|(_, value)| value.trim());
     FieldDefinition {
         nullable: p.nullable,
         additional_properties: p
@@ -109,6 +111,8 @@ pub(crate) fn field_of(p: &PayloadField) -> FieldDefinition {
         name: Some(p.name.clone()),
         field_type: if element.is_some() {
             FieldType::Array
+        } else if map_value.is_some() {
+            FieldType::Object
         } else {
             field_type_of(&p.field_type)
         },
@@ -146,6 +150,25 @@ pub(crate) fn field_of(p: &PayloadField) -> FieldDefinition {
                         type_when: None,
                         entity: p.entity.clone(),
                         projected_from: p.projected_from.clone(),
+                        relation: None,
+                    })
+                })
+            })
+            .or_else(|| {
+                map_value.map(|value| {
+                    field_of(&PayloadField {
+                        nullable: None,
+                        additional_properties: None,
+                        values: None,
+                        name: String::new(),
+                        field_type: value.to_string(),
+                        required: None,
+                        description: None,
+                        properties: None,
+                        type_when: None,
+                        entity: None,
+                        projected_from: None,
+                        items: None,
                         relation: None,
                     })
                 })
@@ -702,6 +725,16 @@ mod tests {
         assert_eq!(item.field_type, "object", "{item:?}");
         let names: Vec<&str> = item.properties.iter().flat_map(|p| p.iter()).map(|f| f.name.as_str()).collect();
         assert_eq!(names, vec!["id"], "{item:?}");
+    }
+
+    #[test]
+    fn a_map_stays_a_map_through_the_field_round_trip() {
+        let labels = payload(serde_json::json!({
+            "name": "labels", "type": "Map<string,[string]>",
+            "items": { "name": "", "type": "[string]", "items": { "name": "", "type": "string" } }
+        }));
+        let back = payload_field_of(&field_of(&labels));
+        assert_eq!(back.field_type, "Map<string,[string]>", "{back:?}");
     }
 
     #[test]

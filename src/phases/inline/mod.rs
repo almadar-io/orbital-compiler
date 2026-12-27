@@ -2986,7 +2986,7 @@ fn inline_orbital(
         }
     }
     if let Some(reference) = orbital.reference.take() {
-        resolve_orbital_reference(
+        let bound = resolve_orbital_reference(
             orbital,
             &reference,
             &ctx,
@@ -2995,6 +2995,9 @@ fn inline_orbital(
             orbital_index,
             OrbitalRefSinks { diagnostics: &mut *orbital_ref_diagnostics, deferred_merges: &mut *deferred_merges },
         )?;
+        if let Ok(ParsedReference::Orbital { alias, .. }) = parse_reference(&reference.reference) {
+            ctx.reference_entities = Some((alias, bound));
+        }
         references.pairs.append(ctx.reference_pairs.get_mut());
         references
             .composed_names

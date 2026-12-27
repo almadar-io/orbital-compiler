@@ -283,3 +283,85 @@ fn reader_fetches(schema: &orbital_core_base::schema::OrbitalSchema) -> Vec<Stri
         .map(|name| name.to_string())
         .collect()
 }
+
+const PICKER_BASE: &str = r#"{
+  "name": "picker-base",
+  "version": "1.0.0",
+  "orbitals": [{
+    "name": "PickerOrbital",
+    "expects": [ { "kind": "entity", "name": "WorkProject" } ],
+    "entity": { "name": "Draft", "persistence": "runtime",
+      "fields": [ { "name": "id", "type": "string", "required": true } ] },
+    "traits": [{
+      "name": "Picker",
+      "linkedEntity": "Draft",
+      "stateMachine": {
+        "states": [ { "name": "idle", "isInitial": true } ],
+        "events": [ { "key": "INIT" } ],
+        "transitions": [ { "from": "idle", "to": "idle", "event": "INIT",
+          "effects": [ ["fetch", "WorkProject", {}], ["render-ui", "main", { "type": "stack", "children": ["@trait.Chip"] }] ] } ]
+      }
+    }, {
+      "name": "Chip",
+      "linkedEntity": "Draft",
+      "stateMachine": {
+        "states": [ { "name": "idle", "isInitial": true } ],
+        "events": [ { "key": "INIT" } ],
+        "transitions": [ { "from": "idle", "to": "idle", "event": "INIT",
+          "effects": [ ["fetch", "WorkProject", {}] ] } ]
+      }
+    }]
+  }]
+}"#;
+
+const PICKER_EXPECTS: &str = r#""expects": [ { "kind": "entity", "name": "Project" } ],"#;
+const PICKER_STORE: &str = r#"{ "name": "StoreOrbital", "traits": [],
+      "entity": { "id": "ent_PROJECTPROJECTID000000000", "name": "Project", "persistence": "persistent",
+        "fields": [ { "name": "id", "type": "string", "required": true } ] } },"#;
+const PICKER_BINDING: &str = r#", "entities": { "WorkProject": "Project" }"#;
+
+/// What each composed trait of the host fetches.
+fn picker_fetches(traits: &str, entities: &str, sibling: &str, expects: &str) -> Vec<&'static str> {
+    let dir = tempfile::TempDir::new().expect("temp dir");
+    let bound = format!(
+        r#"{{ "name": "picker-bound", "version": "1.0.0", "orbitals": [{sibling} {{
+      "name": "BoundOrbital", "uses": [ {{ "from": "./base.orb", "as": "Base" }} ], {expects}
+      "entity": "Base.orbitals.PickerOrbital.entity", "traits": {traits},
+      "reference": {{ "ref": "Base.orbitals.PickerOrbital"{entities} }} }}] }}"#
+    );
+    // A kept trait of an orbital reference carries the local orbital's name; a redeclared one keeps its own.
+    let pulled = if traits == "[]" { "BoundOrbitalPicker" } else { "Picker" };
+    let host = r#"{ "name": "picker-host", "version": "1.0.0", "orbitals": [{
+      "name": "Host", "uses": [ { "from": "./bound.orb", "as": "Bound" } ],
+      "entity": { "name": "Project", "persistence": "persistent", "fields": [ { "name": "id", "type": "string", "required": true } ] },
+      "traits": [ { "ref": "Bound.traits.PULLED" } ] }] }"#
+        .replace("PULLED", pulled);
+    std::fs::write(dir.path().join("base.orb"), PICKER_BASE).expect("write base");
+    std::fs::write(dir.path().join("bound.orb"), bound).expect("write bound");
+    let path = dir.path().join("host.orb");
+    std::fs::write(&path, host).expect("write host");
+    let mut schema = parse_file(&path).expect("parse");
+    inline_schema(&mut schema, &InlineConfig::default(), Some(&path)).expect("inline");
+    schema.orbitals[0]
+        .traits
+        .iter()
+        .filter_map(|tr| {
+            // A shared use serializes as its unrewritten body plus the binding, so read the linked trait.
+            let td = orbital_core_eval::link::linked(tr).expect("trait links");
+            let text = serde_json::to_string(&*td).expect("trait serializes");
+            ["WorkProject", "Project"]
+                .into_iter()
+                .find(|name| text.contains(&format!(r#"["fetch","{name}""#)))
+        })
+        .collect()
+}
+
+#[test]
+fn a_composed_trait_keeps_the_entity_binding_of_the_orbital_it_comes_from() {
+    let redeclared = r#"[ { "ref": "Base.traits.Picker" } ]"#;
+    let bound = vec!["Project", "Project"];
+    assert_eq!(picker_fetches("[]", PICKER_BINDING, "", PICKER_EXPECTS), bound, "kept traits");
+    assert_eq!(picker_fetches(redeclared, PICKER_BINDING, "", PICKER_EXPECTS), bound, "redeclared trait and its sibling");
+    assert_eq!(picker_fetches("[]", PICKER_BINDING, PICKER_STORE, ""), bound, "target declared beside, not expected");
+    assert_eq!(picker_fetches("[]", "", "", PICKER_EXPECTS), vec!["WorkProject", "WorkProject"], "control: no binding");
+}
