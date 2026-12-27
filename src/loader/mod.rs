@@ -393,15 +393,14 @@ pub fn index_registry(root: &Path, reads: &orbital_core_base::read_set::ReadReco
 }
 
 /// Recursively search `root` for a behavior named `name` (file `<name>.orb`).
-/// One full walk per call — `ExternalOrbitalLoader` keeps a per-root index
-/// instead, so it walks each root once per compile rather than once per
-/// import hop.
+/// `ExternalOrbitalLoader` keeps the listing it began with, so a file written
+/// during a compile is not seen by it.
 pub fn resolve_behavior_in_registry(
     name: &str,
     source: &RegistrySource,
     reads: &orbital_core_base::read_set::ReadRecorder,
 ) -> Result<Option<PathBuf>, DiscoverError> {
-    Ok(index_registry_source(source, reads)?.remove(name))
+    orbital_core_base::behavior_packages::registry_file(source, name, reads)
 }
 
 // ============================================================================
@@ -490,11 +489,10 @@ pub struct ExternalOrbitalLoader {
     type_origins: RefCell<HashMap<(String, String), PathBuf>>,
     config: LoaderConfig,
     cache: LoaderCache,
-    /// Behavior name → `.orb` path per registry root, built by one walk of the
-    /// root on its first lookup. Registry trees hold ~1.2k files; walking them
+    /// The listing of each registry root, taken on its first lookup. Registry trees hold ~1.2k files; walking them
     /// on every `uses` hop made a project-friday resolve spend >80% of its
     /// wall time in `stat`/`getdirentries` (Compiler_Gaps §106).
-    registry_index: RefCell<HashMap<PathBuf, HashMap<String, PathBuf>>>,
+    registry_index: RefCell<HashMap<PathBuf, Arc<orbital_core_base::behavior_packages::RegistryListing>>>,
     /// Path → canonical path, once per path: canonicalizing on every load was
     /// a large share of a big program's resolve (`getattrlist` per hop).
     canonical_paths: HashMap<PathBuf, PathBuf>,
@@ -827,9 +825,9 @@ impl ExternalOrbitalLoader {
         let mut indexes = self.registry_index.borrow_mut();
         let index = match indexes.entry(source.root().to_path_buf()) {
             Entry::Occupied(e) => e.into_mut(),
-            Entry::Vacant(e) => e.insert(index_registry_source(source, &self.config.reads)?),
+            Entry::Vacant(e) => e.insert(orbital_core_base::behavior_packages::registry_listing(source, &self.config.reads)?),
         };
-        Ok(index.get(name).cloned())
+        Ok(index.find(name, &self.config.reads))
     }
 
     /// Load `absolute_path` from the filesystem into `self.cache`, keyed by
@@ -1968,7 +1966,6 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(second.ends_with("app/organisms/std-realtime-chat.orb"));
-        assert_eq!(loader.registry_index.borrow()[pkg.registry.root()].len(), 2);
     }
 
     /// Writes an installable behavior package under `tmp/node_modules/<name>`
