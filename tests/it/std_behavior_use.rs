@@ -583,7 +583,7 @@ fn cart_extends_lowered_output_has_inherited_and_extra_fields() {
     let field_names: Vec<&str> = cart.fields.iter().map(|f| f.name.as_str()).collect();
 
     // Every field of std-modal's `ModalRecord`; the inherited set tracks the live atom.
-    for inherited in [
+    let inherited_fields = [
         "id",
         "name",
         "description",
@@ -598,8 +598,14 @@ fn cart_extends_lowered_output_has_inherited_and_extra_fields() {
         "askQueue",
         "sceneOverrides",
         "sceneHidden",
+        "viewOpen",
+        "viewRow",
+        "viewBusy",
+        "viewMode",
+        "viewOverrides",
         "createdAt",
-    ] {
+    ];
+    for inherited in inherited_fields {
         assert!(
             field_names.contains(&inherited),
             "inherited field `{}` missing from merged CartItem; got {:?}",
@@ -608,7 +614,8 @@ fn cart_extends_lowered_output_has_inherited_and_extra_fields() {
         );
     }
     // The 2 extra fields the molecule appended.
-    for extra in ["pendingId", "lineItemCount"] {
+    let extra_fields = ["pendingId", "lineItemCount"];
+    for extra in extra_fields {
         assert!(
             field_names.contains(&extra),
             "extra field `{}` missing from merged CartItem; got {:?}",
@@ -617,14 +624,11 @@ fn cart_extends_lowered_output_has_inherited_and_extra_fields() {
         );
     }
 
-    // Total field count == 15 inherited + 2 extras (no collisions in this
-    // fixture, so no dedup happens).
+    // Nothing beyond the inherited fields and the extras, and nothing twice.
     assert_eq!(
         cart.fields.len(),
-        17,
-        "CartItem must have exactly 17 fields (15 inherited + 2 extras), got {}: {:?}",
-        cart.fields.len(),
-        field_names
+        inherited_fields.len() + extra_fields.len(),
+        "CartItem must have exactly the inherited fields and the extras, got {field_names:?}"
     );
 
     // The page path override `/cart/extends` must also have applied,
