@@ -63,7 +63,7 @@ use orbital_core_base::schema::instantiate::rename_relation_targets_in_fields;
 use orbital::{
     derive_materialized_id, effective_page_remap,
     materialized_primary_entity, materialized_trait_subs, only_closure,
-    trait_refs_unmemoized,
+    reads_any, trait_refs_unmemoized,
     resolve_orbital_reference, ConsumerScope, OrbitalRefSinks, SiblingImportInfo,
 };
 pub use orbital::{OrbitalRefDiagnostic, UsesConfigSite};
@@ -3590,9 +3590,34 @@ fn inline_orbital(
                         bound: ctx.reference_entities.as_ref().filter(|(from, _)| *from == alias).map(|(_, bound)| bound),
                         entity_ids: consumer_entity_ids,
                     };
+                    // An entity expectation other traits of the source read is not owed by a reference that does not.
+                    let facts = |tr: &TraitReference| ctx.use_facts(&alias, tr);
+                    let kept = only_closure(source, std::slice::from_ref(&name), &|tr| facts(tr).map(|(_, f)| f.links.siblings.clone()).unwrap_or_default());
+                    let elsewhere: HashSet<&str> = source
+                        .expects
+                        .iter()
+                        .flatten()
+                        .filter_map(|e| match e {
+                            ExpectDeclaration::Entity { name, .. } => Some(name.as_str()),
+                            _ => None,
+                        })
+                        .filter(|entity| {
+                            let candidates = HashSet::from([entity.to_string()]);
+                            let readers: Vec<&str> = source
+                                .traits
+                                .iter()
+                                .filter_map(|tr| {
+                                    let (td, f) = facts(tr)?;
+                                    if reads_any(&td, &f.entity_slots, &candidates).is_empty() { None } else { tr.trait_name() }
+                                })
+                                .collect();
+                            !readers.is_empty() && !readers.iter().any(|r| kept.contains(*r))
+                        })
+                        .collect();
                     imported.extend(
                         ctx.get_expects_for_trait_orbital(&alias, &name, ref_id.as_deref())
                             .into_iter()
+                            .filter(|decl| !matches!(decl, ExpectDeclaration::Entity { name, .. } if elsewhere.contains(name.as_str())))
                             .filter_map(|decl| carry_obligation(decl, &renames)),
                     );
                 }

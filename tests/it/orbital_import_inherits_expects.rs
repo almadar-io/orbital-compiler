@@ -456,3 +456,53 @@ fn a_record_that_travels_with_a_redeclared_trait_points_at_the_mapped_name() {
 fn control_an_unmapped_record_keeps_its_target() {
     assert_eq!(redeclared_record_targets(""), vec!["WorkProject".to_string()]);
 }
+
+const FILM_BASE: &str = r#"{ "name": "film-base", "version": "1.0.0", "orbitals": [{
+  "name": "FilmOrbital",
+  "expects": [ { "kind": "entity", "name": "Dispatch" }, { "kind": "entity", "name": "Unread" } ],
+  "entity": { "name": "Cue", "persistence": "runtime", "fields": [ { "name": "id", "type": "string", "required": true } ] },
+  "traits": [
+    { "name": "Cues", "linkedEntity": "Cue", "stateMachine": { "states": [ { "name": "idle", "isInitial": true } ],
+      "events": [ { "key": "INIT", "name": "Init" } ],
+      "transitions": [ { "from": "idle", "to": "idle", "event": "INIT" } ] } },
+    { "name": "Reader", "linkedEntity": "Cue", "stateMachine": { "states": [ { "name": "idle", "isInitial": true } ],
+      "events": [ { "key": "INIT", "name": "Init" } ],
+      "transitions": [ { "from": "idle", "to": "idle", "event": "INIT", "effects": [ ["fetch", "Dispatch", {}] ] } ] } }
+  ] }] }"#;
+
+/// The entity expectations an orbital owes for one trait it imports from FilmOrbital.
+fn owed_for(imported: &str) -> Vec<String> {
+    let dir = tempfile::TempDir::new().expect("temp dir");
+    let host = format!(
+        r#"{{ "name": "film-host", "version": "1.0.0", "orbitals": [{{
+      "name": "Host", "uses": [ {{ "from": "./film.orb", "as": "Film" }} ],
+      "entity": {{ "name": "Page", "persistence": "runtime", "fields": [ {{ "name": "id", "type": "string", "required": true }} ] }},
+      "traits": [ {{ "ref": "Film.traits.{imported}" }} ] }}] }}"#
+    );
+    std::fs::write(dir.path().join("film.orb"), FILM_BASE).expect("write base");
+    let path = dir.path().join("host.orb");
+    std::fs::write(&path, host).expect("write host");
+    let mut schema = parse_file(&path).expect("parse");
+    inline_schema(&mut schema, &InlineConfig::default(), Some(&path)).expect("inline");
+    let mut out: Vec<String> = schema.orbitals[0]
+        .expects
+        .iter()
+        .flatten()
+        .filter_map(|e| match e {
+            orbital_core_base::schema::ExpectDeclaration::Entity { name, .. } => Some(name.clone()),
+            _ => None,
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+#[test]
+fn an_imported_trait_owes_no_entity_only_another_trait_of_its_source_reads() {
+    assert_eq!(owed_for("Cues"), vec!["Unread".to_string()]);
+}
+
+#[test]
+fn control_an_imported_trait_owes_the_entity_it_reads() {
+    assert_eq!(owed_for("Reader"), vec!["Dispatch".to_string(), "Unread".to_string()]);
+}

@@ -2597,7 +2597,7 @@ fn rewrite_entity_fields_in_entity(
 /// source definition carries (with that definition's relation targets), and each
 /// entity slot of its guards, effects, ticks, listens and config defaults.
 /// Sorted, so callers see one order.
-fn reads_any(td: &TraitDefinition, slots: &HashSet<String>, candidates: &HashSet<String>) -> Vec<String> {
+pub(super) fn reads_any(td: &TraitDefinition, slots: &HashSet<String>, candidates: &HashSet<String>) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
     let mut sink: Vec<(String, String)> = Vec::new();
     if let Some(src) = &td.source_entity_definition {
