@@ -410,3 +410,49 @@ fn control_an_unmapped_obligation_is_still_carried_lax_or_strict() {
         assert!(carried.contains(&("WorkProject".to_string(), strict)), "{carried:?}");
     }
 }
+
+/// The relation targets of the record `Scratch` that travelled with the redeclared trait.
+fn redeclared_record_targets(entities: &str) -> Vec<String> {
+    let dir = tempfile::TempDir::new().expect("temp dir");
+    let base = PICKER_BASE.replace(r#""linkedEntity": "Draft""#, r#""linkedEntity": "Scratch""#).replace(
+        r#""traits": [{"#,
+        r#""auxiliaryEntities": [ { "name": "Scratch", "persistence": "runtime", "fields": [
+          { "name": "id", "type": "string", "required": true },
+          { "name": "project", "type": "relation", "relation": { "entity": "WorkProject", "cardinality": "one" } } ] } ],
+        "traits": [{"#,
+    );
+    let bound = format!(
+        r#"{{ "name": "picker-bound", "version": "1.0.0", "orbitals": [{{
+      "name": "BoundOrbital", "uses": [ {{ "from": "./base.orb", "as": "Base" }} ], {PICKER_EXPECTS}
+      "entity": "Base.orbitals.PickerOrbital.entity", "traits": [ {{ "ref": "Base.traits.Picker" }} ],
+      "reference": {{ "ref": "Base.orbitals.PickerOrbital"{entities} }} }}] }}"#
+    );
+    let host = r#"{ "name": "picker-host", "version": "1.0.0", "orbitals": [{
+      "name": "Host", "uses": [ { "from": "./bound.orb", "as": "Bound" } ],
+      "entity": { "name": "Project", "persistence": "persistent", "fields": [ { "name": "id", "type": "string", "required": true } ] },
+      "traits": [ { "ref": "Bound.traits.Picker" } ] }] }"#;
+    std::fs::write(dir.path().join("base.orb"), base).expect("write base");
+    std::fs::write(dir.path().join("bound.orb"), bound).expect("write bound");
+    let path = dir.path().join("host.orb");
+    std::fs::write(&path, host).expect("write host");
+    let mut schema = parse_file(&path).expect("parse");
+    inline_schema(&mut schema, &InlineConfig::default(), Some(&path)).expect("inline");
+    schema.orbitals[0]
+        .entity_refs()
+        .filter_map(|e| match e {
+            orbital_core_base::schema::EntityRef::Inline(def) if def.name == "Scratch" => Some(def),
+            _ => None,
+        })
+        .flat_map(|def| def.fields.iter().filter_map(|f| f.relation.as_ref().map(|rel| rel.entity.to_string())))
+        .collect()
+}
+
+#[test]
+fn a_record_that_travels_with_a_redeclared_trait_points_at_the_mapped_name() {
+    assert_eq!(redeclared_record_targets(PICKER_BINDING), vec!["Project".to_string()]);
+}
+
+#[test]
+fn control_an_unmapped_record_keeps_its_target() {
+    assert_eq!(redeclared_record_targets(""), vec!["WorkProject".to_string()]);
+}

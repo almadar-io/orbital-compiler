@@ -3339,6 +3339,12 @@ fn inline_orbital(
                 }
             }
         }
+        if let Some((alias, bound)) = &ctx.reference_entities {
+            let rebinds = alias_rebinds.entry(alias.clone()).or_default();
+            for (from, to) in bound {
+                rebinds.entry(from.clone()).or_insert_with(|| to.clone());
+            }
+        }
         for (alias, subs) in &alias_rebinds {
             let renames = alias_type_renames.entry(alias.clone()).or_default();
             for (from, to) in subs {
