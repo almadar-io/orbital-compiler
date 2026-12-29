@@ -1567,17 +1567,17 @@ mod array_into_record_tests {
         assert!(sprite_layer_frame("@payload.data", "object").is_empty());
     }
 
-    /// `skeleton` accepts `string | object`: a string fills it, a number or a collection does not.
+    /// `status` accepts `string | object`: a string fills it, a number or a collection does not.
     #[test]
     fn a_string_into_a_prop_that_also_takes_a_string_is_no_record_mismatch() {
-        assert!(mismatches("theme-toggle", "skeleton", "@payload.data", "string").is_empty());
+        assert!(mismatches("page-header", "status", "@payload.data", "string").is_empty());
         assert_eq!(
-            mismatches("theme-toggle", "skeleton", "@payload.data", "number").len(),
+            mismatches("page-header", "status", "@payload.data", "number").len(),
             1,
-            "control: a number is not a type `skeleton` admits"
+            "control: a number is not a type `status` admits"
         );
         assert_eq!(
-            mismatches("theme-toggle", "skeleton", "@payload.data", "[object]").len(),
+            mismatches("page-header", "status", "@payload.data", "[object]").len(),
             1
         );
     }
