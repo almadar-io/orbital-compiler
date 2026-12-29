@@ -31,8 +31,6 @@ pub mod validate;
 pub mod validation;
 
 // program — program-level facts and files derived from the whole schema
-#[path = "program/await_render.rs"]
-pub mod await_render;
 #[path = "program/cross_file_ids.rs"]
 pub mod cross_file_ids;
 #[path = "program/embed_graph.rs"]

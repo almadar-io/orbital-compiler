@@ -5407,7 +5407,6 @@ mod tests {
                     SExpression::String(("ModalRecord".to_string()).into()),
                 ].into())]),
                 ensures: None,
-                await_render: None,
             });
 
         let linked = "CartItem".to_string();
@@ -6868,7 +6867,6 @@ mod tests {
                         guard: None,
                         effects: None,
                         ensures: None,
-                        await_render: None,
                     },
                     TransitionDefinition {
                         event_id: Some("evt_close".to_string()),
@@ -6878,7 +6876,6 @@ mod tests {
                         guard: None,
                         effects: None,
                         ensures: None,
-                        await_render: None,
                     },
                 ],
             }.into(),
@@ -7127,7 +7124,6 @@ mod tests {
                         SExpression::String(("OPEN".to_string()).into()),
                     ].into())]),
                     ensures: None,
-                    await_render: None,
                 }],
             }.into(),
             ticks: None,
@@ -7396,7 +7392,6 @@ mod tests {
                         guard: None,
                         effects: Some(vec![SExpression::Array(vec![s("fetch"), s("Source")].into())]),
                         ensures: None,
-                        await_render: None,
                     },
                     TransitionDefinition {
                         event_id: None,
@@ -7411,7 +7406,6 @@ mod tests {
                             s("@payload.data"),
                         ].into())]),
                         ensures: None,
-                        await_render: None,
                     },
                 ],
             }.into(),
@@ -10917,7 +10911,6 @@ mod tests {
                     ].into()),
                 ]),
                 ensures: None,
-                await_render: None,
             });
 
         let facts = trait_facts::TraitFacts::build(&trait_def);

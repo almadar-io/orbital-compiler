@@ -2286,7 +2286,6 @@ mod entity_id_reader_tests {
                         vec![s("render-ui"), s("main"), s(&format!("@config.{knob}"))].into(),
                     )]),
                     ensures: None,
-                    await_render: None,
                 }],
             }
             .into(),
@@ -2471,7 +2470,6 @@ mod entity_id_reader_tests {
                         .into(),
                     )]),
                     ensures: None,
-                    await_render: None,
                 }],
             }
             .into(),

@@ -881,7 +881,6 @@ mod tests {
             guard: None,
             effects: effects_json.map(|json| vec![from_json_str(json).unwrap()]),
             ensures: None,
-            await_render: None,
         }
     }
 

@@ -44,9 +44,6 @@ pub enum ResolveError {
     #[error("Failed to resolve type: {0}")]
     NoShape(#[from] orbital_core_base::ir::types::ShapeError),
 
-    #[error("Failed to predict awaiting renders: {0}")]
-    AwaitRender(#[from] super::await_render::AwaitRenderError),
-
     #[error("Failed to instantiate a bound trait: {0}")]
     Instantiate(#[from] orbital_core_base::schema::instantiate::InstantiateError),
 
@@ -80,18 +77,7 @@ impl From<LowerError> for ResolveError {
 pub fn resolve_to_oir(schema: &OrbitalSchema) -> Result<OirModule, ResolveError> {
     refuse_conflicting_aliases(schema)?;
     let mut resolver = Resolver::new(schema);
-    let mut module = resolver.resolve()?;
-    let predictions = super::await_render::predict_await_renders(schema)?;
-    if !predictions.is_empty() {
-        for oir_trait in &mut module.traits {
-            for (idx, transition) in oir_trait.transitions.iter_mut().enumerate() {
-                if let Some(renders) = predictions.get(&(oir_trait.name.clone(), idx)) {
-                    transition.await_render = renders.clone();
-                }
-            }
-        }
-    }
-    Ok(module)
+    Ok(resolver.resolve()?)
 }
 
 /// Lower a standalone expression through the one canonical lowering
@@ -913,7 +899,6 @@ impl<'a> Resolver<'a> {
             event: trans.event.clone(),
             guard: None,
             effects: vec![],
-            await_render: vec![],
         };
 
         // Resolve guard

@@ -581,11 +581,10 @@ pub fn write_lazy(
     Ok(())
 }
 
-/// The resolved program as a key-sorted JSON tree with the awaiting-server skeleton predictions attached (resolve output
-/// only, never persisted): `HashMap` iteration varies run to run, so the keys are sorted before the tree is printed.
+/// The resolved program as a key-sorted JSON tree: `HashMap` iteration varies run to run, so the keys are sorted before the
+/// tree is printed.
 pub fn resolved_tree(resolved: &OrbitalSchema) -> Result<serde_json::Value, String> {
-    let mut tree = serde_json::to_value(resolved).map_err(|e| format!("Failed to serialize resolved schema: {e}"))?;
-    super::await_render::attach_await_renders(resolved, &mut tree).map_err(|e| e.to_string())?;
+    let tree = serde_json::to_value(resolved).map_err(|e| format!("Failed to serialize resolved schema: {e}"))?;
     Ok(orbital_core_eval::util::into_canonical_json(tree))
 }
 
@@ -597,9 +596,7 @@ pub fn resolved_json(resolved: &OrbitalSchema) -> Result<String, String> {
 
 /// The resolved program as a key-sorted core value, built straight from the schema with no JSON tree between.
 pub fn resolved_value(resolved: &OrbitalSchema) -> Result<orbital_core_base::value::Value, String> {
-    let mut value = orbital_core_base::value_serialize::to_canonical_value(resolved).map_err(|e| format!("Failed to serialize resolved schema: {e}"))?;
-    super::await_render::attach_await_renders(resolved, &mut value).map_err(|e| e.to_string())?;
-    Ok(value)
+    orbital_core_base::value_serialize::to_canonical_value(resolved).map_err(|e| format!("Failed to serialize resolved schema: {e}"))
 }
 
 /// A compiled program as the bundle downstream tools parse (`resolved.orb` beside a compile's output): its keys sorted and
