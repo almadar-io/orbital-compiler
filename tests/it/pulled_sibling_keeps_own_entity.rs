@@ -191,6 +191,41 @@ fn pulled_composed_sibling_preserves_nested_source_entity() {
     );
 }
 
+#[test]
+fn pulled_composed_sibling_rebound_by_its_atom_names_the_atom_binding_as_source() {
+    let mut atom: serde_json::Value = from_json_str(ATOM).expect("atom");
+    atom["orbitals"][0]["uses"] =
+        serde_json::json!([{ "from": "./messages.orb", "as": "Messages" }]);
+    atom["orbitals"][0]["auxiliaryEntities"].as_array_mut().unwrap().push(serde_json::json!(
+        { "name": "TicketNote", "persistence": "persistent", "fields": [{ "name": "id", "type": "string" }, { "name": "content", "type": "string" }] }
+    ));
+    atom["orbitals"][0]["traits"][1] = serde_json::json!(
+        { "ref": "Messages.traits.MessageView", "name": "TicketCorrespondence", "linkedEntity": "TicketNote" }
+    );
+    let messages = serde_json::json!({
+        "name": "messages", "orbitals": [{
+            "name": "MessageOrbital",
+            "entity": { "name": "TicketMessage", "persistence": "persistent", "fields": [{ "name": "id", "type": "string" }, { "name": "content", "type": "string" }] },
+            "traits": [{ "name": "MessageView", "linkedEntity": "TicketMessage", "stateMachine": {
+                "states": [{ "name": "idle", "isInitial": true }], "events": [{ "key": "INIT" }],
+                "transitions": [{ "from": "idle", "to": "idle", "event": "INIT", "effects": [["fetch", "TicketMessage", { "emit": { "success": "INIT" } }]] }]
+            }}], "pages": []
+        }]
+    });
+    let schema = inline_consumer(
+        &atom.to_string(),
+        &[("messages.orb", &messages.to_string())],
+    );
+    let source = schema.orbitals[0].traits.iter().find_map(|entry| match entry {
+        TraitReference::Inline(def) if def.name == "TicketCorrespondence" => def
+            .source_entity_definition
+            .as_ref()
+            .map(|entity| entity.name.as_str()),
+        _ => None,
+    });
+    assert_eq!(source, Some("TicketNote"));
+}
+
 fn atom_with_action(field_type: &str, event: &str, source: &str) -> String {
     let mut atom: serde_json::Value = from_json_str(ATOM).expect("atom");
     atom["orbitals"][0]["traits"][1]["config"] = serde_json::json!({

@@ -1849,10 +1849,15 @@ pub(crate) fn inline_traits(
                 (Some(own), Some(from)) if own != from => None,
                 _ => linked_entity.clone(),
             };
-            let source_entity = sibling_def.source_entity_definition.clone().or_else(|| {
-                ctx.get_bound_entity_for_trait_orbital(&alias, &sibling_name, None)
-                    .map(Arc::new)
-            });
+            // The atom's own `->` wins over the entity a nested import carried in.
+            let source_entity = ctx
+                .get_declared_binding_for_trait_orbital(&alias, &sibling_name, None)
+                .map(Arc::new)
+                .or_else(|| sibling_def.source_entity_definition.clone())
+                .or_else(|| {
+                    ctx.get_bound_entity_for_trait_orbital(&alias, &sibling_name, None)
+                        .map(Arc::new)
+                });
             let outcome = apply_overrides_to_trait(
                 &mut sibling_def,
                 &Overrides {

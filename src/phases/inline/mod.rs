@@ -3581,6 +3581,8 @@ fn inline_orbital(
                         fields: fields_plain.as_ref(),
                         held: &held,
                         deferred: &deferred,
+                        bound: ctx.reference_entities.as_ref().filter(|(from, _)| *from == alias).map(|(_, bound)| bound),
+                        entity_ids: consumer_entity_ids,
                     };
                     imported.extend(
                         ctx.get_expects_for_trait_orbital(&alias, &name, ref_id.as_deref())
@@ -4483,6 +4485,9 @@ struct ObligationRenames<'a> {
     held: &'a HashSet<String>,
     /// The entities the importing orbital itself expects without a spec obligation: it defers them to its composer.
     deferred: &'a HashSet<String>,
+    /// The orbital reference's `entities {}` bindings, when the trait comes from the same import.
+    bound: Option<&'a orbital_core_base::collections::IndexMap<String, String>>,
+    entity_ids: &'a orbital_core_base::collections::IndexMap<String, String>,
 }
 
 /// An imported trait's obligations travel with it, under the reference's renames (G-ORB-378). An obligation about
@@ -4511,7 +4516,7 @@ fn carry_obligation(decl: ExpectDeclaration, r: &ObligationRenames<'_>) -> Optio
             Some(t)
         }
     };
-    Some(match decl {
+    let mut carried = match decl {
         ExpectDeclaration::State { trait_name, state, mut holds, strict } => {
             let trait_name = rename_trait(trait_name)?;
             holds.iter_mut().for_each(fields);
@@ -4583,7 +4588,21 @@ fn carry_obligation(decl: ExpectDeclaration, r: &ObligationRenames<'_>) -> Optio
             ExpectDeclaration::Identity { name: Some(name), shape, strict }
         }
         other => other,
-    })
+    };
+    if let Some(bound) = r.bound {
+        if let ExpectDeclaration::Entity { name, shape, strict, .. }
+        | ExpectDeclaration::Identity { name: Some(name), shape, strict } = &mut carried
+        {
+            if let Some(fields) = shape {
+                rename_relation_targets_in_fields(fields, bound, r.entity_ids);
+            }
+            if let Some(to) = bound.get(name.as_str()).filter(|_| r.entity_to != Some(name.as_str())) {
+                *name = to.clone();
+                *strict &= !r.deferred.contains(to.as_str());
+            }
+        }
+    }
+    Some(carried)
 }
 
 /// The entities the orbital itself expects without a spec obligation: it defers them to its composer, so an obligation

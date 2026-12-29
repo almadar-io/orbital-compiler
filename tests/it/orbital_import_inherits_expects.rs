@@ -365,3 +365,48 @@ fn a_composed_trait_keeps_the_entity_binding_of_the_orbital_it_comes_from() {
     assert_eq!(picker_fetches("[]", PICKER_BINDING, PICKER_STORE, ""), bound, "target declared beside, not expected");
     assert_eq!(picker_fetches("[]", "", "", PICKER_EXPECTS), vec!["WorkProject", "WorkProject"], "control: no binding");
 }
+
+/// The entity expectations of an orbital that reference-imports PickerOrbital and redeclares one of its traits.
+fn redeclared_expects(entities: &str, strict: bool) -> Vec<(String, bool)> {
+    let dir = tempfile::TempDir::new().expect("temp dir");
+    let base = if strict {
+        PICKER_BASE.replace(r#""name": "WorkProject" } ]"#, r#""name": "WorkProject", "strict": true } ]"#)
+    } else {
+        PICKER_BASE.to_string()
+    };
+    let bound = format!(
+        r#"{{ "name": "picker-bound", "version": "1.0.0", "orbitals": [{{
+      "name": "BoundOrbital", "uses": [ {{ "from": "./base.orb", "as": "Base" }} ], {PICKER_EXPECTS}
+      "entity": "Base.orbitals.PickerOrbital.entity", "traits": [ {{ "ref": "Base.traits.Picker" }} ],
+      "reference": {{ "ref": "Base.orbitals.PickerOrbital"{entities} }} }}] }}"#
+    );
+    std::fs::write(dir.path().join("base.orb"), base).expect("write base");
+    let path = dir.path().join("bound.orb");
+    std::fs::write(&path, bound).expect("write bound");
+    let mut schema = parse_file(&path).expect("parse");
+    inline_schema(&mut schema, &InlineConfig::default(), Some(&path)).expect("inline");
+    let mut out: Vec<(String, bool)> = schema.orbitals[0]
+        .expects
+        .iter()
+        .flatten()
+        .filter_map(|e| match e {
+            orbital_core_base::schema::ExpectDeclaration::Entity { name, strict, .. } => Some((name.clone(), *strict)),
+            _ => None,
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+#[test]
+fn a_redeclared_trait_carries_its_obligation_under_the_mapped_name_once() {
+    assert_eq!(redeclared_expects(PICKER_BINDING, false), vec![("Project".to_string(), false)]);
+}
+
+#[test]
+fn control_an_unmapped_obligation_is_still_carried_lax_or_strict() {
+    for strict in [false, true] {
+        let carried = redeclared_expects("", strict);
+        assert!(carried.contains(&("WorkProject".to_string(), strict)), "{carried:?}");
+    }
+}

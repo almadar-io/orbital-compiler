@@ -598,6 +598,17 @@ impl InlineContext {
         trait_name: &str,
         trait_ref_id: Option<&str>,
     ) -> Option<EntityDefinition> {
+        self.get_declared_binding_for_trait_orbital(alias, trait_name, trait_ref_id)
+            .or_else(|| self.get_entity_for_trait_orbital(alias, trait_name, trait_ref_id))
+    }
+
+    /// The entity the trait's own `->` binding names in its atom; `None` without one.
+    pub(crate) fn get_declared_binding_for_trait_orbital(
+        &self,
+        alias: &str,
+        trait_name: &str,
+        trait_ref_id: Option<&str>,
+    ) -> Option<EntityDefinition> {
         let entry = self.aliases.get(alias)?;
         let (orbital, matched) = Self::find_orbital_for_trait(entry, trait_name, trait_ref_id)?;
         let linked = orbital_core_eval::link::linked(matched);
@@ -605,16 +616,11 @@ impl InlineContext {
             TraitReference::Inline(_) | TraitReference::Bound { .. } => linked.as_ref().and_then(|def| def.linked_entity.as_deref()),
             TraitReference::Reference { binding, .. } => binding.linked_entity.as_deref(),
         };
-        if let Some(name) = bound {
-            for entity in orbital.entity_refs() {
-                if let EntityRef::Inline(e) = entity {
-                    if e.name == name {
-                        return Some(e.clone());
-                    }
-                }
-            }
-        }
-        self.get_entity_for_trait_orbital(alias, trait_name, trait_ref_id)
+        let name = bound?;
+        orbital.entity_refs().find_map(|entity| match entity {
+            EntityRef::Inline(e) if e.name == name => Some(e.clone()),
+            _ => None,
+        })
     }
 
     /// §B4-R5: the declared `config {}` of the orbital that OWNS an imported
