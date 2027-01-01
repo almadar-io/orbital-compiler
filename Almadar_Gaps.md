@@ -17,7 +17,13 @@ Every open gap this repo owns lives here. This file is the source of truth; the 
   Evidence: observed.
   Validate-preventable: yes (`orb validate` rule).
 
-Next code: `G-ORBITAL-COMPILER-053`
+Next code: `G-ORBITAL-COMPILER-054`
+
+- **G-ORBITAL-COMPILER-053** [mechanical] — `orb validate` does not check the props of a render node built inside a `let` binding. Seen 2027-01-01: with a pattern registry that did not yet list `onShapeHover` for `math-canvas`, `std-learn-train-loop` (the node written inline in `render-ui`) failed with 32× `ORB_RUI_INVALID_PROP`, while `std-learn-belief` (the same prop on a `math-canvas` bound as `(chartNode { ... })` in a `let`) passed 0/0 in the same run. Owner: orbital-compiler render-ui prop check. Reproduce: put an unknown prop on a pattern node inside a `let` binding whose value is rendered, validate. Prevention rung: (2), extend the existing pattern-prop rule to walk let-bound node values.
+  Pillar: none. Severity: medium.
+  Root cause: one-off.
+  Evidence: observed.
+  Validate-preventable: yes (`orb validate` rule).
 
 - **G-ORBITAL-COMPILER-052** [mechanical] — `orb validate` silently passes an arm that reads a payload field of another event's contract when the arm's event name comes from config. Owner: orbital-compiler. Found in `ui-search-input`: its `SEARCH` arm read `?value`, a field of the `@config.onSearch` contract, while the emit that raises `SEARCH` carries `searchTerm` (the atom is fixed in almadar-std 53e3b4961; the check is not). Prevention rung: (2) `orb validate`: an arm's payload reads are checked against the contract of the event the config value names.
   Pillar: none. Severity: medium.
