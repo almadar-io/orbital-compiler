@@ -814,6 +814,7 @@ impl ExternalOrbitalLoader {
         if let Some(canonical) = self.canonical_paths.get(path) {
             return canonical.clone();
         }
+        self.config.reads.note_links(path);
         let canonical = canonical_key(path);
         self.canonical_paths
             .insert(path.to_path_buf(), canonical.clone());

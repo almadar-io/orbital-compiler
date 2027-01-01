@@ -236,11 +236,14 @@ fn load_catalogs(
     path: &Path,
     name: &str,
     declared: &[String],
+    reads: &orbital_core_base::read_set::ReadRecorder,
 ) -> std::collections::BTreeMap<String, Result<Option<serde_json::Value>, String>> {
     let dir = path.parent().unwrap_or(Path::new(".")).join("locales");
+    reads.note(&dir);
     let mut locales: std::collections::BTreeSet<String> = declared.iter().cloned().collect();
     if let Ok(entries) = std::fs::read_dir(&dir) {
         for entry in entries.flatten() {
+            reads.note(&entry.path().join(format!("{name}.json")));
             if entry.path().join(format!("{name}.json")).is_file() {
                 locales.insert(entry.file_name().to_string_lossy().into_owned());
             }
@@ -250,6 +253,7 @@ fn load_catalogs(
         .into_iter()
         .map(|locale| {
             let file = dir.join(&locale).join(format!("{name}.json"));
+            reads.note(&file);
             let parsed = if file.is_file() {
                 std::fs::read_to_string(&file)
                     .map_err(|e| e.to_string())
@@ -319,7 +323,7 @@ fn used_secret_findings(session: &InlineSession) -> Vec<Finding> {
 }
 
 /// The `ORB_I18N_*` rules over a program's own `i18n/t` calls and its catalogs.
-fn catalog_findings(schema: &OrbitalSchema, path: &Path) -> Vec<Finding> {
+fn catalog_findings(schema: &OrbitalSchema, path: &Path, reads: &orbital_core_base::read_set::ReadRecorder) -> Vec<Finding> {
     use orbital_core_base::messages::{check_catalogs, CatalogIssue};
     let declared: Vec<String> = schema.locales.iter().flatten().map(ToString::to_string).collect();
     let mut catalogs = std::collections::BTreeMap::new();
@@ -339,7 +343,7 @@ fn catalog_findings(schema: &OrbitalSchema, path: &Path) -> Vec<Finding> {
             catalogs.insert(locale.clone(), own);
         }
     }
-    for (locale, loaded) in load_catalogs(path, &schema.name, &declared) {
+    for (locale, loaded) in load_catalogs(path, &schema.name, &declared, reads) {
         if carried.is_some() && declared.contains(&locale) {
             continue;
         }
@@ -364,7 +368,7 @@ fn catalog_findings(schema: &OrbitalSchema, path: &Path) -> Vec<Finding> {
 /// The `ORB_I18N_*` findings alone for one lowered program, checked against the catalogs beside `path`, as
 /// [`validate_parsed`] reports them: no inline and no validator runs.
 pub fn catalog_report(schema: &OrbitalSchema, path: &Path) -> Report {
-    Report { errors: catalog_findings(schema, path), ..Report::default() }
+    Report { errors: catalog_findings(schema, path, &Default::default()), ..Report::default() }
 }
 
 struct Core {
@@ -581,8 +585,9 @@ fn core_parts(
     let (mut errors, mut warnings): (Vec<Finding>, Vec<Finding>) = (Vec::new(), Vec::new());
     errors.extend(own_secret_findings(&schema));
     if let Some(resources) = resources_beside {
-        errors.extend(catalog_findings(&schema, resources));
+        errors.extend(catalog_findings(&schema, resources, &options.inline.loader_config.reads));
         if let Some(public) = &schema.public_dir {
+            options.inline.loader_config.reads.note(&resources.parent().unwrap_or(Path::new(".")).join(AsRef::<str>::as_ref(public)));
             if let Err(message) = crate::phases::public::resolve_public_dir(resources, public) {
                 errors.push(Finding::new("ORB_PUBLIC_DIR_INVALID".to_string(), "publicDir".to_string(), message, None));
             }
@@ -1109,7 +1114,7 @@ mod tests {
 
     fn catalog_codes(schema: &OrbitalSchema) -> Vec<String> {
         let nowhere = std::env::temp_dir().join("orb-catalog-probe-nowhere").join("program.orb");
-        catalog_findings(schema, &nowhere).into_iter().map(|f| f.code).collect()
+        catalog_findings(schema, &nowhere, &Default::default()).into_iter().map(|f| f.code).collect()
     }
 
     #[test]
