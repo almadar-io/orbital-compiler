@@ -49,10 +49,9 @@ pub fn record_declared_shapes(schema: &mut OrbitalSchema) -> Result<(), crate::p
         }
         // Each trait's shapes depend only on the linked trait, the program's contract version and the orbital's
         // alias table, so the traits are shaped on worker threads; a trait shared by several uses is shaped once per thread.
-        let shape_chunk = |chunk: &[(usize, usize, Arc<Aliases>)]| -> Result<Vec<TraitShapes>, ShapeError> {
-            let mut computed: HashMap<usize, Vec<ShapedTrait>> = HashMap::new();
+        let shape_part = |computed: &mut HashMap<usize, Vec<ShapedTrait>>, part: &[(usize, usize, Arc<Aliases>)]| -> Result<Vec<TraitShapes>, ShapeError> {
             let mut recorded = Vec::new();
-            for (i, j, aliases) in chunk {
+            for (i, j, aliases) in part {
                 let (i, j) = (*i, *j);
                 let Some(trait_def) = orbital_core_eval::link::linked(&view.orbitals[i].traits[j]) else {
                     continue;
@@ -76,21 +75,11 @@ pub fn record_declared_shapes(schema: &mut OrbitalSchema) -> Result<(), crate::p
             }
             Ok(recorded)
         };
-        let workers = std::thread::available_parallelism().map_or(1, |n| n.get());
-        if workers < 2 || work.len() < 256 {
-            shape_chunk(&work)?
-        } else {
-            let size = work.len().div_ceil(workers);
-            let parts: Vec<Result<Vec<TraitShapes>, ShapeError>> = std::thread::scope(|scope| {
-                let handles: Vec<_> = work.chunks(size).map(|chunk| scope.spawn(move || shape_chunk(chunk))).collect();
-                handles.into_iter().map(|h| h.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic))).collect()
-            });
-            let mut recorded = Vec::new();
-            for part in parts {
-                recorded.extend(part?);
-            }
-            recorded
+        let mut recorded = Vec::new();
+        for part in crate::phases::workers::on_workers(&work, 16, HashMap::new, shape_part) {
+            recorded.extend(part?);
         }
+        recorded
     };
     for shapes in recorded {
         orbital_core_eval::link::edit_linked(&mut schema.orbitals[shapes.orbital].traits[shapes.trait_at], |target| {

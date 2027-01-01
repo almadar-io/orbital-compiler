@@ -19,10 +19,7 @@ pub enum SExprContext {
 pub fn validate_all_sexprs(schema: &OrbitalSchema, ctx: &mut ValidationContext) {
     // Validate in orbital inline traits
     // Note: Traits are now only defined inline within orbitals, not at schema level.
-    for (trait_def, path) in super::super::inline_traits(schema) {
-        let result = validate_trait_sexprs(&trait_def, &path);
-        ctx.merge(result);
-    }
+    super::super::each_trait(schema, ctx, |_, _, _, trait_def, path| validate_trait_sexprs(trait_def, path));
 
     // Entity-field `= default` and `derived` expressions are SExpressions too,
     // but were not covered by the trait walk above. Validate them uniformly so a

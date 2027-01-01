@@ -45,25 +45,9 @@ pub(crate) use orbital_core_eval::type_scope::trait_scopes::{
 pub fn validate_all_effects(schema: &OrbitalSchema, ctx: &mut ValidationContext) {
     // Validate effects in orbital inline traits
     // Note: Traits are now only defined inline within orbitals, not at schema level.
-    let guaranteed = GuaranteedPayloads::new();
-    let declared = orbital_core_eval::type_scope::declared_types::DeclaredTypes::new(schema);
-    for (oi, orbital) in schema.orbitals.iter().enumerate() {
-        for (ti, trait_ref) in orbital.traits.iter().enumerate() {
-            let Some(trait_def) = orbital_core_eval::link::linked(trait_ref) else {
-                continue;
-            };
-            let result = validate_trait_effects(
-                schema,
-                &orbital.name,
-                &trait_def,
-                &super::trait_path(oi, &orbital.name, ti, trait_ref),
-                &ctx.entity_definitions,
-                &guaranteed,
-                &declared,
-            );
-            ctx.merge(result);
-        }
-    }
+    super::each_trait(schema, ctx, |ctx, declared, orbital, trait_def, path| {
+        validate_trait_effects(schema, &orbital.name, trait_def, path, &ctx.entity_definitions, &ctx.guaranteed, declared)
+    });
     ctx.merge(validate_browser_calls(schema));
     ctx.merge(validate_dispatch_residence(schema, &ctx.entity_definitions));
 }

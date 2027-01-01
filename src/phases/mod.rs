@@ -29,6 +29,7 @@ pub mod resolve;
 pub mod sexpr_json;
 pub mod validate;
 pub mod validation;
+pub(crate) mod workers;
 
 // program — program-level facts and files derived from the whole schema
 #[path = "program/cross_file_ids.rs"]

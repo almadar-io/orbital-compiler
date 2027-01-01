@@ -154,6 +154,8 @@ pub struct ValidationContext {
     /// contracts), loaded from services-registry.json for call-service
     /// validation — one struct so the two can never drift.
     pub service_registry: crate::embedded::ServiceRegistryData,
+    /// The payload fields every producer of an event sets, worked out once for the program this context checks.
+    pub guaranteed: orbital_core_eval::type_scope::trait_scopes::GuaranteedPayloads,
 }
 
 impl ValidationContext {
@@ -235,6 +237,36 @@ pub fn inline_traits(
             TraitReference::Reference { .. } => None,
         })
     })
+}
+
+/// `check` for every trait of the program, in program order, on every core for a large one: what one trait answers
+/// depends on no other trait's answer.
+pub(crate) fn each_trait(
+    schema: &OrbitalSchema,
+    ctx: &mut ValidationContext,
+    check: impl Fn(&ValidationContext, &orbital_core_eval::type_scope::declared_types::DeclaredTypes<'_>, &orbital_core_base::schema::Orbital, &orbital_core_base::schema::TraitDefinition, &str) -> ValidationResult + Sync,
+) {
+    let work: Vec<(usize, usize)> = schema.orbitals.iter().enumerate().flat_map(|(oi, orbital)| (0..orbital.traits.len()).map(move |ti| (oi, ti))).collect();
+    let shared: &ValidationContext = ctx;
+    let answers = crate::phases::workers::on_workers(
+        &work,
+        4,
+        || orbital_core_eval::type_scope::declared_types::DeclaredTypes::new(schema),
+        |declared, part| {
+            let mut result = ValidationResult::new();
+            for (oi, ti) in part {
+                let orbital = &schema.orbitals[*oi];
+                let trait_ref = &orbital.traits[*ti];
+                if let Some(trait_def) = orbital_core_eval::link::linked(trait_ref) {
+                    result.merge(check(shared, declared, orbital, &trait_def, &trait_path(*oi, &orbital.name, *ti, trait_ref)));
+                }
+            }
+            result
+        },
+    );
+    for answer in answers {
+        ctx.merge(answer);
+    }
 }
 
 /// Valid UI slots. Mirrors `UI_SLOTS` in `@almadar/core`
@@ -488,6 +520,40 @@ mod tests {
         assert!(is_std_trait("std/CustomTrait"));
         assert!(!is_std_trait("CustomTrait"));
         assert!(!is_std_trait("Form"));
+    }
+
+    /// Three hundred traits over the limit of one thread, every one with the same two faults: each is reported, and in
+    /// the order the program holds the traits.
+    #[test]
+    fn a_large_programs_findings_stand_in_program_order_and_none_is_missing() {
+        let traits: Vec<serde_json::Value> = (0..300)
+            .map(|n| {
+                serde_json::json!({
+                    "name": format!("T{n}"), "linkedEntity": "Row",
+                    "emits": [{ "event": "SAID", "payloadSchema": [{ "name": "text", "type": "string", "required": true }] }],
+                    "stateMachine": {
+                        "states": [{ "name": "idle", "isInitial": true }],
+                        "events": [{ "key": "GO", "name": "Go" }, { "key": "SAID", "name": "Said" }],
+                        "transitions": [{ "from": "idle", "to": "idle", "event": "GO", "effects": [["emit", "SAID", { "text": 5 }], ["no/such-operator", 1]] }],
+                    },
+                })
+            })
+            .collect();
+        let schema: OrbitalSchema = orbital_core_base::json_value::from_json_str(&serde_json::json!({
+            "name": "Large", "version": "1.0.0",
+            "orbitals": [{ "name": "Main", "entity": { "name": "Row", "persistence": "runtime", "fields": [{ "name": "id", "type": "string" }] }, "traits": traits, "pages": [] }],
+        }).to_string())
+        .unwrap();
+        let errors = validate_comprehensive_without_services(&schema).errors;
+        let of_trait = |path: &str| path.split("traits[").nth(1).and_then(|rest| rest.split([' ', ']']).next()).and_then(|n| n.parse::<usize>().ok());
+        let mut by_code: std::collections::BTreeMap<String, Vec<usize>> = Default::default();
+        for error in &errors {
+            by_code.entry(error.code.to_string()).or_default().extend(of_trait(&error.path));
+        }
+        let all: Vec<usize> = (0..300).collect();
+        let whole = by_code.values().filter(|found| { let mut once = (*found).clone(); once.dedup(); once == all }).count();
+        assert!(whole >= 2, "two faults, each reported for all 300 traits in order: {:?}", by_code.iter().map(|(code, found)| (code, found.len())).collect::<Vec<_>>());
+        assert!(by_code.values().all(|found| found.is_sorted()), "{by_code:?}");
     }
 
     #[test]

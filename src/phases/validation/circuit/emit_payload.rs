@@ -22,8 +22,7 @@ use orbital_core_base::schema::{
 
 use super::effect::{
     expr_return_incompatible_given, nested_effects,
-    scope_let_locals, BindingTypes, EntityFieldMeta, ExprReturnCtx, GuaranteedPayloads,
-    TraitScopes,
+    scope_let_locals, BindingTypes, EntityFieldMeta, ExprReturnCtx, TraitScopes,
 };
 use super::error::{ErrorCode, ValidationError};
 use super::fired_events::trait_has_dynamic_event_prop_binding;
@@ -40,172 +39,164 @@ pub fn validate_all_emit_payloads(schema: &OrbitalSchema, ctx: &mut ValidationCo
     // L2.7 prep: every event name some configuration can fire (dead means never reachable under any knob value).
     // Same walker as `collect_schema_fired_events`, without reading knob defaults.
     let all_fired_events = orbital_core_eval::type_scope::fired_events::collect_schema_offered_events(schema);
-    let guaranteed = GuaranteedPayloads::new();
-    let declared = orbital_core_eval::type_scope::declared_types::DeclaredTypes::new(schema);
+    super::each_trait(schema, ctx, |ctx, declared, orbital, trait_def, trait_path| {
+        let mut result = ValidationResult::new();
+        // Build a lookup of event -> declared payload fields for this trait.
+        // Events declared without a payload (bare `emits { EVT }`) map to an
+        // empty slice; used by the P0.8 operator-return check to detect
+        // "operator produces X but event declares no payload" warnings.
+        let emit_schemas: HashMap<&str, &[PayloadField]> = trait_def
+            .emits
+            .as_deref()
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+            .iter()
+            .map(|e| (e.event.as_str(), e.payload_schema.as_deref().map(Vec::as_slice).unwrap_or(&[])))
+            .collect();
+        // A completion route's delivery is judged by the kernel against the payload the trait's own event
+        // declares (`event_payload_schema`), so the operator's answer is checked against that same declaration.
+        let route_schemas: HashMap<&str, &[PayloadField]> = trait_def
+            .state_machine
+            .events
+            .iter()
+            .flatten()
+            .filter_map(|e| e.payload_schema.as_deref().map(|p| (e.key.as_str(), p.as_slice())))
+            .collect();
 
-    for (oi, orbital) in schema.orbitals.iter().enumerate() {
-        for (ti, trait_ref) in orbital.traits.iter().enumerate() {
-            let linked_trait = orbital_core_eval::link::linked(trait_ref);
-            let Some(trait_def) = &linked_trait else {
-                continue;
-            };
-            // Build a lookup of event -> declared payload fields for this trait.
-            // Events declared without a payload (bare `emits { EVT }`) map to an
-            // empty slice; used by the P0.8 operator-return check to detect
-            // "operator produces X but event declares no payload" warnings.
-            let emit_schemas: HashMap<&str, &[PayloadField]> = trait_def
-                .emits
-                .as_deref()
-                .map(Vec::as_slice)
-                .unwrap_or(&[])
-                .iter()
-                .map(|e| (e.event.as_str(), e.payload_schema.as_deref().map(Vec::as_slice).unwrap_or(&[])))
-                .collect();
-            // A completion route's delivery is judged by the kernel against the payload the trait's own event
-            // declares (`event_payload_schema`), so the operator's answer is checked against that same declaration.
-            let route_schemas: HashMap<&str, &[PayloadField]> = trait_def
-                .state_machine
-                .events
-                .iter()
-                .flatten()
-                .filter_map(|e| e.payload_schema.as_deref().map(|p| (e.key.as_str(), p.as_slice())))
-                .collect();
-            let trait_path = super::trait_path(oi, &orbital.name, ti, trait_ref);
+        // Backstop inputs for the operator-call return-type inference below —
+        // the SAME two maps the `(set …)` return-type check builds, so an
+        // `(emit EVT { f: (op …) })` value is type-checked identically to
+        // `(set @entity.f (op …))`. Both resolve `@entity`/`@payload` bindings
+        // inside the expression; absent entries degrade to `Json` (permissive).
+        let scopes = TraitScopes::with_declared(schema, &orbital.name, trait_def, &ctx.entity_definitions, &ctx.guaranteed, declared);
 
-            // Backstop inputs for the operator-call return-type inference below —
-            // the SAME two maps the `(set …)` return-type check builds, so an
-            // `(emit EVT { f: (op …) })` value is type-checked identically to
-            // `(set @entity.f (op …))`. Both resolve `@entity`/`@payload` bindings
-            // inside the expression; absent entries degrade to `Json` (permissive).
-            let scopes = TraitScopes::with_declared(schema, &orbital.name, trait_def, &ctx.entity_definitions, &guaranteed, &declared);
-
-            for (i, transition) in trait_def.state_machine.transitions.iter().enumerate() {
-                let payload = scopes.payload_for(&transition.event);
-                let types = scopes.types_for(schema, trait_def, &transition.event);
-                if let Some(effects) = &transition.effects {
-                    let site = EmitSite {
-                        emit_schemas: &emit_schemas,
-                        route_schemas: &route_schemas,
-                        entity: &scopes.entity_field_types,
-                        payload: &payload,
-                        schema,
-                        guard: transition.guard.as_ref(),
-                        entity_definitions: &ctx.entity_definitions,
-                        registry: &ctx.service_registry,
-                        config: trait_def.config.as_ref(),
-                    };
-                    let mut found = ValidationResult::new();
-                    for (j, effect) in effects.iter().enumerate() {
-                        let path = format!(
-                            "{}.stateMachine.transitions[{}].effects[{}]",
-                            trait_path, i, j
-                        );
-                        check_effect_tree(
-                            effect,
-                            &path,
-                            &site,
-                            Some(&types),
-                            site.guard,
-                            &mut found,
-                        );
-                    }
-                    ctx.merge(found);
-                }
-            }
-
-            if let Some(ticks) = &trait_def.ticks {
-                for (i, tick) in ticks.iter().enumerate() {
-                    let site = EmitSite {
-                        emit_schemas: &emit_schemas,
-                        route_schemas: &route_schemas,
-                        entity: &scopes.entity_field_types,
-                        payload: &scopes.payload_field_types,
-                        schema,
-                        guard: tick.guard.as_ref(),
-                        entity_definitions: &ctx.entity_definitions,
-                        registry: &ctx.service_registry,
-                        config: trait_def.config.as_ref(),
-                    };
-                    let mut found = ValidationResult::new();
-                    for (j, effect) in tick.effects.iter().enumerate() {
-                        let path = format!("{}.ticks[{}].effects[{}]", trait_path, i, j);
-                        check_effect_tree(
-                            effect,
-                            &path,
-                            &site,
-                            Some(&scopes.tick_types),
-                            site.guard,
-                            &mut found,
-                        );
-                    }
-                    ctx.merge(found);
-                }
-            }
-
-            // L2.7: declared-but-unfired emit detection (gap #2 defense).
-            // Schema-wide scope: reports only when an event declared in
-            // emits[] is never fired by ANY trait/tick across the schema.
-            // Per-trait orphans (declared on trait A, fired on sibling
-            // B in the same orbital) are a legitimate "namespace owner"
-            // pattern (e.g. std-cms's ArticleBrowse declares all
-            // Article* events for documentation; ArticleCreate /
-            // ArticleEdit / ArticleDelete actually fire them) — those
-            // skip the finding.
-            //
-            // Atom-level dynamic-event pattern: if the trait has any
-            // render-ui prop with kind in {event, event-ref, event-listen,
-            // callback} bound to a binding (e.g. `pageChangeEvent:
-            // "@config.event"`), the actual event name fired at runtime
-            // is the resolved config value, which we cannot prove
-            // statically. Treat the trait's emit declarations as
-            // "potentially fired" — pagination/search/filter atoms
-            // expose this pattern. The component reads `@config.event`
-            // and emits the consumer-supplied event name on the bus; the
-            // emits[] block is the documented payload contract.
-            let has_dynamic_event_binding = trait_has_dynamic_event_prop_binding(trait_def);
-            // External-scope emits are intentionally undirected: the trait
-            // declares the bus contract for events fired by *other* schemas
-            // (a different orbital, a future external producer, an agent
-            // outside the std registry, etc.). The trait's listens block
-            // typically self-references them so transitions can react. The
-            // declared-but-unfired check would always trip on these — that's
-            // a false positive on a deliberate documentation pattern.
-            let external_emits: std::collections::HashSet<&str> = trait_def
-                .emits
-                .as_deref()
-                .map(Vec::as_slice)
-                .unwrap_or(&[])
-                .iter()
-                .filter(|e| matches!(e.scope, Some(EventScope::External)))
-                .map(|e| e.event.as_str())
-                .collect();
-            if !emit_schemas.is_empty() && !has_dynamic_event_binding {
-                let mut unfired: Vec<&str> = emit_schemas
-                    .keys()
-                    .filter(|k| {
-                        !all_fired_events.contains_any_trait(k) && !external_emits.contains(*k)
-                    })
-                    .copied()
-                    .collect();
-                unfired.sort();
-                for unfired_event in unfired {
-                    ctx.add_error(
-                        ValidationError::error(
-                            ErrorCode::EmitDeclaredButUnfired,
-                            &trait_path,
-                            format!(
-                                "Event '{}' is declared in `emits` but no trait in the schema fires it via `(emit {})` or operator emit-config",
-                                unfired_event, unfired_event
-                            ),
-                        )
-                        .with_suggestion(
-                            "Either remove the unused declaration from `emits` or add an effect that fires the event somewhere in the schema",
-                        ),
+        for (i, transition) in trait_def.state_machine.transitions.iter().enumerate() {
+            let payload = scopes.payload_for(&transition.event);
+            let types = scopes.types_for(schema, trait_def, &transition.event);
+            if let Some(effects) = &transition.effects {
+                let site = EmitSite {
+                    emit_schemas: &emit_schemas,
+                    route_schemas: &route_schemas,
+                    entity: &scopes.entity_field_types,
+                    payload: &payload,
+                    schema,
+                    guard: transition.guard.as_ref(),
+                    entity_definitions: &ctx.entity_definitions,
+                    registry: &ctx.service_registry,
+                    config: trait_def.config.as_ref(),
+                };
+                let mut found = ValidationResult::new();
+                for (j, effect) in effects.iter().enumerate() {
+                    let path = format!(
+                        "{}.stateMachine.transitions[{}].effects[{}]",
+                        trait_path, i, j
+                    );
+                    check_effect_tree(
+                        effect,
+                        &path,
+                        &site,
+                        Some(&types),
+                        site.guard,
+                        &mut found,
                     );
                 }
+                result.merge(found);
             }
         }
-    }
+
+        if let Some(ticks) = &trait_def.ticks {
+            for (i, tick) in ticks.iter().enumerate() {
+                let site = EmitSite {
+                    emit_schemas: &emit_schemas,
+                    route_schemas: &route_schemas,
+                    entity: &scopes.entity_field_types,
+                    payload: &scopes.payload_field_types,
+                    schema,
+                    guard: tick.guard.as_ref(),
+                    entity_definitions: &ctx.entity_definitions,
+                    registry: &ctx.service_registry,
+                    config: trait_def.config.as_ref(),
+                };
+                let mut found = ValidationResult::new();
+                for (j, effect) in tick.effects.iter().enumerate() {
+                    let path = format!("{}.ticks[{}].effects[{}]", trait_path, i, j);
+                    check_effect_tree(
+                        effect,
+                        &path,
+                        &site,
+                        Some(&scopes.tick_types),
+                        site.guard,
+                        &mut found,
+                    );
+                }
+                result.merge(found);
+            }
+        }
+
+        // L2.7: declared-but-unfired emit detection (gap #2 defense).
+        // Schema-wide scope: reports only when an event declared in
+        // emits[] is never fired by ANY trait/tick across the schema.
+        // Per-trait orphans (declared on trait A, fired on sibling
+        // B in the same orbital) are a legitimate "namespace owner"
+        // pattern (e.g. std-cms's ArticleBrowse declares all
+        // Article* events for documentation; ArticleCreate /
+        // ArticleEdit / ArticleDelete actually fire them) — those
+        // skip the finding.
+        //
+        // Atom-level dynamic-event pattern: if the trait has any
+        // render-ui prop with kind in {event, event-ref, event-listen,
+        // callback} bound to a binding (e.g. `pageChangeEvent:
+        // "@config.event"`), the actual event name fired at runtime
+        // is the resolved config value, which we cannot prove
+        // statically. Treat the trait's emit declarations as
+        // "potentially fired" — pagination/search/filter atoms
+        // expose this pattern. The component reads `@config.event`
+        // and emits the consumer-supplied event name on the bus; the
+        // emits[] block is the documented payload contract.
+        let has_dynamic_event_binding = trait_has_dynamic_event_prop_binding(trait_def);
+        // External-scope emits are intentionally undirected: the trait
+        // declares the bus contract for events fired by *other* schemas
+        // (a different orbital, a future external producer, an agent
+        // outside the std registry, etc.). The trait's listens block
+        // typically self-references them so transitions can react. The
+        // declared-but-unfired check would always trip on these — that's
+        // a false positive on a deliberate documentation pattern.
+        let external_emits: std::collections::HashSet<&str> = trait_def
+            .emits
+            .as_deref()
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+            .iter()
+            .filter(|e| matches!(e.scope, Some(EventScope::External)))
+            .map(|e| e.event.as_str())
+            .collect();
+        if !emit_schemas.is_empty() && !has_dynamic_event_binding {
+            let mut unfired: Vec<&str> = emit_schemas
+                .keys()
+                .filter(|k| {
+                    !all_fired_events.contains_any_trait(k) && !external_emits.contains(*k)
+                })
+                .copied()
+                .collect();
+            unfired.sort();
+            for unfired_event in unfired {
+                result.add_error(
+                    ValidationError::error(
+                        ErrorCode::EmitDeclaredButUnfired,
+                        trait_path,
+                        format!(
+                            "Event '{}' is declared in `emits` but no trait in the schema fires it via `(emit {})` or operator emit-config",
+                            unfired_event, unfired_event
+                        ),
+                    )
+                    .with_suggestion(
+                        "Either remove the unused declaration from `emits` or add an effect that fires the event somewhere in the schema",
+                    ),
+                );
+            }
+        }
+        result
+    });
 }
 
 /// G-ORB-310: the payload an `emits` entry declares must fit the payload the listening trait declares for the
